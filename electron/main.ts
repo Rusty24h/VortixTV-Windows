@@ -12,6 +12,7 @@ import { EpgMappingStore } from './services/epgMappingStore';
 import { LocalProxyService } from './services/localProxy';
 import { M3uService } from './services/m3uService';
 import { MpvPlayerController } from './services/mpvPlayer';
+import { OpenSubtitlesService } from './services/openSubtitlesService';
 import { ProfileStore } from './services/profileStore';
 import { PlaybackProgressStore } from './services/progressStore';
 import { StalkerService } from './services/stalkerService';
@@ -265,6 +266,7 @@ if (!singleInstanceLock) {
     const xmltv = new XmltvService(epgMappings);
     const tmdb = new TmdbService();
     const trakt = new TraktService();
+    const openSubtitles = new OpenSubtitlesService();
 
     const defaultRecordingsDir = path.join(app.getPath('videos'), 'VortixTV Recordings');
     const defaultDownloadsDir = path.join(app.getPath('downloads'), 'VortixTV Downloads');
@@ -348,6 +350,7 @@ if (!singleInstanceLock) {
       trakt,
       dvrRecorder,
       vodDownloader,
+      openSubtitles,
       setKeepAwake: updateKeepAwake,
     });
 

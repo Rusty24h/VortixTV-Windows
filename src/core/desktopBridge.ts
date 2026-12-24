@@ -30,6 +30,7 @@ export type SettingsTabId =
   | 'sync'
   | 'epg'
   | 'player'
+  | 'subtitles'
   | 'integrations'
   | 'parental'
   | 'appearance';

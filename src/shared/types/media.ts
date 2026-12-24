@@ -173,6 +173,16 @@ export interface RichMediaMetadata {
   similarTitles?: string[];
 }
 
+export interface OpenSubtitleSearchResult {
+  fileId: number;
+  fileName: string;
+  language: string;
+  release: string;
+  downloadCount: number;
+  hearingImpaired: boolean;
+  fps?: number;
+}
+
 export interface TraktDeviceAuthStart {
   deviceCode: string;
   userCode: string;

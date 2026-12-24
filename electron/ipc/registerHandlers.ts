@@ -1,3 +1,5 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 import type {
@@ -36,6 +38,7 @@ import type { EpgMappingStore } from '../services/epgMappingStore';
 import type { LocalProxyService } from '../services/localProxy';
 import type { M3uService } from '../services/m3uService';
 import type { MpvPlayerController } from '../services/mpvPlayer';
+import { decodeSubtitleBytes, type OpenSubtitlesService } from '../services/openSubtitlesService';
 import type { ProfileStore } from '../services/profileStore';
 import type { PlaybackProgressStore } from '../services/progressStore';
 import type { StalkerService } from '../services/stalkerService';
@@ -63,6 +66,7 @@ export interface BackendServices {
   trakt: TraktService;
   dvrRecorder: DvrRecorderService;
   vodDownloader: VodDownloaderService;
+  openSubtitles: OpenSubtitlesService;
   setKeepAwake: (webContentsId: number, active: boolean) => boolean;
 }
 
@@ -938,5 +942,52 @@ export function registerIpcHandlers(services: BackendServices): void {
     if (!rec) return false;
     shell.showItemInFolder(rec.filePath);
     return true;
+  });
+
+  // External & Online Subtitles (Local SRT/VTT with multi-encoding detection + OpenSubtitles)
+  ipcMain.handle(IPC_CHANNELS.SUBTITLES_OPEN_LOCAL_FILE, async (event) => {
+    const win = getSenderWindow(event);
+    const res = await dialog.showOpenDialog(win ?? undefined!, {
+      title: 'Load External Subtitle (.srt / .vtt)',
+      properties: ['openFile'],
+      filters: [{ name: 'Subtitles', extensions: ['srt', 'vtt', 'sub'] }],
+    });
+    if (res.canceled || !res.filePaths[0]) return null;
+    const filePath = res.filePaths[0];
+    const buf = await fs.readFile(filePath);
+    const decoded = decodeSubtitleBytes(buf);
+    return {
+      fileName: path.basename(filePath),
+      text: decoded.text,
+      encoding: decoded.encoding,
+    };
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.SUBTITLES_SEARCH_ONLINE,
+    async (
+      _e,
+      req: {
+        query: string;
+        language?: string;
+        tmdbId?: number;
+        seasonNum?: number;
+        episodeNum?: number;
+      }
+    ) => {
+      const settings = await services.profileStore.getSettings();
+      return services.openSubtitles.search({
+        apiKey: settings.openSubtitlesApiKey || '',
+        ...req,
+      });
+    }
+  );
+
+  ipcMain.handle(IPC_CHANNELS.SUBTITLES_DOWNLOAD_ONLINE, async (_e, fileId: number) => {
+    const settings = await services.profileStore.getSettings();
+    return services.openSubtitles.download({
+      apiKey: settings.openSubtitlesApiKey || '',
+      fileId,
+    });
   });
 }

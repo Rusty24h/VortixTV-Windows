@@ -127,6 +127,11 @@ export const IPC_CHANNELS = {
   DOWNLOADS_BROWSE_DIR: 'downloads:browse-dir',
   DOWNLOADS_REVEAL_FILE: 'downloads:reveal-file',
   DOWNLOADS_STATE_CHANGED: 'downloads:state-changed',
+
+  // External & Online Subtitles (Local SRT/VTT + OpenSubtitles)
+  SUBTITLES_OPEN_LOCAL_FILE: 'subtitles:open-local-file',
+  SUBTITLES_SEARCH_ONLINE: 'subtitles:search-online',
+  SUBTITLES_DOWNLOAD_ONLINE: 'subtitles:download-online',
 } as const;
 
 export type IpcChannelName = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];

@@ -21,6 +21,11 @@ export interface PortalProfile {
 
 export type ThemeAccent = 'blue' | 'purple' | 'cyan' | 'green' | 'red' | 'amber' | 'rose';
 export type SurfaceTheme = 'liquid-glass' | 'classic-dark';
+export type AspectRatioMode = 'fit' | '16:9' | 'zoom' | 'stretch';
+export type SubtitleFontKind = 'sans' | 'serif' | 'mono' | 'rounded';
+export type SubtitleSizeKind = 'small' | 'medium' | 'large' | 'xlarge';
+export type SubtitleEdgeKind = 'none' | 'shadow' | 'outline' | 'raised';
+export type SubtitlePositionKind = 'bottom' | 'raised' | 'top';
 
 export interface AppSettings {
   theme: ThemeAccent;
@@ -49,6 +54,25 @@ export interface AppSettings {
   nextEpisodeCountdownSec?: number;
   resumePromptEnabled?: boolean;
   defaultSkipIntroSec?: number;
+  defaultAspectRatio?: AspectRatioMode;
+  audioNightMode?: boolean;
+  audioDelayMs?: number;
+  osdTimeoutSec?: number;
+  autoReconnectEnabled?: boolean;
+  preferredAudioLang?: string;
+  preferredSubLang?: string;
+  subtitleFont?: SubtitleFontKind;
+  subtitleSize?: SubtitleSizeKind;
+  subtitleColor?: string;
+  subtitleTextOpacity?: number;
+  subtitleBgColor?: string;
+  subtitleBgOpacity?: number;
+  subtitleEdge?: SubtitleEdgeKind;
+  subtitlePosition?: SubtitlePositionKind;
+  subtitleOffsetSec?: number;
+  dualSubtitlesEnabled?: boolean;
+  openSubtitlesApiKey?: string;
+  openSubtitlesAutoFetch?: boolean;
 }
 
 export interface FavoriteEntry {

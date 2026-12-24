@@ -8,6 +8,7 @@ import type {
   EpgProgram,
   M3uParseResult,
   MagModel,
+  OpenSubtitleSearchResult,
   RichMediaMetadata,
   SeriesSeason,
   StreamFormatPreference,
@@ -399,6 +400,17 @@ export interface VortixDesktopApi {
     browseDir(): Promise<string | null>;
     revealFile(id: string): Promise<boolean>;
     onStateChanged(callback: (downloads: VodDownloadRecord[]) => void): () => void;
+  };
+  subtitles: {
+    openLocalFile(): Promise<{ fileName: string; text: string; encoding: string } | null>;
+    searchOnline(req: {
+      query: string;
+      language?: string;
+      tmdbId?: number;
+      seasonNum?: number;
+      episodeNum?: number;
+    }): Promise<OpenSubtitleSearchResult[]>;
+    downloadOnline(fileId: number): Promise<{ fileName: string; text: string; encoding: string }>;
   };
 }
 

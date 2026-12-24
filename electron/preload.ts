@@ -123,6 +123,10 @@ const CHANNELS: typeof MainIpcChannels = {
   DOWNLOADS_BROWSE_DIR: 'downloads:browse-dir',
   DOWNLOADS_REVEAL_FILE: 'downloads:reveal-file',
   DOWNLOADS_STATE_CHANGED: 'downloads:state-changed',
+
+  SUBTITLES_OPEN_LOCAL_FILE: 'subtitles:open-local-file',
+  SUBTITLES_SEARCH_ONLINE: 'subtitles:search-online',
+  SUBTITLES_DOWNLOAD_ONLINE: 'subtitles:download-online',
 };
 
 function createPushSubscriber<T>(channel: string) {
@@ -288,6 +292,11 @@ const vortixDesktopApi: VortixDesktopApi = {
     browseDir: () => ipcRenderer.invoke(CHANNELS.DOWNLOADS_BROWSE_DIR),
     revealFile: (id) => ipcRenderer.invoke(CHANNELS.DOWNLOADS_REVEAL_FILE, id),
     onStateChanged: createPushSubscriber<VodDownloadRecord[]>(CHANNELS.DOWNLOADS_STATE_CHANGED),
+  },
+  subtitles: {
+    openLocalFile: () => ipcRenderer.invoke(CHANNELS.SUBTITLES_OPEN_LOCAL_FILE),
+    searchOnline: (req) => ipcRenderer.invoke(CHANNELS.SUBTITLES_SEARCH_ONLINE, req),
+    downloadOnline: (fileId) => ipcRenderer.invoke(CHANNELS.SUBTITLES_DOWNLOAD_ONLINE, fileId),
   },
 };
 

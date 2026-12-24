@@ -1,12 +1,14 @@
 import type HlsType from 'hls.js';
 import type MpegtsType from 'mpegts.js';
 import type ShakaType from 'shaka-player';
+import { applyVideoAudioEffects } from './audioEffects';
 import {
   installDolbyAudioBridge,
   isDolbyAudioBridgeActive,
   registerDolbyVideoElement,
   unregisterDolbyVideoElement,
 } from './dolbyAudioBridge';
+import { matchPreferredTrack } from './subtitleEngine';
 import type { VortixDesktopApi } from '../shared/types/ipc';
 import type {
   ActivePlayerEngine,
@@ -185,6 +187,7 @@ export interface PlayerControllerCallbacks {
   onExternalState?: (event: ExternalPlaybackStateEvent) => void;
   onEnded?: (info: { eof: boolean; mediaId?: string; engine: ActivePlayerEngine }) => void;
   onError?: (err: { message: string; recoverable: boolean; engine: ActivePlayerEngine }) => void;
+  onStatus?: (message: string) => void;
 }
 
 export interface PlayerControllerOptions {
@@ -241,6 +244,15 @@ export class PlayerController {
   private unsubExternalState: (() => void) | null = null;
   private videoListeners: Array<{ event: string; fn: EventListener }> = [];
 
+  private autoReconnectEnabled = true;
+  private reconnectAttempts = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private preferredAudioLang = 'auto';
+  private preferredSubLang = 'off';
+  private appliedPreferredTracksForId = '';
+  private audioNightMode = false;
+  private audioDelayMs = 0;
+
   constructor(opts: PlayerControllerOptions = {}) {
     installDolbyAudioBridge();
     this.bridge =
@@ -277,6 +289,89 @@ export class PlayerController {
     this.videoEl = video;
     if (video) {
       registerDolbyVideoElement(video);
+      applyVideoAudioEffects(video, {
+        nightMode: this.audioNightMode,
+        delayMs: this.audioDelayMs,
+      });
+    }
+  }
+
+  public configureRuntimePreferences(prefs: {
+    autoReconnectEnabled?: boolean;
+    preferredAudioLang?: string;
+    preferredSubLang?: string;
+    audioNightMode?: boolean;
+    audioDelayMs?: number;
+  }): void {
+    if (typeof prefs.autoReconnectEnabled === 'boolean') {
+      this.autoReconnectEnabled = prefs.autoReconnectEnabled;
+    }
+    if (typeof prefs.preferredAudioLang === 'string') {
+      this.preferredAudioLang = prefs.preferredAudioLang;
+    }
+    if (typeof prefs.preferredSubLang === 'string') {
+      this.preferredSubLang = prefs.preferredSubLang;
+    }
+    if (typeof prefs.audioNightMode === 'boolean' || typeof prefs.audioDelayMs === 'number') {
+      this.audioNightMode = prefs.audioNightMode ?? this.audioNightMode;
+      this.audioDelayMs = prefs.audioDelayMs ?? this.audioDelayMs;
+      applyVideoAudioEffects(this.videoEl, {
+        nightMode: this.audioNightMode,
+        delayMs: this.audioDelayMs,
+      });
+    }
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private scheduleAutoReconnect(reason: string): boolean {
+    if (
+      !this.autoReconnectEnabled ||
+      !this.currentSource?.isLive ||
+      !this.videoEl ||
+      this.reconnectAttempts >= 3
+    ) {
+      return false;
+    }
+    this.clearReconnectTimer();
+    this.reconnectAttempts += 1;
+    const attempt = this.reconnectAttempts;
+    const delayMs = attempt === 1 ? 1500 : attempt === 2 ? 3000 : 6000;
+    const sourceSnapshot = this.currentSource;
+    this.callbacks.onStatus?.(
+      `Stream interrupted (${reason}) — reconnecting (${attempt}/3)…`
+    );
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.currentSource !== sourceSnapshot || !this.videoEl) return;
+      void this.load(sourceSnapshot, this.videoEl, true);
+    }, delayMs);
+    return true;
+  }
+
+  private maybeApplyPreferredTracks(): void {
+    const mediaKey = this.currentSource?.mediaId || this.currentSource?.proxyUrl || '';
+    if (!mediaKey || this.appliedPreferredTracksForId === mediaKey) return;
+    if (this.telemetry.audioTracks.length === 0 && this.telemetry.subtitleTracks.length === 0) {
+      return;
+    }
+    this.appliedPreferredTracksForId = mediaKey;
+
+    const prefAudio = matchPreferredTrack(this.telemetry.audioTracks, this.preferredAudioLang);
+    if (prefAudio && !prefAudio.selected) {
+      void this.setAudioTrack(prefAudio.id);
+    }
+
+    if (this.preferredSubLang && this.preferredSubLang !== 'off') {
+      const prefSub = matchPreferredTrack(this.telemetry.subtitleTracks, this.preferredSubLang);
+      if (prefSub && !prefSub.selected) {
+        void this.setSubtitleTrack(prefSub.id);
+      }
     }
   }
 
@@ -296,10 +391,16 @@ export class PlayerController {
 
   public async load(
     source: PlaybackSourceInput,
-    videoEl?: HTMLVideoElement
+    videoEl?: HTMLVideoElement,
+    isReconnect = false
   ): Promise<ActivePlayerEngine> {
     if (videoEl) {
       this.attachVideoElement(videoEl);
+    }
+    this.clearReconnectTimer();
+    if (!isReconnect) {
+      this.reconnectAttempts = 0;
+      this.appliedPreferredTracksForId = '';
     }
     await this.stopWebPlayback();
 
@@ -518,6 +619,8 @@ export class PlayerController {
   }
 
   public async stop(): Promise<void> {
+    this.clearReconnectTimer();
+    this.reconnectAttempts = 0;
     if (this.activeExternalPlayer) {
       await this.controlExternal({ action: 'stop' });
       this.activeExternalPlayer = null;
@@ -598,7 +701,9 @@ export class PlayerController {
       }
       if (data.fatal) {
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-          hls.startLoad();
+          if (!this.scheduleAutoReconnect(data.details || 'network')) {
+            hls.startLoad();
+          }
         } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
           hls.recoverMediaError();
         } else {
@@ -632,6 +737,7 @@ export class PlayerController {
       selected: idx === hls.subtitleTrack,
     }));
     this.emitTelemetry();
+    this.maybeApplyPreferredTracks();
   }
 
   private async startMpegtsEngine(
@@ -724,6 +830,10 @@ export class PlayerController {
       });
       if (check.unsupported) {
         void this.emitUnsupportedCodecNotice(check.detectedCodecs, check.reason);
+      } else if (/NetworkError|IOError|Exception|HttpStatusCodeInvalid/i.test(`${errType} ${errDetail}`)) {
+        if (this.scheduleAutoReconnect(errDetail || errType)) {
+          return;
+        }
       }
       this.callbacks.onError?.({
         message: `MPEG-TS error: ${errType} (${errDetail})`,
@@ -849,6 +959,7 @@ export class PlayerController {
       selected: t.active,
     }));
     this.emitTelemetry();
+    this.maybeApplyPreferredTracks();
   }
 
   private async startHtml5Engine(
@@ -879,6 +990,7 @@ export class PlayerController {
 
     bind('playing', () => {
       this.telemetry.paused = false;
+      this.reconnectAttempts = 0;
       void this.bridge?.playback.setKeepAwake(true);
       this.sampleVideoTelemetry();
     });

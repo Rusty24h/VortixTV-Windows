@@ -12,6 +12,7 @@ import {
   Share2,
   Shield,
   Sparkles,
+  Subtitles,
   Trash2,
   Tv,
   Unlock,
@@ -27,11 +28,17 @@ import type {
 import type { DetectedPlayersResult, ExternalPlayerKind } from '../shared/types/playback';
 import type {
   AppSettings,
+  AspectRatioMode,
   PortalProfile,
+  SubtitleEdgeKind,
+  SubtitleFontKind,
+  SubtitlePositionKind,
+  SubtitleSizeKind,
   SurfaceTheme,
   ThemeAccent,
 } from '../shared/types/profile';
 import { getDesktopBridge, type SettingsTabId } from '../core/desktopBridge';
+import { buildSubtitleCueStyle } from '../core/subtitleEngine';
 import { LANGUAGES } from '../i18n';
 
 interface SettingsModalProps {
@@ -413,6 +420,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       { id: 'sync', label: 'VTX1: Sync', icon: Share2 },
       { id: 'epg', label: 'EPG / XMLTV', icon: Tv },
       { id: 'player', label: 'Player Engine', icon: MonitorPlay },
+      { id: 'subtitles', label: 'Subtitles', icon: Subtitles },
       { id: 'integrations', label: 'TMDB & Trakt', icon: Sparkles },
       { id: 'parental', label: 'Parental Control', icon: Shield },
       { id: 'appearance', label: 'Appearance', icon: Palette },
@@ -1032,6 +1040,366 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       ))}
                     </select>
                   </div>
+                </div>
+
+                {/* Video, Audio & Reliability Controls */}
+                <div className="pt-2 space-y-2.5">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    Video, Audio &amp; Reliability
+                  </h3>
+
+                  <div className="flex items-center justify-between p-3 rounded-xl border border-white/10 bg-white/5">
+                    <div>
+                      <div className="text-xs font-semibold text-white">Default Aspect Ratio</div>
+                      <div className="text-[11px] text-slate-400">
+                        Press A in player to cycle &amp; save per channel
+                      </div>
+                    </div>
+                    <select
+                      value={settings.defaultAspectRatio || 'fit'}
+                      onChange={(e) =>
+                        void onUpdateSettings({
+                          defaultAspectRatio: e.target.value as AspectRatioMode,
+                        })
+                      }
+                      className="px-3 py-1.5 rounded-lg text-xs bg-black/40 border border-white/15 text-white"
+                    >
+                      <option value="fit" className="bg-slate-900">Fit (Original)</option>
+                      <option value="16:9" className="bg-slate-900">16:9 Widescreen</option>
+                      <option value="zoom" className="bg-slate-900">Zoom (Crop Bars)</option>
+                      <option value="stretch" className="bg-slate-900">Stretch Fill</option>
+                    </select>
+                  </div>
+
+                  <label className="flex items-center justify-between p-3 rounded-xl border border-white/10 bg-white/5 cursor-pointer">
+                    <div>
+                      <div className="text-xs font-semibold text-white">Audio Night Mode</div>
+                      <div className="text-[11px] text-slate-400">
+                        Dynamic range compressor tames loud scenes and boosts quiet dialogue
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(settings.audioNightMode)}
+                      onChange={(e) =>
+                        void onUpdateSettings({ audioNightMode: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-blue-500 cursor-pointer"
+                    />
+                  </label>
+
+                  <div className="flex items-center justify-between p-3 rounded-xl border border-white/10 bg-white/5">
+                    <div>
+                      <div className="text-xs font-semibold text-white">Audio Sync Delay</div>
+                      <div className="text-[11px] text-slate-400">
+                        Fine-tune lip-sync offset ({settings.audioDelayMs || 0} ms)
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onUpdateSettings({
+                            audioDelayMs: Math.max(-500, (settings.audioDelayMs || 0) - 50),
+                          })
+                        }
+                        className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-xs text-white cursor-pointer"
+                      >
+                        -50ms
+                      </button>
+                      <span className="w-16 text-center font-mono text-xs text-slate-200">
+                        {(settings.audioDelayMs || 0) > 0 ? '+' : ''}
+                        {settings.audioDelayMs || 0}ms
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onUpdateSettings({
+                            audioDelayMs: Math.min(2000, (settings.audioDelayMs || 0) + 50),
+                          })
+                        }
+                        className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-xs text-white cursor-pointer"
+                      >
+                        +50ms
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between p-3 rounded-xl border border-white/10 bg-white/5">
+                    <div>
+                      <div className="text-xs font-semibold text-white">
+                        Fullscreen Controls Auto-Hide
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        Seconds of inactivity before fullscreen controls silently hide
+                      </div>
+                    </div>
+                    <select
+                      value={settings.osdTimeoutSec ?? 3}
+                      onChange={(e) =>
+                        void onUpdateSettings({ osdTimeoutSec: Number(e.target.value) })
+                      }
+                      className="px-3 py-1.5 rounded-lg text-xs bg-black/40 border border-white/15 text-white"
+                    >
+                      {[3, 5, 7, 10].map((sec) => (
+                        <option key={sec} value={sec} className="bg-slate-900">
+                          {sec}s
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <label className="flex items-center justify-between p-3 rounded-xl border border-white/10 bg-white/5 cursor-pointer">
+                    <div>
+                      <div className="text-xs font-semibold text-white">
+                        Auto-Reconnect on Stream Drop
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        Automatically retry live HLS / MPEG-TS streams up to 3 times on drop
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={settings.autoReconnectEnabled !== false}
+                      onChange={(e) =>
+                        void onUpdateSettings({ autoReconnectEnabled: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-blue-500 cursor-pointer"
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'subtitles' && (
+              <div className="space-y-4">
+                <div>
+                  <h2 className="text-sm font-semibold text-white">
+                    Subtitles, Languages &amp; OpenSubtitles
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Customize external &amp; dual subtitle styling, set preferred track languages,
+                    and configure OpenSubtitles online search.
+                  </p>
+                </div>
+
+                {/* Live Subtitle Style Preview */}
+                <div className="relative h-24 rounded-xl border border-white/15 bg-gradient-to-br from-slate-900 via-slate-800 to-slate-950 flex flex-col items-center justify-center p-3 overflow-hidden">
+                  {settings.dualSubtitlesEnabled && (
+                    <span
+                      className="px-2.5 py-0.5 rounded mb-1 text-center leading-snug opacity-90"
+                      style={{
+                        ...buildSubtitleCueStyle(settings),
+                        fontSize: '0.85rem',
+                      }}
+                    >
+                      Secondary dual subtitle line · ترجمة ثنائية
+                    </span>
+                  )}
+                  <span
+                    className="px-3 py-1 rounded text-center leading-snug"
+                    style={buildSubtitleCueStyle(settings)}
+                  >
+                    Live Subtitle Preview — VortixTV Cinema
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="p-3 rounded-xl border border-white/10 bg-white/5 space-y-1.5">
+                    <label className="text-[11px] font-semibold text-slate-300 block">
+                      Preferred Audio Language
+                    </label>
+                    <select
+                      value={settings.preferredAudioLang || 'auto'}
+                      onChange={(e) =>
+                        void onUpdateSettings({ preferredAudioLang: e.target.value })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-black/40 border border-white/15 text-white"
+                    >
+                      <option value="auto" className="bg-slate-900">Stream Default</option>
+                      <option value="en" className="bg-slate-900">English (en)</option>
+                      <option value="ar" className="bg-slate-900">Arabic (ar)</option>
+                      <option value="fr" className="bg-slate-900">French (fr)</option>
+                      <option value="es" className="bg-slate-900">Spanish (es)</option>
+                      <option value="de" className="bg-slate-900">German (de)</option>
+                      <option value="it" className="bg-slate-900">Italian (it)</option>
+                      <option value="pt" className="bg-slate-900">Portuguese (pt)</option>
+                      <option value="tr" className="bg-slate-900">Turkish (tr)</option>
+                      <option value="ru" className="bg-slate-900">Russian (ru)</option>
+                    </select>
+                  </div>
+
+                  <div className="p-3 rounded-xl border border-white/10 bg-white/5 space-y-1.5">
+                    <label className="text-[11px] font-semibold text-slate-300 block">
+                      Preferred Subtitle Language
+                    </label>
+                    <select
+                      value={settings.preferredSubLang || 'off'}
+                      onChange={(e) =>
+                        void onUpdateSettings({ preferredSubLang: e.target.value })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-black/40 border border-white/15 text-white"
+                    >
+                      <option value="off" className="bg-slate-900">Off (Manual)</option>
+                      <option value="en" className="bg-slate-900">English (en)</option>
+                      <option value="ar" className="bg-slate-900">Arabic (ar)</option>
+                      <option value="fr" className="bg-slate-900">French (fr)</option>
+                      <option value="es" className="bg-slate-900">Spanish (es)</option>
+                      <option value="de" className="bg-slate-900">German (de)</option>
+                      <option value="it" className="bg-slate-900">Italian (it)</option>
+                      <option value="pt" className="bg-slate-900">Portuguese (pt)</option>
+                      <option value="tr" className="bg-slate-900">Turkish (tr)</option>
+                    </select>
+                  </div>
+
+                  <div className="p-3 rounded-xl border border-white/10 bg-white/5 space-y-1.5">
+                    <label className="text-[11px] font-semibold text-slate-300 block">Font</label>
+                    <select
+                      value={settings.subtitleFont || 'sans'}
+                      onChange={(e) =>
+                        void onUpdateSettings({ subtitleFont: e.target.value as SubtitleFontKind })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-black/40 border border-white/15 text-white"
+                    >
+                      <option value="sans" className="bg-slate-900">Sans-Serif</option>
+                      <option value="serif" className="bg-slate-900">Serif</option>
+                      <option value="mono" className="bg-slate-900">Monospace</option>
+                      <option value="rounded" className="bg-slate-900">Rounded</option>
+                    </select>
+                  </div>
+
+                  <div className="p-3 rounded-xl border border-white/10 bg-white/5 space-y-1.5">
+                    <label className="text-[11px] font-semibold text-slate-300 block">Size</label>
+                    <select
+                      value={settings.subtitleSize || 'medium'}
+                      onChange={(e) =>
+                        void onUpdateSettings({ subtitleSize: e.target.value as SubtitleSizeKind })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-black/40 border border-white/15 text-white"
+                    >
+                      <option value="small" className="bg-slate-900">Small</option>
+                      <option value="medium" className="bg-slate-900">Medium</option>
+                      <option value="large" className="bg-slate-900">Large</option>
+                      <option value="xlarge" className="bg-slate-900">Extra Large</option>
+                    </select>
+                  </div>
+
+                  <div className="p-3 rounded-xl border border-white/10 bg-white/5 space-y-1.5">
+                    <label className="text-[11px] font-semibold text-slate-300 block">
+                      Text Color &amp; Edge
+                    </label>
+                    <div className="flex items-center gap-2">
+                      {['#ffffff', '#fde047', '#67e8f9', '#86efac'].map((hex) => (
+                        <button
+                          key={hex}
+                          type="button"
+                          onClick={() => void onUpdateSettings({ subtitleColor: hex })}
+                          className={`w-6 h-6 rounded-full border-2 cursor-pointer ${
+                            (settings.subtitleColor || '#ffffff') === hex
+                              ? 'border-blue-400 scale-110'
+                              : 'border-white/25'
+                          }`}
+                          style={{ background: hex }}
+                          aria-label={`Subtitle color ${hex}`}
+                        />
+                      ))}
+                      <select
+                        value={settings.subtitleEdge || 'outline'}
+                        onChange={(e) =>
+                          void onUpdateSettings({
+                            subtitleEdge: e.target.value as SubtitleEdgeKind,
+                          })
+                        }
+                        className="flex-1 px-2 py-1 rounded-lg text-xs bg-black/40 border border-white/15 text-white"
+                      >
+                        <option value="outline" className="bg-slate-900">Outline</option>
+                        <option value="shadow" className="bg-slate-900">Shadow</option>
+                        <option value="raised" className="bg-slate-900">Raised</option>
+                        <option value="none" className="bg-slate-900">None</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="p-3 rounded-xl border border-white/10 bg-white/5 space-y-1.5">
+                    <label className="text-[11px] font-semibold text-slate-300 block">
+                      Position &amp; Box Opacity ({settings.subtitleBgOpacity ?? 68}%)
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <select
+                        value={settings.subtitlePosition || 'bottom'}
+                        onChange={(e) =>
+                          void onUpdateSettings({
+                            subtitlePosition: e.target.value as SubtitlePositionKind,
+                          })
+                        }
+                        className="px-2 py-1 rounded-lg text-xs bg-black/40 border border-white/15 text-white"
+                      >
+                        <option value="bottom" className="bg-slate-900">Bottom</option>
+                        <option value="raised" className="bg-slate-900">Raised</option>
+                        <option value="top" className="bg-slate-900">Top</option>
+                      </select>
+                      <input
+                        type="range"
+                        min={0}
+                        max={95}
+                        step={5}
+                        value={settings.subtitleBgOpacity ?? 68}
+                        onChange={(e) =>
+                          void onUpdateSettings({ subtitleBgOpacity: Number(e.target.value) })
+                        }
+                        className="flex-1 cursor-pointer"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <label className="flex items-center justify-between p-3 rounded-xl border border-white/10 bg-white/5 cursor-pointer">
+                  <div>
+                    <div className="text-xs font-semibold text-white">Dual Subtitles Mode</div>
+                    <div className="text-[11px] text-slate-400">
+                      Render a primary and secondary external subtitle track simultaneously
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings.dualSubtitlesEnabled)}
+                    onChange={(e) =>
+                      void onUpdateSettings({ dualSubtitlesEnabled: e.target.checked })
+                    }
+                    className="w-4 h-4 accent-blue-500 cursor-pointer"
+                  />
+                </label>
+
+                {/* OpenSubtitles API Integration */}
+                <div className="p-3.5 rounded-xl border border-white/10 bg-white/5 space-y-2.5">
+                  <div>
+                    <div className="text-xs font-semibold text-white">OpenSubtitles REST API</div>
+                    <div className="text-[11px] text-slate-400">
+                      Search &amp; download `.srt` subtitles directly inside the player
+                    </div>
+                  </div>
+                  <input
+                    type="password"
+                    value={settings.openSubtitlesApiKey || ''}
+                    onChange={(e) =>
+                      void onUpdateSettings({ openSubtitlesApiKey: e.target.value.trim() })
+                    }
+                    placeholder="Paste your OpenSubtitles API key…"
+                    className="w-full px-3 py-2 rounded-lg text-xs bg-black/40 border border-white/15 text-white placeholder:text-slate-500"
+                  />
+                  <label className="flex items-center justify-between pt-1 cursor-pointer">
+                    <span className="text-xs text-slate-300">
+                      Auto-fetch online subtitle on VOD/Series start (uses preferred language)
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(settings.openSubtitlesAutoFetch)}
+                      onChange={(e) =>
+                        void onUpdateSettings({ openSubtitlesAutoFetch: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-blue-500 cursor-pointer"
+                    />
+                  </label>
                 </div>
               </div>
             )}

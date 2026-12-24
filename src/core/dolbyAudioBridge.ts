@@ -11,6 +11,8 @@
  * Zero server-side FFmpeg, zero changes to `localProxy.ts`, zero duplicate IPTV connections.
  */
 
+import { getGlobalAudioEffects } from './audioEffects';
+
 export interface Eac3DecoderInstance {
   decode(data: Uint8Array | ArrayBuffer): { channelData: Float32Array[]; sampleRate: number };
   flush(): { channelData: Float32Array[]; sampleRate: number };
@@ -428,6 +430,8 @@ export class DolbyVirtualSourceBuffer extends EventTarget {
   private videoListeners: Array<{ event: string; fn: EventListener }> = [];
   private audioCtx: AudioContext | null = null;
   private gainNode: GainNode | null = null;
+  private compressorNode: DynamicsCompressorNode | null = null;
+  private lastNightModeApplied = false;
   private activeNodes = new Set<AudioBufferSourceNode>();
   private tickTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -779,9 +783,17 @@ export class DolbyVirtualSourceBuffer extends EventTarget {
 
     const ctx = new AudioCtxCtor();
     const gain = ctx.createGain();
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -28;
+    comp.knee.value = 24;
+    comp.ratio.value = 10;
+    comp.attack.value = 0.005;
+    comp.release.value = 0.25;
     gain.connect(ctx.destination);
     this.audioCtx = ctx;
     this.gainNode = gain;
+    this.compressorNode = comp;
+    this.lastNightModeApplied = false;
     this.syncGainFromVideo();
     return ctx;
   }
@@ -794,9 +806,26 @@ export class DolbyVirtualSourceBuffer extends EventTarget {
   }
 
   private syncGainFromVideo(): void {
-    if (!this.gainNode || !this.videoEl) return;
-    const target = this.videoEl.muted ? 0 : Math.max(0, Math.min(1, this.videoEl.volume));
-    this.gainNode.gain.value = target;
+    if (!this.gainNode || !this.videoEl || !this.audioCtx) return;
+    const { nightMode } = getGlobalAudioEffects();
+    if (this.compressorNode && nightMode !== this.lastNightModeApplied) {
+      this.lastNightModeApplied = nightMode;
+      try {
+        this.gainNode.disconnect();
+        this.compressorNode.disconnect();
+      } catch {
+        // ignore
+      }
+      if (nightMode) {
+        this.gainNode.connect(this.compressorNode);
+        this.compressorNode.connect(this.audioCtx.destination);
+      } else {
+        this.gainNode.connect(this.audioCtx.destination);
+      }
+    }
+    const boost = nightMode ? 1.3 : 1.0;
+    const base = this.videoEl.muted ? 0 : Math.max(0, Math.min(1, this.videoEl.volume));
+    this.gainNode.gain.value = base * boost;
   }
 
   private stopScheduledAudio(): void {
@@ -836,7 +865,9 @@ export class DolbyVirtualSourceBuffer extends EventTarget {
     this.syncGainFromVideo();
 
     const rate = video.playbackRate > 0 ? video.playbackRate : 1;
-    const videoNow = video.currentTime;
+    const { delayMs } = getGlobalAudioEffects();
+    const delaySec = Math.max(-0.5, Math.min(2.0, delayMs / 1000));
+    const videoNow = Math.max(0, video.currentTime - delaySec);
     const audioNow = ctx.currentTime;
 
     // Check clock drift against video element; hard re-anchor if drift exceeds 85ms

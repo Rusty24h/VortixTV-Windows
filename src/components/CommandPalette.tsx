@@ -52,9 +52,16 @@ const SETTING_COMMANDS: CommandPaletteResult[] = [
   {
     id: 'set_player',
     group: 'setting',
-    title: 'Player Engine (Web / MPV / VLC) & Locate .exe',
+    title: 'Player Engine (Web / MPV / VLC), Aspect Ratio & Night Mode',
     subtitle: 'Settings → Player Engine',
     settingsTab: 'player',
+  },
+  {
+    id: 'set_subtitles',
+    group: 'setting',
+    title: 'Subtitles Appearance, Dual Subtitles, Sync Offset & OpenSubtitles',
+    subtitle: 'Settings → Subtitles',
+    settingsTab: 'subtitles',
   },
   {
     id: 'set_integrations',

@@ -204,6 +204,7 @@ export const App: React.FC = () => {
 
   // Playback state
   const [activeMedia, setActiveMedia] = useState<ActivePlaybackMedia | null>(null);
+  const [previousLiveChannel, setPreviousLiveChannel] = useState<CatalogItem | null>(null);
   const [telemetry, setTelemetry] = useState<StreamTelemetrySnapshot>(EMPTY_TELEMETRY);
   const [unsupportedCodec, setUnsupportedCodec] = useState<UnsupportedCodecNotice | null>(null);
 
@@ -298,10 +299,31 @@ export const App: React.FC = () => {
           onError: (err) => {
             showToast(err.message);
           },
+          onStatus: (msg) => {
+            showToast(msg);
+          },
         },
       }),
     [refreshProgress, sendTraktScrobble, showToast]
   );
+
+  // Sync Group 2 runtime audio effects, preferred track languages, and auto-reconnect into PlayerController
+  useEffect(() => {
+    controller.configureRuntimePreferences({
+      autoReconnectEnabled: settings.autoReconnectEnabled !== false,
+      preferredAudioLang: settings.preferredAudioLang || 'auto',
+      preferredSubLang: settings.preferredSubLang || 'off',
+      audioNightMode: Boolean(settings.audioNightMode),
+      audioDelayMs: settings.audioDelayMs || 0,
+    });
+  }, [
+    controller,
+    settings.autoReconnectEnabled,
+    settings.preferredAudioLang,
+    settings.preferredSubLang,
+    settings.audioNightMode,
+    settings.audioDelayMs,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -1036,6 +1058,10 @@ export const App: React.FC = () => {
 
   const handlePlayChannel = useCallback(
     async (channel: CatalogItem, playerOverride?: 'web' | ExternalPlayerKind) => {
+      const prevCh = activeMediaRef.current?.sourceChannel;
+      if (prevCh && prevCh.id !== channel.id) {
+        setPreviousLiveChannel(prevCh);
+      }
       const { proxyUrl, originalUrl } = await resolveStreamToProxy(channel.cmd, {
         drmMeta: channel.drmMeta,
         isLive: true,
@@ -1337,6 +1363,15 @@ export const App: React.FC = () => {
       onSelectEpisode={(series, ep) =>
         void handlePlayEpisode(series, ep, 0, preferredPlayer, null, activeMedia?.seriesSeasons)
       }
+      previousLiveChannel={previousLiveChannel}
+      onRecallPreviousChannel={
+        previousLiveChannel ? () => void handlePlayChannel(previousLiveChannel) : undefined
+      }
+      onUpdateSettings={(patch) => {
+        const bridge = getDesktopBridge();
+        if (!bridge) return;
+        void bridge.profiles.updateSettings(patch).then((updated) => setSettings(updated));
+      }}
       playbackEndedNonce={playbackEndedNonce}
       compact={epgGridOpen}
     />,
