@@ -45,6 +45,10 @@ export interface AppSettings {
   parentalHideLocked?: boolean;
   parentalPinSet?: boolean;
   lockedCategoryIds?: string[];
+  autoplayNextEpisode?: boolean;
+  nextEpisodeCountdownSec?: number;
+  resumePromptEnabled?: boolean;
+  defaultSkipIntroSec?: number;
 }
 
 export interface FavoriteEntry {

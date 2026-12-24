@@ -8,6 +8,7 @@ import type {
   EpgProgram,
   RichMediaMetadata,
   SeriesEpisode,
+  SeriesSeason,
   VodDownloadRecord,
 } from './shared/types/media';
 import type { EpgNowNextEntry } from './shared/types/ipc';
@@ -55,6 +56,10 @@ const DEFAULT_SETTINGS: AppSettings = {
   language: 'en',
   streamFormat: 'auto',
   epgFuzzyEnabled: true,
+  autoplayNextEpisode: true,
+  nextEpisodeCountdownSec: 10,
+  resumePromptEnabled: true,
+  defaultSkipIntroSec: 85,
 };
 
 const EMPTY_TELEMETRY: StreamTelemetrySnapshot = {
@@ -72,6 +77,7 @@ const EMPTY_TELEMETRY: StreamTelemetrySnapshot = {
   positionSec: 0,
   durationSec: 0,
   paused: true,
+  playbackRate: 1,
   audioTracks: [],
   subtitleTracks: [],
 };
@@ -187,6 +193,8 @@ export const App: React.FC = () => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>('profiles');
   const [channelDrawerOpen, setChannelDrawerOpen] = useState(false);
+  const [episodesDrawerOpen, setEpisodesDrawerOpen] = useState(false);
+  const [playbackEndedNonce, setPlaybackEndedNonce] = useState(0);
   const [pendingMediaSelection, setPendingMediaSelection] = useState<{
     item: CatalogItem;
     autoPlay: boolean;
@@ -283,6 +291,7 @@ export const App: React.FC = () => {
             void refreshProgress();
             sendTraktScrobble('stop', activeMediaRef.current, info.eof ? 100 : undefined);
             if (info.eof) {
+              setPlaybackEndedNonce((n) => n + 1);
               showToast('Playback finished.');
             }
           },
@@ -752,6 +761,11 @@ export const App: React.FC = () => {
       } else if (e.key.toLowerCase() === 'c' && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         setChannelDrawerOpen((v) => !v);
+      } else if (e.key.toLowerCase() === 'e' && !e.ctrlKey && !e.altKey) {
+        if (activeMediaRef.current?.kind === 'series') {
+          e.preventDefault();
+          setEpisodesDrawerOpen((v) => !v);
+        }
       } else if (e.key.toLowerCase() === 'm' && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         setEpgGridOpen(false);
@@ -1183,7 +1197,8 @@ export const App: React.FC = () => {
       episode: SeriesEpisode,
       resumeSec = 0,
       playerOverride?: 'web' | ExternalPlayerKind,
-      meta?: RichMediaMetadata | null
+      meta?: RichMediaMetadata | null,
+      seasons?: SeriesSeason[]
     ) => {
       const { proxyUrl, originalUrl } = await resolveStreamToProxy(episode.cmd, {
         drmMeta: episode.drmMeta || series.drmMeta,
@@ -1201,6 +1216,12 @@ export const App: React.FC = () => {
         item: series,
         positionSec: resumeSec,
       });
+      const resolvedSeasons =
+        seasons && seasons.length > 0
+          ? seasons
+          : activeMediaRef.current?.seriesId === series.id
+            ? activeMediaRef.current.seriesSeasons
+            : series.seasons;
       const mediaObj: ActivePlaybackMedia = {
         id: episode.id,
         kind: 'series',
@@ -1217,6 +1238,9 @@ export const App: React.FC = () => {
         tmdbId: meta?.tmdbId,
         imdbId: meta?.imdbId,
         year: meta?.year || series.year,
+        sourceSeries: series,
+        seriesSeasons: resolvedSeasons,
+        currentEpisode: episode,
       };
       await startPlayback(mediaObj, playerOverride);
       sendTraktScrobble('start', mediaObj, 0);
@@ -1275,6 +1299,8 @@ export const App: React.FC = () => {
       controller={controller}
       media={activeMedia}
       telemetry={telemetry}
+      settings={settings}
+      progressRecords={progressRecords}
       unsupportedCodec={unsupportedCodec}
       onDismissUnsupportedCodec={() => setUnsupportedCodec(null)}
       detectedPlayers={detectedPlayers}
@@ -1283,6 +1309,7 @@ export const App: React.FC = () => {
         void controller.stop().then(() => refreshProgress());
         setActiveMedia(null);
         setUnsupportedCodec(null);
+        setEpisodesDrawerOpen(false);
       }}
       onReturnToLive={
         activeMedia?.isArchive && activeMedia.sourceChannel
@@ -1303,6 +1330,14 @@ export const App: React.FC = () => {
       onToggleDrawer={(force) =>
         setChannelDrawerOpen((prev) => (typeof force === 'boolean' ? force : !prev))
       }
+      episodesDrawerOpen={episodesDrawerOpen}
+      onToggleEpisodesDrawer={(force) =>
+        setEpisodesDrawerOpen((prev) => (typeof force === 'boolean' ? force : !prev))
+      }
+      onSelectEpisode={(series, ep) =>
+        void handlePlayEpisode(series, ep, 0, preferredPlayer, null, activeMedia?.seriesSeasons)
+      }
+      playbackEndedNonce={playbackEndedNonce}
       compact={epgGridOpen}
     />,
     videoHostEl
@@ -1469,7 +1504,9 @@ export const App: React.FC = () => {
               pendingSelection={pendingMediaSelection}
               onConsumedPendingSelection={() => setPendingMediaSelection(null)}
               onPlayVod={(item, r, p, meta) => void handlePlayVod(item, r, p, meta)}
-              onPlayEpisode={(s, ep, r, p, meta) => void handlePlayEpisode(s, ep, r, p, meta)}
+              onPlayEpisode={(s, ep, r, p, meta, seasons) =>
+                void handlePlayEpisode(s, ep, r, p, meta, seasons)
+              }
               onExitWatch={() => {
                 sendTraktScrobble('stop');
                 void controller.stop().then(() => refreshProgress());

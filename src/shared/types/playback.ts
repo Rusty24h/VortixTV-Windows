@@ -118,6 +118,7 @@ export interface StreamTelemetrySnapshot {
   positionSec: number;
   durationSec: number;
   paused: boolean;
+  playbackRate: number;
   audioTracks: PlaybackTrack[];
   subtitleTracks: PlaybackTrack[];
 }

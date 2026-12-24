@@ -170,6 +170,7 @@ export interface RichMediaMetadata {
   episodesCount?: number;
   status?: string;
   tmdbUrl?: string;
+  similarTitles?: string[];
 }
 
 export interface TraktDeviceAuthStart {

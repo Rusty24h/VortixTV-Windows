@@ -54,6 +54,10 @@ const DEFAULT_SETTINGS: AppSettings = {
   language: 'en',
   streamFormat: 'auto',
   epgFuzzyEnabled: true,
+  autoplayNextEpisode: true,
+  nextEpisodeCountdownSec: 10,
+  resumePromptEnabled: true,
+  defaultSkipIntroSec: 85,
 };
 
 const VALID_THEMES = new Set<ThemeAccent>(['blue', 'purple', 'cyan', 'green', 'red', 'amber', 'rose']);

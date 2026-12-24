@@ -14,8 +14,10 @@ import {
   Play,
   PlayCircle,
   Search,
+  Sparkles,
   Star,
   Users,
+  X,
 } from 'lucide-react';
 import type {
   CastMember,
@@ -34,6 +36,14 @@ import {
   isItemLocked,
   type ActivePlaybackMedia,
 } from '../core/desktopBridge';
+import {
+  findSimilarCatalogItems,
+  getSeasonProgressSummary,
+  matchesDiscoveryFilter,
+  shouldOfferResumePrompt,
+  type DiscoveryFilter,
+} from '../core/cinemaHelpers';
+import { ResumePromptModal, type ResumePromptTarget } from './ResumePromptModal';
 import { TrailerModal } from './TrailerModal';
 
 interface VodSeriesBrowserProps {
@@ -78,7 +88,8 @@ interface VodSeriesBrowserProps {
     episode: SeriesEpisode,
     resumeSec?: number,
     playerOverride?: 'web' | ExternalPlayerKind,
-    meta?: RichMediaMetadata | null
+    meta?: RichMediaMetadata | null,
+    seasons?: SeriesSeason[]
   ) => void;
   onExitWatch?: () => void;
   onShowToast?: (msg: string) => void;
@@ -130,6 +141,14 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
   const [loadingMeta, setLoadingMeta] = useState(false);
   const [trailerOpen, setTrailerOpen] = useState(false);
   const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [discoveryFilter, setDiscoveryFilter] = useState<DiscoveryFilter | null>(null);
+  const [discoveryResults, setDiscoveryResults] = useState<CatalogItem[] | null>(null);
+  const [similarPool, setSimilarPool] = useState<CatalogItem[]>([]);
+  const [resumePrompt, setResumePrompt] = useState<{
+    target: ResumePromptTarget;
+    onConfirmResume: () => void;
+    onConfirmRestart: () => void;
+  } | null>(null);
   const lastConsumedNonceRef = useRef<number>(0);
 
   // Reset detail selection when switching vod <-> series or changing profiles
@@ -139,7 +158,74 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
     setLoadedSeasons([]);
     setRichMeta(null);
     setTrailerOpen(false);
+    setDiscoveryFilter(null);
+    setDiscoveryResults(null);
+    setResumePrompt(null);
   }, [mode, profile?.id]);
+
+  // Query broader candidate pool in active category for "More Like This" shelf
+  useEffect(() => {
+    if (!selectedItem || !profile) {
+      setSimilarPool([]);
+      return;
+    }
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    let cancelled = false;
+    void bridge.catalog
+      .queryPage({
+        profileId: profile.id,
+        kind: mode,
+        categoryId: selectedItem.categoryId || '*',
+        offset: 0,
+        limit: 120,
+      })
+      .then((res) => {
+        if (!cancelled) setSimilarPool(res.items || []);
+      })
+      .catch(() => {
+        if (!cancelled) setSimilarPool([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedItem, profile, mode]);
+
+  // Run worker search fallback whenever user clicks a Cast / Director / Genre discovery chip
+  useEffect(() => {
+    if (!discoveryFilter || !profile) {
+      setDiscoveryResults(null);
+      return;
+    }
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    let cancelled = false;
+    void bridge.catalog
+      .search({
+        profileId: profile.id,
+        query: discoveryFilter.value,
+        kinds: [mode],
+        limit: 96,
+      })
+      .then((res) => {
+        if (cancelled) return;
+        const localMatches = items.filter((it) => matchesDiscoveryFilter(it, discoveryFilter));
+        const byId = new Map<string, CatalogItem>();
+        for (const it of localMatches) byId.set(it.id, it);
+        for (const it of res.items || []) {
+          if (!byId.has(it.id)) byId.set(it.id, it);
+        }
+        setDiscoveryResults(Array.from(byId.values()));
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setDiscoveryResults(items.filter((it) => matchesDiscoveryFilter(it, discoveryFilter)));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [discoveryFilter, profile, mode, items]);
 
   // Handle direct VOD / Series jump from Command Palette (Ctrl+K)
   useEffect(() => {
@@ -374,18 +460,23 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
     return categories.filter((c) => !lockedCatIdSet.has(c.id));
   }, [categories, settings.parentalHideLocked, lockedCatIdSet]);
 
-  const totalPages = favoritesOnly ? 1 : Math.max(1, Math.ceil(totalItemCount / pageSize));
+  const totalPages =
+    favoritesOnly || discoveryFilter ? 1 : Math.max(1, Math.ceil(totalItemCount / pageSize));
   const safePage = Math.min(page, totalPages - 1);
   const pageItems = useMemo(() => {
-    const base = favoritesOnly
-      ? favoriteItems.filter((i) => {
-          const q = searchQuery.trim().toLowerCase();
-          return !q || i.name.toLowerCase().includes(q);
-        })
-      : items;
+    const base = discoveryFilter
+      ? discoveryResults ?? items.filter((i) => matchesDiscoveryFilter(i, discoveryFilter))
+      : favoritesOnly
+        ? favoriteItems.filter((i) => {
+            const q = searchQuery.trim().toLowerCase();
+            return !q || i.name.toLowerCase().includes(q);
+          })
+        : items;
     if (!settings.parentalHideLocked) return base;
     return base.filter((i) => !isItemLocked(i, settings, parentalUnlocked, lockedCatIdSet));
   }, [
+    discoveryFilter,
+    discoveryResults,
     favoritesOnly,
     favoriteItems,
     searchQuery,
@@ -395,24 +486,101 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
     lockedCatIdSet,
   ]);
 
+  const similarItems = useMemo(() => {
+    if (!selectedItem) return [];
+    const combinedPool = [...items, ...similarPool];
+    return findSimilarCatalogItems(selectedItem, combinedPool, {
+      targetGenres: richMeta?.genres,
+      targetDirector: richMeta?.director,
+      targetCast: richMeta?.cast?.map((c) => c.name),
+      tmdbSimilarTitles: richMeta?.similarTitles,
+      limit: 12,
+    });
+  }, [selectedItem, items, similarPool, richMeta]);
+
   const activeSeason = loadedSeasons.find((s) => s.seasonNum === selectedSeasonNum) || loadedSeasons[0];
+
+  const startVodDirect = (item: CatalogItem, resumeSec: number) => {
+    setSelectedItem(item);
+    setViewState('watch');
+    onPlayVod(item, resumeSec, preferredPlayer, item.id === selectedItem?.id ? richMeta : null);
+  };
 
   const handleLaunchVod = (item: CatalogItem, resumeOverride?: number) => {
     setSelectedItem(item);
     const saved = progressByMediaId.get(item.id);
+    if (
+      resumeOverride === undefined &&
+      shouldOfferResumePrompt(saved, settings.resumePromptEnabled !== false)
+    ) {
+      setResumePrompt({
+        target: {
+          title: item.name,
+          subtitle: item.year || item.categoryName,
+          poster: (item.id === selectedItem?.id ? richMeta?.posterUrl : undefined) || item.poster,
+          positionSec: saved!.positionSec,
+          durationSec: saved!.durationSec,
+        },
+        onConfirmResume: () => {
+          setResumePrompt(null);
+          startVodDirect(item, saved!.positionSec);
+        },
+        onConfirmRestart: () => {
+          setResumePrompt(null);
+          startVodDirect(item, 0);
+        },
+      });
+      return;
+    }
     const resume = resumeOverride ?? (saved && !saved.completed ? saved.positionSec : 0);
-    setViewState('watch');
-    onPlayVod(item, resume, preferredPlayer, item.id === selectedItem?.id ? richMeta : null);
+    startVodDirect(item, resume);
   };
 
-  const handleLaunchEpisode = (series: CatalogItem, ep: SeriesEpisode) => {
+  const startEpisodeDirect = (series: CatalogItem, ep: SeriesEpisode, resumeSec: number) => {
+    setSelectedItem(series);
+    setSelectedSeasonNum(ep.seasonNum);
+    setSelectedEpisodeId(ep.id);
+    setViewState('watch');
+    onPlayEpisode(
+      series,
+      ep,
+      resumeSec,
+      preferredPlayer,
+      series.id === selectedItem?.id ? richMeta : null,
+      loadedSeasons
+    );
+  };
+
+  const handleLaunchEpisode = (series: CatalogItem, ep: SeriesEpisode, skipPrompt = false) => {
     setSelectedItem(series);
     setSelectedSeasonNum(ep.seasonNum);
     setSelectedEpisodeId(ep.id);
     const saved = progressByMediaId.get(ep.id);
+    if (
+      !skipPrompt &&
+      shouldOfferResumePrompt(saved, settings.resumePromptEnabled !== false)
+    ) {
+      setResumePrompt({
+        target: {
+          title: `${series.name} · S${ep.seasonNum}E${ep.episodeNum}`,
+          subtitle: ep.title,
+          poster: (series.id === selectedItem?.id ? richMeta?.posterUrl : undefined) || series.poster,
+          positionSec: saved!.positionSec,
+          durationSec: saved!.durationSec,
+        },
+        onConfirmResume: () => {
+          setResumePrompt(null);
+          startEpisodeDirect(series, ep, saved!.positionSec);
+        },
+        onConfirmRestart: () => {
+          setResumePrompt(null);
+          startEpisodeDirect(series, ep, 0);
+        },
+      });
+      return;
+    }
     const resume = saved && !saved.completed ? saved.positionSec : 0;
-    setViewState('watch');
-    onPlayEpisode(series, ep, resume, preferredPlayer, series.id === selectedItem?.id ? richMeta : null);
+    startEpisodeDirect(series, ep, resume);
   };
 
   const handleTraktAction = async (kindAction: 'watched' | 'watchlist') => {
@@ -520,7 +688,7 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
                     <button
                       key={ep.id}
                       type="button"
-                      onClick={() => handleLaunchEpisode(selectedItem, ep)}
+                      onClick={() => handleLaunchEpisode(selectedItem, ep, true)}
                       className={`w-full text-left px-2.5 py-2 rounded-lg text-xs transition-colors cursor-pointer ${
                         active ? 'text-white font-semibold' : 'text-slate-300 hover:bg-white/5'
                       }`}
@@ -593,6 +761,23 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
             <Star className={`w-3.5 h-3.5 ${favoritesOnly ? 'fill-amber-300' : ''}`} />
             <span>Favorites{favoriteItems.length > 0 ? ` (${favoriteItems.length})` : ''}</span>
           </button>
+
+          {discoveryFilter && (
+            <button
+              type="button"
+              onClick={() => {
+                setDiscoveryFilter(null);
+                setDiscoveryResults(null);
+              }}
+              className="px-2.5 py-1.5 rounded-lg border text-xs inline-flex items-center gap-1.5 shrink-0 cursor-pointer bg-purple-500/20 border-purple-400/50 text-purple-200 font-semibold"
+              title="Clear discovery filter"
+            >
+              <Sparkles className="w-3 h-3" />
+              <span className="capitalize">{discoveryFilter.kind}:</span>
+              <span className="max-w-[140px] truncate">{discoveryFilter.value}</span>
+              <X className="w-3 h-3" />
+            </button>
+          )}
 
           <div className="relative flex-1 max-w-xs">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -967,12 +1152,19 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
                 {displayGenres.length > 0 && (
                   <div className="flex flex-wrap gap-1.5">
                     {displayGenres.slice(0, 5).map((g) => (
-                      <span
+                      <button
                         key={g}
-                        className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-white/5 border border-white/10 text-slate-300"
+                        type="button"
+                        onClick={() => {
+                          setFavoritesOnly(false);
+                          setDiscoveryFilter({ kind: 'genre', value: g });
+                          onShowToast?.(`Filtering by genre: ${g}`);
+                        }}
+                        title={`Find more "${g}" titles`}
+                        className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-white/5 hover:bg-purple-500/25 border border-white/10 hover:border-purple-400/50 text-slate-200 cursor-pointer transition-colors"
                       >
                         {g}
-                      </span>
+                      </button>
                     ))}
                   </div>
                 )}
@@ -1045,25 +1237,46 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
                 )}
 
                 {displayDirector && (
-                  <div className="text-[11px] text-slate-400">
-                    <span className="text-slate-500 font-semibold uppercase text-[10px] mr-1.5">
+                  <div className="text-[11px] text-slate-400 flex items-center flex-wrap gap-1.5">
+                    <span className="text-slate-500 font-semibold uppercase text-[10px]">
                       Director
                     </span>
-                    <span className="text-slate-200">{displayDirector}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFavoritesOnly(false);
+                        setDiscoveryFilter({ kind: 'director', value: displayDirector });
+                        onShowToast?.(`Filtering by director: ${displayDirector}`);
+                      }}
+                      title={`Find more titles directed by ${displayDirector}`}
+                      className="px-2 py-0.5 rounded-md bg-white/5 hover:bg-purple-500/25 border border-white/10 hover:border-purple-400/50 text-slate-200 cursor-pointer transition-colors"
+                    >
+                      {displayDirector}
+                    </button>
                   </div>
                 )}
 
                 {displayCast.length > 0 && (
                   <div className="space-y-1.5 pt-1">
                     <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                      <Users className="w-3 h-3" /> Cast
+                      <Users className="w-3 h-3" /> Cast (Click to Discover)
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {displayCast.map((actor) => (
-                        <div
+                        <button
                           key={actor.name}
-                          className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-white/5 border border-white/10 text-[11px] text-slate-200"
-                          title={actor.character ? `${actor.name} as ${actor.character}` : actor.name}
+                          type="button"
+                          onClick={() => {
+                            setFavoritesOnly(false);
+                            setDiscoveryFilter({ kind: 'cast', value: actor.name });
+                            onShowToast?.(`Filtering by cast: ${actor.name}`);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-white/5 hover:bg-purple-500/25 border border-white/10 hover:border-purple-400/50 text-[11px] text-slate-200 cursor-pointer transition-colors"
+                          title={
+                            actor.character
+                              ? `${actor.name} as ${actor.character} — click to find more`
+                              : `Find more titles with ${actor.name}`
+                          }
                         >
                           {actor.profileUrl && (
                             <img
@@ -1074,7 +1287,54 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
                             />
                           )}
                           <span className="truncate max-w-[120px]">{actor.name}</span>
-                        </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Horizontally Scrollable "More Like This" Shelf */}
+                {similarItems.length > 0 && (
+                  <div className="space-y-2 pt-2 border-t border-white/10">
+                    <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      <span className="inline-flex items-center gap-1">
+                        <Sparkles className="w-3 h-3 text-blue-300" /> More Like This
+                      </span>
+                      <span>{similarItems.length}</span>
+                    </div>
+                    <div className="flex gap-2 overflow-x-auto vtx-scroll pb-1.5">
+                      {similarItems.map((sim) => (
+                        <button
+                          key={sim.id}
+                          type="button"
+                          onClick={() => setSelectedItem(sim)}
+                          className="w-24 shrink-0 text-left rounded-lg overflow-hidden border border-white/10 hover:border-blue-400/60 bg-white/5 transition-colors cursor-pointer group"
+                          title={sim.name}
+                        >
+                          <div className="aspect-[2/3] bg-slate-900 overflow-hidden">
+                            {sim.poster ? (
+                              <img
+                                src={sim.poster}
+                                alt=""
+                                loading="lazy"
+                                className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center text-slate-600">
+                                {mode === 'vod' ? (
+                                  <Film className="w-5 h-5" />
+                                ) : (
+                                  <Clapperboard className="w-5 h-5" />
+                                )}
+                              </div>
+                            )}
+                          </div>
+                          <div className="p-1.5">
+                            <div className="text-[10px] font-medium text-slate-200 truncate">
+                              {sim.name}
+                            </div>
+                          </div>
+                        </button>
                       ))}
                     </div>
                   </div>
@@ -1090,25 +1350,39 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
                     ) : loadedSeasons.length === 0 ? (
                       <span className="text-xs text-slate-400">No seasons available</span>
                     ) : (
-                      loadedSeasons.map((s) => (
-                        <button
-                          key={s.seasonNum}
-                          type="button"
-                          onClick={() => setSelectedSeasonNum(s.seasonNum)}
-                          className={`px-2.5 py-1 rounded-lg text-xs font-semibold shrink-0 cursor-pointer ${
-                            s.seasonNum === selectedSeasonNum
-                              ? 'text-white'
-                              : 'text-slate-400 hover:bg-white/10'
-                          }`}
-                          style={
-                            s.seasonNum === selectedSeasonNum
-                              ? { background: 'var(--accent-primary)' }
-                              : undefined
-                          }
-                        >
-                          {s.name}
-                        </button>
-                      ))
+                      loadedSeasons.map((s) => {
+                        const prog = getSeasonProgressSummary(s, progressByMediaId);
+                        return (
+                          <button
+                            key={s.seasonNum}
+                            type="button"
+                            onClick={() => setSelectedSeasonNum(s.seasonNum)}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-semibold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
+                              s.seasonNum === selectedSeasonNum
+                                ? 'text-white'
+                                : 'text-slate-400 hover:bg-white/10'
+                            }`}
+                            style={
+                              s.seasonNum === selectedSeasonNum
+                                ? { background: 'var(--accent-primary)' }
+                                : undefined
+                            }
+                          >
+                            <span>{s.name}</span>
+                            {prog.watched > 0 && (
+                              <span
+                                className={`text-[10px] px-1 rounded ${
+                                  prog.allWatched
+                                    ? 'bg-emerald-500/30 text-emerald-200'
+                                    : 'bg-black/30 text-slate-200'
+                                }`}
+                              >
+                                {prog.watched}/{prog.total}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })
                     )}
                   </div>
 
@@ -1136,7 +1410,7 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
                         >
                           <button
                             type="button"
-                            onClick={() => handleLaunchEpisode(selectedItem, ep)}
+                            onClick={() => handleLaunchEpisode(selectedItem, ep, true)}
                             className="flex-1 min-w-0 text-left p-2.5 cursor-pointer space-y-1"
                           >
                             <div className="flex items-center justify-between gap-2">
@@ -1185,6 +1459,13 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
           );
         })()}
       </div>
+
+      <ResumePromptModal
+        target={resumePrompt?.target || null}
+        onResume={() => resumePrompt?.onConfirmResume()}
+        onStartOver={() => resumePrompt?.onConfirmRestart()}
+        onCancel={() => setResumePrompt(null)}
+      />
     </div>
   );
 };

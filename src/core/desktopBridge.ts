@@ -1,5 +1,12 @@
 import type { VortixDesktopApi } from '../shared/types/ipc';
-import type { CatalogCategory, CatalogItem, DrmMeta, EpgProgram } from '../shared/types/media';
+import type {
+  CatalogCategory,
+  CatalogItem,
+  DrmMeta,
+  EpgProgram,
+  SeriesEpisode,
+  SeriesSeason,
+} from '../shared/types/media';
 import type { AppSettings } from '../shared/types/profile';
 
 export function getDesktopBridge(): VortixDesktopApi | null {
@@ -49,6 +56,9 @@ export interface ActivePlaybackMedia {
   imdbId?: string;
   year?: string;
   seriesTitle?: string;
+  sourceSeries?: CatalogItem;
+  seriesSeasons?: SeriesSeason[];
+  currentEpisode?: SeriesEpisode;
 }
 
 const ADULT_KEYWORD_RE =

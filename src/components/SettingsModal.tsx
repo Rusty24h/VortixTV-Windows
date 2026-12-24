@@ -948,6 +948,91 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </option>
                   </select>
                 </div>
+
+                {/* Cinema VOD & Binge-Watching Settings */}
+                <div className="pt-2 space-y-2.5">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    Cinema VOD &amp; Binge-Watching
+                  </h3>
+
+                  <label className="flex items-center justify-between p-3 rounded-xl border border-white/10 bg-white/5 cursor-pointer">
+                    <div>
+                      <div className="text-xs font-semibold text-white">Auto-Play Next Episode</div>
+                      <div className="text-[11px] text-slate-400">
+                        Show Up-Next countdown and advance episodes automatically
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={settings.autoplayNextEpisode !== false}
+                      onChange={(e) =>
+                        void onUpdateSettings({ autoplayNextEpisode: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-blue-500 cursor-pointer"
+                    />
+                  </label>
+
+                  <div className="flex items-center justify-between p-3 rounded-xl border border-white/10 bg-white/5">
+                    <div>
+                      <div className="text-xs font-semibold text-white">Up-Next Countdown</div>
+                      <div className="text-[11px] text-slate-400">
+                        Seconds before automatically playing the next episode
+                      </div>
+                    </div>
+                    <select
+                      value={settings.nextEpisodeCountdownSec ?? 10}
+                      onChange={(e) =>
+                        void onUpdateSettings({ nextEpisodeCountdownSec: Number(e.target.value) })
+                      }
+                      className="px-3 py-1.5 rounded-lg text-xs bg-black/40 border border-white/15 text-white"
+                    >
+                      {[5, 10, 15, 20].map((sec) => (
+                        <option key={sec} value={sec} className="bg-slate-900">
+                          {sec}s
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <label className="flex items-center justify-between p-3 rounded-xl border border-white/10 bg-white/5 cursor-pointer">
+                    <div>
+                      <div className="text-xs font-semibold text-white">Resume Prompt Dialog</div>
+                      <div className="text-[11px] text-slate-400">
+                        Ask to Resume or Start Over when reopening partially watched titles
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={settings.resumePromptEnabled !== false}
+                      onChange={(e) =>
+                        void onUpdateSettings({ resumePromptEnabled: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-blue-500 cursor-pointer"
+                    />
+                  </label>
+
+                  <div className="flex items-center justify-between p-3 rounded-xl border border-white/10 bg-white/5">
+                    <div>
+                      <div className="text-xs font-semibold text-white">Default Skip Intro</div>
+                      <div className="text-[11px] text-slate-400">
+                        Default intro duration (can be fine-tuned per series in player)
+                      </div>
+                    </div>
+                    <select
+                      value={settings.defaultSkipIntroSec ?? 85}
+                      onChange={(e) =>
+                        void onUpdateSettings({ defaultSkipIntroSec: Number(e.target.value) })
+                      }
+                      className="px-3 py-1.5 rounded-lg text-xs bg-black/40 border border-white/15 text-white"
+                    >
+                      {[45, 60, 75, 85, 90, 120].map((sec) => (
+                        <option key={sec} value={sec} className="bg-slate-900">
+                          {sec}s
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
               </div>
             )}
 

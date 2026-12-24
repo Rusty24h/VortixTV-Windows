@@ -245,7 +245,7 @@ export class TmdbService {
 
     const detail = (await this.requestJson(`/${mediaType}/${resolvedId}`, cleanKey, {
       language: lang,
-      append_to_response: 'credits,videos,external_ids',
+      append_to_response: 'credits,videos,external_ids,recommendations',
     }).catch(() => null)) as Record<string, unknown> | null;
 
     if (!detail) {
@@ -323,6 +323,14 @@ export class TmdbService {
           ? (detail.episode_run_time[0] as number)
           : undefined;
 
+    const recsObj = (detail.recommendations || {}) as {
+      results?: Array<Record<string, unknown>>;
+    };
+    const similarTitles = (Array.isArray(recsObj.results) ? recsObj.results : [])
+      .slice(0, 18)
+      .map((r) => String(r.title || r.name || '').trim())
+      .filter(Boolean);
+
     return {
       source: 'tmdb',
       tmdbId,
@@ -358,6 +366,7 @@ export class TmdbService {
         typeof detail.number_of_episodes === 'number' ? detail.number_of_episodes : undefined,
       status: typeof detail.status === 'string' ? detail.status : undefined,
       tmdbUrl: tmdbId ? `https://www.themoviedb.org/${mediaType}/${tmdbId}` : undefined,
+      similarTitles: similarTitles.length > 0 ? similarTitles : undefined,
     };
   }
 

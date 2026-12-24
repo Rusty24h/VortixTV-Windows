@@ -212,6 +212,7 @@ function emptyTelemetry(): StreamTelemetrySnapshot {
     positionSec: 0,
     durationSec: 0,
     paused: true,
+    playbackRate: 1,
     audioTracks: [],
     subtitleTracks: [],
   };
@@ -315,6 +316,12 @@ export class PlayerController {
     const engine = selectWebEngine(source);
     this.activeEngine = engine;
     this.telemetry.engine = engine;
+    if (source.isLive) {
+      this.videoEl.playbackRate = 1;
+      this.telemetry.playbackRate = 1;
+    } else {
+      this.telemetry.playbackRate = this.videoEl.playbackRate || 1;
+    }
     this.bindVideoElementEvents(this.videoEl, source);
     this.startTelemetryLoop();
 
@@ -462,6 +469,16 @@ export class PlayerController {
     if (this.videoEl) {
       this.videoEl.volume = clamped / 100;
     }
+  }
+
+  public setPlaybackRate(rate: number): number {
+    const clamped = Math.max(0.5, Math.min(2.0, Math.round(rate * 100) / 100));
+    if (this.videoEl) {
+      this.videoEl.playbackRate = clamped;
+    }
+    this.telemetry.playbackRate = clamped;
+    this.emitTelemetry();
+    return clamped;
   }
 
   public async setAudioTrack(trackId: string | number): Promise<void> {
