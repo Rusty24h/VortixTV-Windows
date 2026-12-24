@@ -166,6 +166,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   }, [open, query, activeProfileId]);
 
   const results = useMemo<CommandPaletteResult[]>(() => {
+    if (!open) return [];
     const q = query.trim().toLowerCase();
     const out: CommandPaletteResult[] = [];
 
@@ -217,7 +218,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     }
 
     return out.slice(0, 40);
-  }, [query, workerHits, liveItems, vodItems, seriesItems, profiles, activeProfileId]);
+  }, [open, query, workerHits, liveItems, vodItems, seriesItems, profiles, activeProfileId]);
 
   useEffect(() => {
     setSelectedIndex(0);
@@ -278,6 +279,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       }}
       className="vtx-dialog w-[640px]"
     >
+      {open && (
       <div className="flex flex-col max-h-[75vh]">
         <h1 id="command-palette-title" className="sr-only">
           Command Palette Search
@@ -354,6 +356,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           <span>Powered by off-thread NDJSON index</span>
         </div>
       </div>
+      )}
     </dialog>
   );
 };

@@ -14,6 +14,7 @@ import {
   Lock,
   MonitorPlay,
   Palette,
+  Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -56,7 +57,13 @@ import type {
   SurfaceTheme,
   ThemeAccent,
 } from '../shared/types/profile';
+import {
+  getProfileAvatar,
+  PROFILE_AVATARS,
+  resolveProfileAvatarIndex,
+} from '../assets/profileAvatars';
 import { getChannelOverrides, saveChannelOverride } from '../core/catalogManager';
+import { AvatarPickerModal } from './AvatarPickerModal';
 import { formatRelativeTime, getDesktopBridge, type SettingsTabId } from '../core/desktopBridge';
 import { buildSubtitleCueStyle } from '../core/subtitleEngine';
 import {
@@ -98,6 +105,8 @@ interface SettingsModalProps {
   liveCategories?: CatalogCategory[];
   liveChannels?: CatalogItem[];
   onDeadChannelsHidden?: (count: number) => void;
+  initialEditProfile?: PortalProfile | null;
+  onConsumedInitialEditProfile?: () => void;
 }
 
 const ACCENT_PALETTES: Array<{ id: ThemeAccent; label: string; swatch: string }> = [
@@ -140,6 +149,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   liveCategories = [],
   liveChannels = [],
   onDeadChannelsHidden,
+  initialEditProfile,
+  onConsumedInitialEditProfile,
 }) => {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
@@ -157,6 +168,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [xtreamPass, setXtreamPass] = useState('');
   const [m3uUrl, setM3uUrl] = useState('');
   const [epgUrlInput, setEpgUrlInput] = useState('');
+  const [avatarIdxInput, setAvatarIdxInput] = useState<number>(0);
+  const [avatarPickerTarget, setAvatarPickerTarget] = useState<
+    { mode: 'form' } | { mode: 'profile'; profile: PortalProfile; fallbackIdx: number } | null
+  >(null);
 
   // VTX1 Sync State
   const [exportedCode, setExportedCode] = useState('');
@@ -271,7 +286,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setXtreamPass(prof.xtreamPass || '');
     setM3uUrl(prof.m3uUrl || '');
     setEpgUrlInput(prof.epgUrl || '');
+    setAvatarIdxInput(resolveProfileAvatarIndex(prof, 0));
   };
+
+  useEffect(() => {
+    if (open && initialEditProfile) {
+      setActiveTab('profiles');
+      loadProfileIntoForm(initialEditProfile);
+      onConsumedInitialEditProfile?.();
+    }
+  }, [open, initialEditProfile, onConsumedInitialEditProfile]);
 
   const resetProfileForm = () => {
     setEditingId('');
@@ -285,6 +309,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setXtreamPass('');
     setM3uUrl('');
     setEpgUrlInput('');
+    setAvatarIdxInput(profiles.length % PROFILE_AVATARS.length);
   };
 
   const handleSaveProfileSubmit = async (e: React.FormEvent) => {
@@ -302,6 +327,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       xtreamPass: profType === 'xtream' ? xtreamPass.trim() : undefined,
       m3uUrl: profType === 'm3u' ? m3uUrl.trim() : undefined,
       epgUrl: epgUrlInput.trim() || undefined,
+      avatarIdx: avatarIdxInput,
     };
     await onSaveProfile(next);
     setStatusMsg(`Saved profile "${next.name}".`);
@@ -514,6 +540,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       }}
       className="vtx-dialog w-[840px] h-[600px]"
     >
+      {open && (
       <div className="flex flex-col h-full">
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between">
@@ -584,13 +611,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 {profiles.length > 0 && (
                   <div className="space-y-1.5">
-                    {profiles.map((prof) => {
+                    {profiles.map((prof, pIdx) => {
                       const active = prof.id === activeProfileId;
+                      const profAv = getProfileAvatar(resolveProfileAvatarIndex(prof, pIdx));
                       return (
                         <div
                           key={prof.id}
-                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-white/10 bg-white/5 text-xs"
+                          className="flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl border border-white/10 bg-white/5 text-xs"
                         >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAvatarPickerTarget({
+                                mode: 'profile',
+                                profile: prof,
+                                fallbackIdx: pIdx,
+                              })
+                            }
+                            title="Change Profile Avatar (Netflix-style gallery)"
+                            aria-label={`Change avatar for ${prof.name}`}
+                            className="group relative w-10 h-10 rounded-[6px] overflow-hidden border border-white/20 hover:border-white shrink-0 cursor-pointer"
+                          >
+                            <img
+                              src={profAv.url}
+                              alt={profAv.label}
+                              className="w-full h-full object-cover"
+                            />
+                            <span className="absolute inset-0 bg-black/55 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
+                              <Pencil className="w-3.5 h-3.5 text-white" />
+                            </span>
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => onSelectProfile(prof.id)}
@@ -614,6 +665,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               {prof.type.toUpperCase()} ·{' '}
                               {prof.portal || prof.xtreamUrl || prof.m3uUrl || 'Local file'}
                             </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAvatarPickerTarget({
+                                mode: 'profile',
+                                profile: prof,
+                                fallbackIdx: pIdx,
+                              })
+                            }
+                            className="px-2 py-1 rounded-lg bg-white/5 hover:bg-white/15 text-slate-300 cursor-pointer"
+                          >
+                            Avatar
                           </button>
                           <button
                             type="button"
@@ -766,6 +830,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     placeholder="Optional XMLTV EPG URL (.xml or .xml.gz)"
                     className="w-full px-3 py-1.5 rounded-lg text-xs bg-black/30 border border-white/15 text-white"
                   />
+
+                  <div className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-black/25 border border-white/10">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => setAvatarPickerTarget({ mode: 'form' })}
+                        className="relative w-12 h-12 rounded-[6px] overflow-hidden border-2 border-white/30 hover:border-white shrink-0 cursor-pointer"
+                        title="Open Avatar Gallery"
+                      >
+                        <img
+                          src={getProfileAvatar(avatarIdxInput).url}
+                          alt={getProfileAvatar(avatarIdxInput).label}
+                          className="w-full h-full object-cover"
+                        />
+                      </button>
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-white">
+                          Profile Avatar: {getProfileAvatar(avatarIdxInput).label}
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          {PROFILE_AVATARS.length} studio &amp; classic icons available
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setAvatarPickerTarget({ mode: 'form' })}
+                      className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white/10 hover:bg-white/20 text-white shrink-0 cursor-pointer"
+                    >
+                      Choose Avatar…
+                    </button>
+                  </div>
 
                   <button
                     type="submit"
@@ -2444,6 +2540,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         </div>
       </div>
+      )}
+
+      <AvatarPickerModal
+        open={avatarPickerTarget !== null}
+        profileName={
+          avatarPickerTarget?.mode === 'profile'
+            ? avatarPickerTarget.profile.name
+            : profName || 'New Profile'
+        }
+        selectedAvatarIdx={
+          avatarPickerTarget?.mode === 'profile'
+            ? resolveProfileAvatarIndex(
+                avatarPickerTarget.profile,
+                avatarPickerTarget.fallbackIdx
+              )
+            : avatarIdxInput
+        }
+        onSelectAvatar={(idx) => {
+          if (avatarPickerTarget?.mode === 'profile') {
+            const updated: PortalProfile = { ...avatarPickerTarget.profile, avatarIdx: idx };
+            if (editingId === updated.id) setAvatarIdxInput(idx);
+            const saveFn = onUpdateProfileMetadata || onSaveProfile;
+            void saveFn(updated).then(() => {
+              setStatusMsg(`Updated avatar for "${updated.name}" to ${getProfileAvatar(idx).label}.`);
+            });
+          } else {
+            setAvatarIdxInput(idx);
+          }
+        }}
+        onClose={() => setAvatarPickerTarget(null)}
+      />
     </dialog>
   );
 };

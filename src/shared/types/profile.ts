@@ -17,6 +17,7 @@ export interface PortalProfile {
   epgOffsetHours?: number;
   userAgent?: string;
   httpReferer?: string;
+  avatarIdx?: number;
 }
 
 export type ThemeAccent = 'blue' | 'purple' | 'cyan' | 'green' | 'red' | 'amber' | 'rose';

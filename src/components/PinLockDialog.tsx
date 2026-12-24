@@ -71,6 +71,7 @@ export const PinLockDialog: React.FC<PinLockDialogProps> = ({
       }}
       className="vtx-dialog w-[400px]"
     >
+      {open && (
       <form onSubmit={(e) => void handleSubmit(e)} className="p-5 space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -147,6 +148,7 @@ export const PinLockDialog: React.FC<PinLockDialogProps> = ({
           </button>
         </div>
       </form>
+      )}
     </dialog>
   );
 };

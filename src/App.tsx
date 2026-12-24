@@ -155,6 +155,28 @@ const VideoStageSlot: React.FC<VideoStageSlotProps> = ({ host, parkingRef, activ
   return <div ref={slotRef} className="w-full h-full flex" />;
 };
 
+interface TelemetryVideoStageProps
+  extends Omit<React.ComponentProps<typeof VideoStage>, 'telemetry'> {
+  subscribeTelemetry: (fn: (snap: StreamTelemetrySnapshot) => void) => () => void;
+  initialTelemetry: StreamTelemetrySnapshot;
+}
+
+/**
+ * Isolates high-frequency (500ms) playback telemetry updates away from root `App`
+ * so Live TV channels, Sidebar, TitleBar, and modals perform zero re-renders during playback.
+ */
+const TelemetryVideoStage: React.FC<TelemetryVideoStageProps> = ({
+  subscribeTelemetry,
+  initialTelemetry,
+  ...rest
+}) => {
+  const [telemetry, setTelemetry] = useState<StreamTelemetrySnapshot>(initialTelemetry);
+
+  useEffect(() => subscribeTelemetry(setTelemetry), [subscribeTelemetry]);
+
+  return <VideoStage {...rest} telemetry={telemetry} />;
+};
+
 export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<AppNavTab>('live');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -230,6 +252,7 @@ export const App: React.FC = () => {
   const [quickCleanKind, setQuickCleanKind] = useState<'live' | 'vod' | 'series' | null>(null);
   const [catalogPrefsRev, setCatalogPrefsRev] = useState(0);
   const [profilePickerOpen, setProfilePickerOpen] = useState(false);
+  const [settingsEditProfile, setSettingsEditProfile] = useState<PortalProfile | null>(null);
   const [updaterStatus, setUpdaterStatus] = useState<AutoUpdateStatus | null>(null);
   const startupModeHandledRef = useRef(false);
   const [epgReminders, setEpgReminders] = useState<EpgReminder[]>(() => listEpgReminders());
@@ -255,11 +278,17 @@ export const App: React.FC = () => {
   } | null>(null);
   const [toast, setToast] = useState<string>('');
 
-  // Playback state
+  // Playback state (telemetry is isolated inside TelemetryVideoStage to avoid 500ms root re-renders)
   const [activeMedia, setActiveMedia] = useState<ActivePlaybackMedia | null>(null);
   const [previousLiveChannel, setPreviousLiveChannel] = useState<CatalogItem | null>(null);
-  const [telemetry, setTelemetry] = useState<StreamTelemetrySnapshot>(EMPTY_TELEMETRY);
   const [unsupportedCodec, setUnsupportedCodec] = useState<UnsupportedCodecNotice | null>(null);
+  const telemetryListenersRef = useRef<Set<(snap: StreamTelemetrySnapshot) => void>>(new Set());
+  const subscribeTelemetry = useCallback((fn: (snap: StreamTelemetrySnapshot) => void) => {
+    telemetryListenersRef.current.add(fn);
+    return () => {
+      telemetryListenersRef.current.delete(fn);
+    };
+  }, []);
 
   // Persistent non-VDOM host for VideoStage so moveBefore() reparents <video> without losing MSE/playback
   const videoHostEl = useMemo(() => {
@@ -300,9 +329,6 @@ export const App: React.FC = () => {
     activeMediaRef.current = activeMedia;
   }, [activeMedia]);
   useEffect(() => {
-    telemetryRef.current = telemetry;
-  }, [telemetry]);
-  useEffect(() => {
     settingsRef.current = settings;
   }, [settings]);
 
@@ -339,7 +365,10 @@ export const App: React.FC = () => {
     () =>
       new PlayerController({
         callbacks: {
-          onTelemetry: (snap) => setTelemetry(snap),
+          onTelemetry: (snap) => {
+            telemetryRef.current = snap;
+            telemetryListenersRef.current.forEach((fn) => fn(snap));
+          },
           onUnsupportedCodec: (notice) => setUnsupportedCodec(notice),
           onEnded: (info) => {
             void refreshProgress();
@@ -1745,10 +1774,11 @@ export const App: React.FC = () => {
   );
 
   const persistentVideoStagePortal = createPortal(
-    <VideoStage
+    <TelemetryVideoStage
       controller={controller}
       media={activeMedia}
-      telemetry={telemetry}
+      subscribeTelemetry={subscribeTelemetry}
+      initialTelemetry={EMPTY_TELEMETRY}
       settings={settings}
       progressRecords={progressRecords}
       unsupportedCodec={unsupportedCodec}
@@ -2353,15 +2383,28 @@ export const App: React.FC = () => {
           setCatalogPrefsRev((r) => r + 1);
           showToast(`Hidden ${count} dead channel(s) from Live TV.`);
         }}
+        initialEditProfile={settingsEditProfile}
+        onConsumedInitialEditProfile={() => setSettingsEditProfile(null)}
       />
 
-      {/* Who's Watching? Profile Picker Modal (Group 5) */}
+      {/* Exact VortixTV "Who's watching?" Full-Screen Profile Picker Modal */}
       <ProfilePickerModal
         open={profilePickerOpen}
         profiles={profiles}
         activeProfileId={activeProfileId}
         onSelectProfile={(id) => void handleSelectProfile(id)}
+        onAddProfile={() => {
+          setSettingsEditProfile(null);
+          setSettingsTab('profiles');
+          setSettingsOpen(true);
+        }}
+        onEditProfile={(prof) => {
+          setSettingsEditProfile(prof);
+          setSettingsTab('profiles');
+          setSettingsOpen(true);
+        }}
         onManageProfiles={() => {
+          setSettingsEditProfile(null);
           setSettingsTab('profiles');
           setSettingsOpen(true);
         }}
