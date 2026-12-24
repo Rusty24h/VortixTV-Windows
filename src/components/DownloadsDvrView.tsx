@@ -1,22 +1,49 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Bell,
+  CalendarClock,
   CircleDot,
   Download,
   FolderOpen,
   HardDriveDownload,
   Pause,
   Play,
+  Plus,
+  Sparkles,
   Square,
   Trash2,
 } from 'lucide-react';
 import type { DvrRecordingRecord, VodDownloadRecord } from '../shared/types/media';
 import type { AppSettings } from '../shared/types/profile';
-import { formatBytes, formatRelativeTime, formatTimeSec } from '../core/desktopBridge';
+import type {
+  DvrWatchlistRule,
+  EpgReminder,
+  ScheduledDvrJob,
+} from '../core/epgScheduler';
+import {
+  formatBytes,
+  formatClockTime,
+  formatRelativeTime,
+  formatTimeSec,
+} from '../core/desktopBridge';
 
 interface DownloadsDvrViewProps {
   recordings: DvrRecordingRecord[];
   downloads: VodDownloadRecord[];
   settings: AppSettings;
+  reminders?: EpgReminder[];
+  scheduledJobs?: ScheduledDvrJob[];
+  watchlistRules?: DvrWatchlistRule[];
+  onDeleteReminder?: (id: string) => void;
+  onDeleteScheduledJob?: (id: string) => void;
+  onAddWatchlistRule?: (rule: {
+    keyword: string;
+    channelFilter?: string;
+    autoRecord: boolean;
+    autoTune: boolean;
+  }) => void;
+  onToggleWatchlistRule?: (id: string) => void;
+  onDeleteWatchlistRule?: (id: string) => void;
   onStopRecording: (id: string) => void;
   onPlayRecording: (rec: DvrRecordingRecord) => void;
   onDeleteRecording: (id: string) => void;
@@ -34,6 +61,14 @@ export const DownloadsDvrView: React.FC<DownloadsDvrViewProps> = ({
   recordings,
   downloads,
   settings,
+  reminders = [],
+  scheduledJobs = [],
+  watchlistRules = [],
+  onDeleteReminder,
+  onDeleteScheduledJob,
+  onAddWatchlistRule,
+  onToggleWatchlistRule,
+  onDeleteWatchlistRule,
   onStopRecording,
   onPlayRecording,
   onDeleteRecording,
@@ -46,13 +81,18 @@ export const DownloadsDvrView: React.FC<DownloadsDvrViewProps> = ({
   onRevealDownload,
   onBrowseDownloadsDir,
 }) => {
-  const [subTab, setSubTab] = useState<'dvr' | 'downloads'>('dvr');
+  const [subTab, setSubTab] = useState<'dvr' | 'downloads' | 'schedules'>('dvr');
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [ruleKeyword, setRuleKeyword] = useState('');
+  const [ruleChannel, setRuleChannel] = useState('');
+  const [ruleAutoRecord, setRuleAutoRecord] = useState(true);
+  const [ruleAutoTune, setRuleAutoTune] = useState(false);
 
   const activeRecCount = recordings.filter((r) => r.status === 'recording').length;
   const activeDlCount = downloads.filter(
     (d) => d.status === 'downloading' || d.status === 'queued'
   ).length;
+  const schedulesTotal = scheduledJobs.length + reminders.length + watchlistRules.length;
 
   useEffect(() => {
     if (activeRecCount === 0) return;
@@ -101,26 +141,275 @@ export const DownloadsDvrView: React.FC<DownloadsDvrViewProps> = ({
                 {activeDlCount > 0 ? ` · ${activeDlCount} active` : ''})
               </span>
             </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('schedules')}
+              className={`px-3 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+                subTab === 'schedules' ? 'text-white' : 'text-slate-400 hover:text-white'
+              }`}
+              style={subTab === 'schedules' ? { background: 'var(--accent-primary)' } : undefined}
+            >
+              <CalendarClock className="w-3.5 h-3.5" />
+              <span>Schedules &amp; Rules ({schedulesTotal})</span>
+            </button>
           </div>
 
-          <button
-            type="button"
-            onClick={subTab === 'dvr' ? onBrowseRecordingsDir : onBrowseDownloadsDir}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 cursor-pointer"
-            title={
-              subTab === 'dvr'
-                ? settings.recordingsDir || 'Default Videos/VortixTV Recordings'
-                : settings.downloadsDir || 'Default Downloads/VortixTV Downloads'
-            }
-          >
-            <FolderOpen className="w-3.5 h-3.5" /> Change Folder…
-          </button>
+          {subTab !== 'schedules' && (
+            <button
+              type="button"
+              onClick={subTab === 'dvr' ? onBrowseRecordingsDir : onBrowseDownloadsDir}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 cursor-pointer"
+              title={
+                subTab === 'dvr'
+                  ? settings.recordingsDir || 'Default Videos/VortixTV Recordings'
+                  : settings.downloadsDir || 'Default Downloads/VortixTV Downloads'
+              }
+            >
+              <FolderOpen className="w-3.5 h-3.5" /> Change Folder…
+            </button>
+          )}
         </div>
       </div>
 
       {/* Body */}
       <div className="flex-1 overflow-y-auto vtx-scroll p-4">
-        {subTab === 'dvr' ? (
+        {subTab === 'schedules' ? (
+          <div className="space-y-6 max-w-5xl">
+            {/* Keyword Watchlist Auto-Record / Auto-Tune Rules */}
+            <section className="rounded-xl border border-white/10 vtx-panel p-4 space-y-3">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-amber-300" />
+                <div>
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-white">
+                    Keyword Watchlist Rules (Auto-Record &amp; Auto-Tune)
+                  </h2>
+                  <p className="text-[11px] text-slate-400">
+                    Automatically schedule DVR recordings or Auto-Tune reminders whenever upcoming
+                    EPG programmes match your keywords.
+                  </p>
+                </div>
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const kw = ruleKeyword.trim();
+                  if (!kw || (!ruleAutoRecord && !ruleAutoTune)) return;
+                  onAddWatchlistRule?.({
+                    keyword: kw,
+                    channelFilter: ruleChannel.trim() || undefined,
+                    autoRecord: ruleAutoRecord,
+                    autoTune: ruleAutoTune,
+                  });
+                  setRuleKeyword('');
+                  setRuleChannel('');
+                }}
+                className="flex flex-wrap items-center gap-2"
+              >
+                <input
+                  type="text"
+                  value={ruleKeyword}
+                  onChange={(e) => setRuleKeyword(e.target.value)}
+                  placeholder="Keyword (e.g. Champions League, News, F1)"
+                  className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg text-xs bg-black/35 border border-white/15 text-white placeholder:text-slate-500"
+                />
+                <input
+                  type="text"
+                  value={ruleChannel}
+                  onChange={(e) => setRuleChannel(e.target.value)}
+                  placeholder="Optional channel filter (e.g. Sky)"
+                  className="w-48 px-3 py-1.5 rounded-lg text-xs bg-black/35 border border-white/15 text-white placeholder:text-slate-500"
+                />
+                <label className="inline-flex items-center gap-1.5 text-xs text-slate-200 cursor-pointer px-2">
+                  <input
+                    type="checkbox"
+                    checked={ruleAutoRecord}
+                    onChange={(e) => setRuleAutoRecord(e.target.checked)}
+                    className="accent-red-500"
+                  />
+                  Auto-Record
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-xs text-slate-200 cursor-pointer px-2">
+                  <input
+                    type="checkbox"
+                    checked={ruleAutoTune}
+                    onChange={(e) => setRuleAutoTune(e.target.checked)}
+                    className="accent-amber-500"
+                  />
+                  Auto-Tune
+                </label>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer"
+                  style={{ background: 'var(--accent-primary)' }}
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add Rule
+                </button>
+              </form>
+
+              {watchlistRules.length === 0 ? (
+                <p className="text-xs text-slate-500 pt-1">No keyword watchlist rules yet.</p>
+              ) : (
+                <div className="space-y-1.5 pt-1">
+                  {watchlistRules.map((rule) => (
+                    <div
+                      key={rule.id}
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white/5 border border-white/10 text-xs"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={rule.enabled}
+                          onChange={() => onToggleWatchlistRule?.(rule.id)}
+                          aria-label={`Toggle rule ${rule.keyword}`}
+                          className="accent-blue-500 cursor-pointer"
+                        />
+                        <span
+                          className={`font-semibold truncate ${
+                            rule.enabled ? 'text-white' : 'text-slate-500 line-through'
+                          }`}
+                        >
+                          &ldquo;{rule.keyword}&rdquo;
+                        </span>
+                        {rule.channelFilter && (
+                          <span className="px-1.5 py-0.5 rounded bg-white/10 text-[10px] text-slate-300">
+                            Channel: {rule.channelFilter}
+                          </span>
+                        )}
+                        {rule.autoRecord && (
+                          <span className="px-1.5 py-0.5 rounded bg-red-500/20 text-[10px] text-red-300 font-semibold">
+                            Auto-Record
+                          </span>
+                        )}
+                        {rule.autoTune && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-[10px] text-amber-200 font-semibold">
+                            Auto-Tune
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteWatchlistRule?.(rule.id)}
+                        className="p-1 rounded hover:bg-red-500/20 text-red-400 cursor-pointer"
+                        aria-label={`Delete rule ${rule.keyword}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* Scheduled Future DVR Recordings */}
+            <section className="rounded-xl border border-white/10 vtx-panel p-4 space-y-2.5">
+              <div className="flex items-center gap-2">
+                <CircleDot className="w-4 h-4 text-red-400" />
+                <h2 className="text-xs font-bold uppercase tracking-wider text-white">
+                  Scheduled Future DVR Recordings ({scheduledJobs.length})
+                </h2>
+              </div>
+              {scheduledJobs.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  Right-click any upcoming show in the EPG Guide (G) or click &ldquo;Schedule Rec&rdquo;
+                  in Live TV EPG List to queue an unattended recording.
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {scheduledJobs.map((job) => (
+                    <div
+                      key={job.id}
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white/5 border border-white/10 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                              job.status === 'recording'
+                                ? 'bg-red-600 text-white animate-pulse'
+                                : job.status === 'completed'
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : 'bg-red-500/20 text-red-300'
+                            }`}
+                          >
+                            {job.status}
+                          </span>
+                          <span className="font-semibold text-white truncate">
+                            {job.programTitle}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-400 mt-0.5">
+                          {job.channelName} ·{' '}
+                          <span className="font-mono">
+                            {formatClockTime(job.startSec)} – {formatClockTime(job.stopSec)}
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteScheduledJob?.(job.id)}
+                        className="p-1.5 rounded hover:bg-red-500/20 text-red-400 cursor-pointer"
+                        aria-label={`Cancel scheduled DVR ${job.programTitle}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* EPG Auto-Tune Reminders */}
+            <section className="rounded-xl border border-white/10 vtx-panel p-4 space-y-2.5">
+              <div className="flex items-center gap-2">
+                <Bell className="w-4 h-4 text-amber-300" />
+                <h2 className="text-xs font-bold uppercase tracking-wider text-white">
+                  EPG Program Reminders &amp; Auto-Tune ({reminders.length})
+                </h2>
+              </div>
+              {reminders.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  Click any future programme in the 2D EPG Guide (G) or Live TV EPG List to set an
+                  auto-tune reminder.
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {reminders.map((rem) => (
+                    <div
+                      key={rem.id}
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white/5 border border-white/10 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 text-[10px] font-semibold">
+                            {rem.triggered ? 'Triggered' : rem.autoTune ? 'Auto-Tune' : 'Alert'}
+                          </span>
+                          <span className="font-semibold text-white truncate">
+                            {rem.programTitle}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-400 mt-0.5">
+                          {rem.channelName} ·{' '}
+                          <span className="font-mono">
+                            {formatClockTime(rem.startSec)} – {formatClockTime(rem.stopSec)}
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteReminder?.(rem.id)}
+                        className="p-1.5 rounded hover:bg-red-500/20 text-red-400 cursor-pointer"
+                        aria-label={`Delete reminder ${rem.programTitle}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        ) : subTab === 'dvr' ? (
           recordings.length === 0 ? (
             <div className="py-24 text-center text-xs text-slate-400 space-y-2">
               <CircleDot className="w-10 h-10 mx-auto opacity-25" />

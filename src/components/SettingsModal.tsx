@@ -29,6 +29,7 @@ import type { DetectedPlayersResult, ExternalPlayerKind } from '../shared/types/
 import type {
   AppSettings,
   AspectRatioMode,
+  PlaylistAutoUpdateMode,
   PortalProfile,
   SubtitleEdgeKind,
   SubtitleFontKind,
@@ -812,6 +813,50 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </button>
                 </div>
 
+                {/* Auto-Refresh Schedules (Playlist & XMLTV EPG) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div className="p-3 rounded-xl border border-white/10 bg-white/5 space-y-1.5">
+                    <label className="text-xs font-semibold text-white block">
+                      XMLTV EPG Auto-Refresh
+                    </label>
+                    <select
+                      value={settings.epgRefreshHours ?? 12}
+                      onChange={(e) =>
+                        void onUpdateSettings({ epgRefreshHours: Number(e.target.value) })
+                      }
+                      aria-label="XMLTV EPG Auto-Refresh"
+                      className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-black/40 border border-white/15 text-white"
+                    >
+                      <option value={0} className="bg-slate-900">Manual Only</option>
+                      <option value={6} className="bg-slate-900">Every 6 hours</option>
+                      <option value={12} className="bg-slate-900">Every 12 hours</option>
+                      <option value={24} className="bg-slate-900">Every 24 hours</option>
+                    </select>
+                  </div>
+
+                  <div className="p-3 rounded-xl border border-white/10 bg-white/5 space-y-1.5">
+                    <label className="text-xs font-semibold text-white block">
+                      Playlist Auto-Update
+                    </label>
+                    <select
+                      value={settings.playlistAutoUpdate || 'manual'}
+                      onChange={(e) =>
+                        void onUpdateSettings({
+                          playlistAutoUpdate: e.target.value as PlaylistAutoUpdateMode,
+                        })
+                      }
+                      aria-label="Playlist Auto-Update"
+                      className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-black/40 border border-white/15 text-white"
+                    >
+                      <option value="manual" className="bg-slate-900">Manual Only</option>
+                      <option value="startup" className="bg-slate-900">Every App Startup</option>
+                      <option value="6h" className="bg-slate-900">Every 6 hours</option>
+                      <option value="12h" className="bg-slate-900">Every 12 hours</option>
+                      <option value="24h" className="bg-slate-900">Every 24 hours</option>
+                    </select>
+                  </div>
+                </div>
+
                 {/* Persisted Manual Channel-to-EPG Mappings */}
                 <div className="pt-2 border-t border-white/10 space-y-2">
                   <h3 className="text-xs font-semibold text-slate-300">
@@ -1163,6 +1208,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       checked={settings.autoReconnectEnabled !== false}
                       onChange={(e) =>
                         void onUpdateSettings({ autoReconnectEnabled: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-blue-500 cursor-pointer"
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between p-3 rounded-xl border border-white/10 bg-white/5 cursor-pointer">
+                    <div>
+                      <div className="text-xs font-semibold text-white">
+                        Live Time-Shift Buffer Scrubbing
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        Pause, rewind (-15s), and scrub inside the live HLS / MPEG-TS buffer
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={settings.timeshiftEnabled !== false}
+                      onChange={(e) =>
+                        void onUpdateSettings({ timeshiftEnabled: e.target.checked })
                       }
                       className="w-4 h-4 accent-blue-500 cursor-pointer"
                     />

@@ -26,6 +26,7 @@ export type SubtitleFontKind = 'sans' | 'serif' | 'mono' | 'rounded';
 export type SubtitleSizeKind = 'small' | 'medium' | 'large' | 'xlarge';
 export type SubtitleEdgeKind = 'none' | 'shadow' | 'outline' | 'raised';
 export type SubtitlePositionKind = 'bottom' | 'raised' | 'top';
+export type PlaylistAutoUpdateMode = 'manual' | 'startup' | '6h' | '12h' | '24h';
 
 export interface AppSettings {
   theme: ThemeAccent;
@@ -77,6 +78,9 @@ export interface AppSettings {
   hideAdultCategories?: boolean;
   dedupChannelsEnabled?: boolean;
   mergedLivePlaylists?: boolean;
+  timeshiftEnabled?: boolean;
+  playlistAutoUpdate?: PlaylistAutoUpdateMode;
+  epgRefreshHours?: number;
 }
 
 export interface PortalAccountStatus {

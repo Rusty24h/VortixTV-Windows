@@ -101,36 +101,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
           </button>
 
-          {(() => {
-            if (!accountStatus) return null;
-            const expBadge = formatAccountExpiryBadge(accountStatus.expDate);
-            const hasConn =
-              typeof accountStatus.maxConnections === 'number' &&
-              accountStatus.maxConnections > 0;
-            if (!expBadge && !hasConn) return null;
-            return (
-              <div
-                data-account-status-badge="true"
-                className={`hidden xl:inline-flex items-center gap-1.5 ml-2 px-2 py-1 rounded-lg border text-[10px] font-mono ${
-                  expBadge?.expired
-                    ? 'bg-red-500/20 border-red-400/50 text-red-200'
-                    : expBadge?.expiringSoon
-                      ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
-                      : 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
-                }`}
-                title={`Portal Account Status: ${accountStatus.status || 'Active'}`}
-              >
-                {expBadge && <span>{expBadge.label}</span>}
-                {expBadge && hasConn && <span className="opacity-50">·</span>}
-                {hasConn && (
-                  <span>
-                    {accountStatus.activeCons ?? 0}/{accountStatus.maxConnections} conn
-                  </span>
-                )}
-              </div>
-            );
-          })()}
-
           {profileMenuOpen && (
             <div className="absolute left-0 mt-1.5 w-64 rounded-xl border vtx-panel-strong shadow-2xl p-1.5 z-50">
               <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
@@ -191,6 +161,36 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             </div>
           )}
         </div>
+
+        {(() => {
+          if (!accountStatus) return null;
+          const expBadge = formatAccountExpiryBadge(accountStatus.expDate);
+          const hasConn =
+            typeof accountStatus.maxConnections === 'number' &&
+            accountStatus.maxConnections > 0;
+          if (!expBadge && !hasConn) return null;
+          return (
+            <div
+              data-account-status-badge="true"
+              className={`hidden xl:inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[10px] font-mono whitespace-nowrap shrink-0 ${
+                expBadge?.expired
+                  ? 'bg-red-500/20 border-red-400/50 text-red-200'
+                  : expBadge?.expiringSoon
+                    ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                    : 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
+              }`}
+              title={`Portal Account Status: ${accountStatus.status || 'Active'}`}
+            >
+              {expBadge && <span>{expBadge.label}</span>}
+              {expBadge && hasConn && <span className="opacity-50">·</span>}
+              {hasConn && (
+                <span>
+                  {accountStatus.activeCons ?? 0}/{accountStatus.maxConnections} conn
+                </span>
+              )}
+            </div>
+          );
+        })()}
       </div>
 
       {/* Center: Command Palette Search Trigger */}

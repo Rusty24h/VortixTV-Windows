@@ -80,6 +80,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   hideAdultCategories: false,
   dedupChannelsEnabled: false,
   mergedLivePlaylists: false,
+  timeshiftEnabled: true,
+  playlistAutoUpdate: 'manual',
+  epgRefreshHours: 12,
 };
 
 const VALID_THEMES = new Set<ThemeAccent>(['blue', 'purple', 'cyan', 'green', 'red', 'amber', 'rose']);

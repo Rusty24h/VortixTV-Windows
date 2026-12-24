@@ -1,5 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CalendarRange, ChevronLeft, ChevronRight, RotateCcw, Rows3, Rows4, X } from 'lucide-react';
+import {
+  Bell,
+  CalendarRange,
+  ChevronLeft,
+  ChevronRight,
+  CircleDot,
+  RotateCcw,
+  Rows3,
+  Rows4,
+  X,
+} from 'lucide-react';
 import type { CatalogItem, EpgProgram } from '../shared/types/media';
 import type { EpgNowNextEntry } from '../shared/types/ipc';
 import {
@@ -7,6 +17,7 @@ import {
   getDesktopBridge,
   type ActivePlaybackMedia,
 } from '../core/desktopBridge';
+import { buildProgramSlotKey } from '../core/epgScheduler';
 
 interface EpgGridModalProps {
   open: boolean;
@@ -19,6 +30,10 @@ interface EpgGridModalProps {
   onSelectChannelSingleClick: (channel: CatalogItem) => void;
   onSelectChannelDoubleClick: (channel: CatalogItem) => void;
   onPlayArchive?: (channel: CatalogItem, program: EpgProgram) => void;
+  reminderSlotIds?: Set<string>;
+  scheduledDvrSlotIds?: Set<string>;
+  onToggleReminder?: (channel: CatalogItem, program: EpgProgram) => void;
+  onToggleScheduledDvr?: (channel: CatalogItem, program: EpgProgram) => void;
 }
 
 export const EpgGridModal: React.FC<EpgGridModalProps> = ({
@@ -32,6 +47,10 @@ export const EpgGridModal: React.FC<EpgGridModalProps> = ({
   onSelectChannelSingleClick,
   onSelectChannelDoubleClick,
   onPlayArchive,
+  reminderSlotIds,
+  scheduledDvrSlotIds,
+  onToggleReminder,
+  onToggleScheduledDvr,
 }) => {
   const [hideWithoutEpg, setHideWithoutEpg] = useState(false);
   const [rowDensity, setRowDensity] = useState<'comfortable' | 'compact'>('comfortable');
@@ -131,7 +150,7 @@ export const EpgGridModal: React.FC<EpgGridModalProps> = ({
               <div>
                 <h1 className="text-sm font-bold text-white">2D Multi-Channel EPG Guide</h1>
                 <p className="text-[11px] text-slate-400">
-                  Single-click switches channel above · Double-click switches &amp; closes · Esc Close
+                  Single-click switches · Future show: Click = 🔔 Remind, Right-click = 🔴 Schedule DVR · Esc Close
                 </p>
               </div>
             </div>
@@ -311,7 +330,11 @@ export const EpgGridModal: React.FC<EpgGridModalProps> = ({
                           const widthPct = Math.max(3, rightPct - leftPct);
                           const isCurrent = prog.startSec <= nowSec && prog.stopSec > nowSec;
                           const isPast = prog.stopSec > 0 && prog.stopSec <= nowSec;
+                          const isFuture = prog.startSec > nowSec;
                           const canCatchup = Boolean(onPlayArchive && isPast && (ch.catchup || ch.catchupDays));
+                          const slotId = buildProgramSlotKey(ch.id, prog.startSec);
+                          const hasReminder = Boolean(reminderSlotIds?.has(slotId));
+                          const hasScheduledDvr = Boolean(scheduledDvrSlotIds?.has(slotId));
                           return (
                             <div
                               key={`${prog.startSec}_${idx}`}
@@ -319,6 +342,16 @@ export const EpgGridModal: React.FC<EpgGridModalProps> = ({
                                 if (canCatchup) {
                                   e.stopPropagation();
                                   onPlayArchive?.(ch, prog);
+                                } else if (isFuture && onToggleReminder) {
+                                  e.stopPropagation();
+                                  onToggleReminder(ch, prog);
+                                }
+                              }}
+                              onContextMenu={(e) => {
+                                if (isFuture && onToggleScheduledDvr) {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  onToggleScheduledDvr(ch, prog);
                                 }
                               }}
                               style={{
@@ -331,18 +364,42 @@ export const EpgGridModal: React.FC<EpgGridModalProps> = ({
                                     }
                                   : undefined),
                               }}
-                              className={`absolute top-1 bottom-1 px-2 rounded-md border border-white/10 bg-white/5 flex flex-col justify-center overflow-hidden ${
-                                canCatchup ? 'hover:border-amber-400/60 hover:bg-amber-500/15' : ''
+                              className={`absolute top-1 bottom-1 px-2 rounded-md border flex flex-col justify-center overflow-hidden ${
+                                hasScheduledDvr
+                                  ? 'border-red-400/60 bg-red-500/15'
+                                  : hasReminder
+                                    ? 'border-amber-400/60 bg-amber-500/15'
+                                    : 'border-white/10 bg-white/5'
+                              } ${
+                                canCatchup
+                                  ? 'hover:border-amber-400/60 hover:bg-amber-500/15'
+                                  : isFuture
+                                    ? 'hover:border-blue-400/60 hover:bg-white/10'
+                                    : ''
                               }`}
                               title={
                                 canCatchup
                                   ? `Watch Catch-Up: ${prog.title} (${formatClockTime(prog.startSec)} – ${formatClockTime(prog.stopSec)})`
-                                  : `${prog.title} (${formatClockTime(prog.startSec)} – ${formatClockTime(prog.stopSec)})`
+                                  : isFuture
+                                    ? `${prog.title} (${formatClockTime(prog.startSec)} – ${formatClockTime(prog.stopSec)}) · Click to toggle reminder · Right-click to schedule DVR`
+                                    : `${prog.title} (${formatClockTime(prog.startSec)} – ${formatClockTime(prog.stopSec)})`
                               }
                             >
                               <div className="flex items-center gap-1 min-w-0">
                                 {canCatchup && (
                                   <RotateCcw className="w-2.5 h-2.5 text-amber-400 shrink-0" />
+                                )}
+                                {hasReminder && (
+                                  <Bell
+                                    className="w-2.5 h-2.5 text-amber-300 fill-amber-300 shrink-0"
+                                    aria-label="Reminder set"
+                                  />
+                                )}
+                                {hasScheduledDvr && (
+                                  <CircleDot
+                                    className="w-2.5 h-2.5 text-red-400 shrink-0"
+                                    aria-label="DVR recording scheduled"
+                                  />
                                 )}
                                 <div className="text-xs font-medium text-white truncate">
                                   {prog.title}

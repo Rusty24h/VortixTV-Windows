@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignJustify,
+  Bell,
   Check,
   CircleDot,
   Clock,
@@ -44,6 +45,7 @@ import {
   isItemLocked,
   type ActivePlaybackMedia,
 } from '../core/desktopBridge';
+import { buildProgramSlotKey } from '../core/epgScheduler';
 import { ChannelEditorModal } from './ChannelEditorModal';
 
 interface LiveTvWorkspaceProps {
@@ -75,6 +77,11 @@ interface LiveTvWorkspaceProps {
   catalogPrefsRev?: number;
   onOpenQuickClean?: () => void;
   onToggleMergedPlaylists?: () => void;
+  reminderSlotIds?: Set<string>;
+  scheduledDvrSlotIds?: Set<string>;
+  onToggleReminder?: (channel: CatalogItem, program: EpgProgram) => void;
+  onToggleScheduledDvr?: (channel: CatalogItem, program: EpgProgram) => void;
+  onActiveProgramsLoaded?: (channel: CatalogItem, programs: EpgProgram[]) => void;
 }
 
 const ROW_HEIGHT = 56;
@@ -109,6 +116,11 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
   catalogPrefsRev = 0,
   onOpenQuickClean,
   onToggleMergedPlaylists,
+  reminderSlotIds,
+  scheduledDvrSlotIds,
+  onToggleReminder,
+  onToggleScheduledDvr,
+  onActiveProgramsLoaded,
 }) => {
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [channelEditRev, setChannelEditRev] = useState(0);
@@ -190,16 +202,16 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
     const chKey = activeMedia.channelKey || activeMedia.id;
     const matched = nowNextByChannel[chKey];
     const epgId = matched?.epgChannelId || activeMedia.epgChannelId;
-    const activeChannelSupportsCatchup = Boolean(
-    activeLiveChannel &&
-      (activeLiveChannel.catchup ||
-        (activeLiveChannel.catchupDays && activeLiveChannel.catchupDays > 0) ||
-        profile?.type === 'stalker')
-  );
-
-  const nowSec = Math.floor(Date.now() / 1000);
+    const nowSec = Math.floor(Date.now() / 1000);
     let cancelled = false;
     setActivePrograms([]);
+
+    const deliverPrograms = (progs: EpgProgram[]) => {
+      setActivePrograms(progs);
+      if (progs.length > 0 && activeMedia.sourceChannel) {
+        onActiveProgramsLoaded?.(activeMedia.sourceChannel, progs);
+      }
+    };
 
     const loadSchedule = async () => {
       if (profile?.type === 'xtream') {
@@ -212,7 +224,7 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
             (p) => p.stopSec >= nowSec - 48 * 3600 && p.startSec <= nowSec + 12 * 3600
           );
           if (windowed.length > 0) {
-            setActivePrograms(windowed);
+            deliverPrograms(windowed);
             return;
           }
         }
@@ -233,7 +245,7 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
           })
           .catch(() => []);
         if (!cancelled && xmlProgs.length > 0) {
-          setActivePrograms(xmlProgs);
+          deliverPrograms(xmlProgs);
           return;
         }
       }
@@ -243,7 +255,7 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
           .getShortEpg(profile, chKey, 15)
           .catch(() => []);
         if (!cancelled) {
-          setActivePrograms(shortProgs);
+          deliverPrograms(shortProgs);
           return;
         }
       } else if (profile?.type === 'xtream') {
@@ -252,7 +264,7 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
           .getShortEpg(profile, streamId, 15)
           .catch(() => []);
         if (!cancelled) {
-          setActivePrograms(shortProgs);
+          deliverPrograms(shortProgs);
           return;
         }
       }
@@ -264,7 +276,7 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [activeMedia, nowNextByChannel, epgOffsetHours, profile]);
+  }, [activeMedia, nowNextByChannel, epgOffsetHours, profile, profileId, onActiveProgramsLoaded]);
 
   const lockedCatIdSet = useMemo(() => {
     const s = new Set<string>();
@@ -794,13 +806,27 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
                     if (rightPct <= 0 || leftPct >= 100) return null;
                     const isCurrent = prog.startSec <= nowSec && prog.stopSec > nowSec;
                     const isPast = prog.stopSec > 0 && prog.stopSec <= nowSec;
+                    const isFuture = prog.startSec > nowSec;
                     const canCatchup = Boolean(isPast && activeLiveChannel && activeChannelSupportsCatchup);
+                    const slotId = activeLiveChannel
+                      ? buildProgramSlotKey(activeLiveChannel.id, prog.startSec)
+                      : '';
+                    const hasReminder = Boolean(slotId && reminderSlotIds?.has(slotId));
+                    const hasScheduledDvr = Boolean(slotId && scheduledDvrSlotIds?.has(slotId));
                     return (
                       <div
                         key={`${prog.startSec}_${idx}`}
                         onClick={() => {
                           if (canCatchup && activeLiveChannel) {
                             onPlayArchive(activeLiveChannel, prog);
+                          } else if (isFuture && activeLiveChannel && onToggleReminder) {
+                            onToggleReminder(activeLiveChannel, prog);
+                          }
+                        }}
+                        onContextMenu={(e) => {
+                          if (isFuture && activeLiveChannel && onToggleScheduledDvr) {
+                            e.preventDefault();
+                            onToggleScheduledDvr(activeLiveChannel, prog);
                           }
                         }}
                         style={{
@@ -813,18 +839,36 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
                               }
                             : undefined),
                         }}
-                        className={`absolute top-1 bottom-1 px-2.5 py-1.5 rounded-lg border border-white/10 bg-white/5 overflow-hidden flex flex-col justify-between ${
-                          canCatchup ? 'cursor-pointer hover:border-amber-400/60 hover:bg-amber-500/15' : ''
+                        className={`absolute top-1 bottom-1 px-2.5 py-1.5 rounded-lg border overflow-hidden flex flex-col justify-between ${
+                          hasScheduledDvr
+                            ? 'border-red-400/60 bg-red-500/15'
+                            : hasReminder
+                              ? 'border-amber-400/60 bg-amber-500/15'
+                              : 'border-white/10 bg-white/5'
+                        } ${
+                          canCatchup
+                            ? 'cursor-pointer hover:border-amber-400/60 hover:bg-amber-500/15'
+                            : isFuture
+                              ? 'cursor-pointer hover:border-blue-400/60 hover:bg-white/10'
+                              : ''
                         }`}
                         title={
                           canCatchup
                             ? `Watch Catch-Up: ${prog.title} (${formatClockTime(prog.startSec)} – ${formatClockTime(prog.stopSec)})`
-                            : `${prog.title} (${formatClockTime(prog.startSec)} – ${formatClockTime(prog.stopSec)})`
+                            : isFuture
+                              ? `${prog.title} · Click: 🔔 Reminder · Right-click: 🔴 Schedule DVR`
+                              : `${prog.title} (${formatClockTime(prog.startSec)} – ${formatClockTime(prog.stopSec)})`
                         }
                       >
                         <div className="flex items-center gap-1 min-w-0">
                           {canCatchup && (
                             <RotateCcw className="w-3 h-3 text-amber-400 shrink-0" />
+                          )}
+                          {hasReminder && (
+                            <Bell className="w-3 h-3 text-amber-300 fill-amber-300 shrink-0" />
+                          )}
+                          {hasScheduledDvr && (
+                            <CircleDot className="w-3 h-3 text-red-400 shrink-0" />
                           )}
                           <div className="text-xs font-semibold text-white truncate">
                             {prog.title}
@@ -846,10 +890,16 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
                 {activePrograms.map((prog, idx) => {
                   const isCurrent = prog.startSec <= nowSec && prog.stopSec > nowSec;
                   const isPast = prog.stopSec > 0 && prog.stopSec <= nowSec;
+                  const isFuture = prog.startSec > nowSec;
+                  const slotId = activeLiveChannel
+                    ? buildProgramSlotKey(activeLiveChannel.id, prog.startSec)
+                    : '';
+                  const hasReminder = Boolean(slotId && reminderSlotIds?.has(slotId));
+                  const hasScheduledDvr = Boolean(slotId && scheduledDvrSlotIds?.has(slotId));
                   return (
                     <div
                       key={`${prog.startSec}_${idx}`}
-                      className={`flex items-center gap-3 px-2.5 py-1.5 rounded-lg text-xs ${
+                      className={`flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs ${
                         isCurrent ? 'bg-white/10 text-white' : 'text-slate-300 hover:bg-white/5'
                       }`}
                     >
@@ -864,6 +914,43 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
                           className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-500/20 hover:bg-amber-500/35 text-amber-300 cursor-pointer shrink-0"
                         >
                           <RotateCcw className="w-2.5 h-2.5" /> Catch-Up
+                        </button>
+                      )}
+                      {isCurrent && activeLiveChannel && activeChannelSupportsCatchup && (
+                        <button
+                          type="button"
+                          onClick={() => onPlayArchive(activeLiveChannel, prog)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 cursor-pointer shrink-0"
+                        >
+                          <RotateCcw className="w-2.5 h-2.5" /> Start Over
+                        </button>
+                      )}
+                      {isFuture && activeLiveChannel && onToggleReminder && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleReminder(activeLiveChannel, prog)}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold cursor-pointer shrink-0 ${
+                            hasReminder
+                              ? 'bg-amber-500/25 text-amber-200 border border-amber-400/40'
+                              : 'bg-white/5 hover:bg-white/15 text-slate-300'
+                          }`}
+                        >
+                          <Bell className={`w-2.5 h-2.5 ${hasReminder ? 'fill-amber-300' : ''}`} />
+                          {hasReminder ? 'Reminded' : 'Remind'}
+                        </button>
+                      )}
+                      {isFuture && activeLiveChannel && onToggleScheduledDvr && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleScheduledDvr(activeLiveChannel, prog)}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold cursor-pointer shrink-0 ${
+                            hasScheduledDvr
+                              ? 'bg-red-600/30 text-red-200 border border-red-400/40'
+                              : 'bg-white/5 hover:bg-white/15 text-slate-300'
+                          }`}
+                        >
+                          <CircleDot className="w-2.5 h-2.5 text-red-400" />
+                          {hasScheduledDvr ? 'Scheduled' : 'Schedule Rec'}
                         </button>
                       )}
                       {isCurrent && (

@@ -85,6 +85,8 @@ interface VideoStageProps {
   onSelectEpisode?: (series: CatalogItem, episode: SeriesEpisode) => void;
   previousLiveChannel?: CatalogItem | null;
   onRecallPreviousChannel?: () => void;
+  canRestartProgram?: boolean;
+  onRestartProgram?: () => void;
   onUpdateSettings?: (patch: Partial<AppSettings>) => void;
   playbackEndedNonce?: number;
   compact?: boolean;
@@ -116,6 +118,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   onSelectEpisode,
   previousLiveChannel,
   onRecallPreviousChannel,
+  canRestartProgram = false,
+  onRestartProgram,
   onUpdateSettings,
   playbackEndedNonce = 0,
   compact = false,
@@ -154,6 +158,10 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const [onlineSubResults, setOnlineSubResults] = useState<OpenSubtitleSearchResult[]>([]);
   const [onlineSubLoading, setOnlineSubLoading] = useState<boolean>(false);
   const [onlineSubErr, setOnlineSubErr] = useState<string>('');
+  const [liveBufferRange, setLiveBufferRange] = useState<{ start: number; end: number }>({
+    start: 0,
+    end: 0,
+  });
 
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -169,6 +177,52 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     setOsdFeedback(msg);
     if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
     feedbackTimerRef.current = setTimeout(() => setOsdFeedback(''), 2000);
+  };
+
+  // Track seekable live buffer range for HLS/MPEG-TS Live Time-Shift
+  useEffect(() => {
+    if (!isLive || isExternal || settings?.timeshiftEnabled === false) {
+      setLiveBufferRange({ start: 0, end: 0 });
+      return;
+    }
+    const sample = () => {
+      const v = videoRef.current;
+      if (!v || v.buffered.length === 0) return;
+      const start = v.buffered.start(0);
+      const end = v.buffered.end(v.buffered.length - 1);
+      if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
+        setLiveBufferRange({ start, end });
+      }
+    };
+    sample();
+    const id = setInterval(sample, 1000);
+    return () => clearInterval(id);
+  }, [isLive, isExternal, settings?.timeshiftEnabled, media?.id]);
+
+  const liveLagSec =
+    isLive && liveBufferRange.end > 0
+      ? Math.max(0, Math.round(liveBufferRange.end - telemetry.positionSec))
+      : 0;
+
+  const seekLiveOffset = (deltaSec: number) => {
+    const v = videoRef.current;
+    if (!v || liveBufferRange.end <= liveBufferRange.start) return;
+    const target = Math.max(
+      liveBufferRange.start + 0.5,
+      Math.min(liveBufferRange.end - 0.5, v.currentTime + deltaSec)
+    );
+    v.currentTime = target;
+    showQuickFeedback(
+      deltaSec < 0 ? `Time-Shift ${deltaSec}s` : `Time-Shift +${deltaSec}s`
+    );
+  };
+
+  const jumpToLiveEdge = () => {
+    const v = videoRef.current;
+    if (!v || liveBufferRange.end <= 0) return;
+    v.currentTime = Math.max(liveBufferRange.start, liveBufferRange.end - 0.6);
+    void v.play().catch(() => undefined);
+    showQuickFeedback('Jumped to Live Edge');
   };
 
   useEffect(() => {
@@ -872,6 +926,16 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                   <Radio className="w-2.5 h-2.5" /> Back to Live
                 </button>
               )}
+              {isLive && canRestartProgram && onRestartProgram && (
+                <button
+                  type="button"
+                  onClick={onRestartProgram}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/90 hover:bg-amber-400 text-slate-950 cursor-pointer shrink-0"
+                  title="Restart current programme from beginning via Catch-Up"
+                >
+                  <RotateCcw className="w-2.5 h-2.5" /> Start Over
+                </button>
+              )}
             </div>
             {media.subtitle && (
               <p className="text-xs text-slate-300 truncate mt-0.5">{media.subtitle}</p>
@@ -1073,6 +1137,50 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             showChrome ? 'opacity-100 pointer-events-auto' : 'opacity-0 invisible pointer-events-none'
           }`}
         >
+          {/* Live Time-Shift Buffer Scrub Bar (when buffer window > 6s and timeshift enabled) */}
+          {isLive &&
+            !isExternal &&
+            settings?.timeshiftEnabled !== false &&
+            liveBufferRange.end - liveBufferRange.start >= 6 && (
+              <div className="flex items-center gap-2 text-[11px] font-mono text-slate-300">
+                <button
+                  type="button"
+                  onClick={() => seekLiveOffset(-15)}
+                  className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] text-white cursor-pointer shrink-0"
+                  title="Rewind Live Time-Shift 15s"
+                >
+                  -15s
+                </button>
+                <input
+                  type="range"
+                  min={Math.floor(liveBufferRange.start)}
+                  max={Math.max(Math.floor(liveBufferRange.start) + 1, Math.floor(liveBufferRange.end))}
+                  value={Math.max(
+                    Math.floor(liveBufferRange.start),
+                    Math.min(Math.floor(liveBufferRange.end), Math.floor(telemetry.positionSec))
+                  )}
+                  onChange={(e) => {
+                    const v = videoRef.current;
+                    if (v) v.currentTime = Number(e.target.value);
+                  }}
+                  className="flex-1 h-1.5 cursor-pointer"
+                  aria-label="Live time-shift timeline"
+                />
+                {liveLagSec > 4 ? (
+                  <button
+                    type="button"
+                    onClick={jumpToLiveEdge}
+                    className="px-2 py-0.5 rounded-full bg-red-600 hover:bg-red-500 text-[10px] font-bold text-white cursor-pointer shrink-0"
+                    title="Jump back to Live Edge"
+                  >
+                    ● LIVE (-{liveLagSec}s)
+                  </button>
+                ) : (
+                  <span className="text-[10px] font-bold text-red-400 shrink-0">● LIVE</span>
+                )}
+              </div>
+            )}
+
           {!isLive && telemetry.durationSec > 0 && (
             <div className="flex items-center gap-2 text-[11px] font-mono text-slate-300">
               <span>{formatTimeSec(telemetry.positionSec)}</span>

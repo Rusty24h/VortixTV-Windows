@@ -34,6 +34,29 @@ import {
   type AppNavTab,
   type SettingsTabId,
 } from './core/desktopBridge';
+import {
+  addWatchlistRule,
+  deleteWatchlistRule,
+  evaluateWatchlistRulesForChannel,
+  findDueReminders,
+  findDueScheduledDvrJobs,
+  getPlaylistAutoUpdateIntervalMs,
+  isAutoRefreshDue,
+  listEpgReminders,
+  listScheduledDvrJobs,
+  listWatchlistRules,
+  markAutoRefreshed,
+  markReminderTriggered,
+  removeEpgReminder,
+  removeScheduledDvrJob,
+  toggleEpgReminder,
+  toggleScheduledDvrJob,
+  toggleWatchlistRule,
+  updateScheduledDvrStatus,
+  type DvrWatchlistRule,
+  type EpgReminder,
+  type ScheduledDvrJob,
+} from './core/epgScheduler';
 import { PlayerController } from './core/playerController';
 import { applyDocumentLanguage, loadLocale, translate } from './i18n';
 import { CommandPalette } from './components/CommandPalette';
@@ -199,6 +222,18 @@ export const App: React.FC = () => {
   const [playbackEndedNonce, setPlaybackEndedNonce] = useState(0);
   const [quickCleanKind, setQuickCleanKind] = useState<'live' | 'vod' | 'series' | null>(null);
   const [catalogPrefsRev, setCatalogPrefsRev] = useState(0);
+  const [epgReminders, setEpgReminders] = useState<EpgReminder[]>(() => listEpgReminders());
+  const [scheduledDvrJobs, setScheduledDvrJobs] = useState<ScheduledDvrJob[]>(() =>
+    listScheduledDvrJobs()
+  );
+  const [watchlistRules, setWatchlistRules] = useState<DvrWatchlistRule[]>(() =>
+    listWatchlistRules()
+  );
+  const [activeReminderBanner, setActiveReminderBanner] = useState<{
+    reminder: EpgReminder;
+    countdownSec: number;
+  } | null>(null);
+  const [activeLiveProgramMap, setActiveLiveProgramMap] = useState<Record<string, EpgProgram>>({});
   const [accountStatusByProfile, setAccountStatusByProfile] = useState<
     Record<string, PortalAccountStatus>
   >({});
@@ -815,8 +850,26 @@ export const App: React.FC = () => {
       setFavorites(favList);
       setHistory(histList);
       const hasCached = await loadCachedCatalogFromWorker(active);
-      if (!hasCached) {
+      if (
+        !hasCached ||
+        savedSettings.playlistAutoUpdate === 'startup' ||
+        isAutoRefreshDue(
+          `playlist_${active.id}`,
+          getPlaylistAutoUpdateIntervalMs(savedSettings.playlistAutoUpdate)
+        )
+      ) {
         await syncProfileCatalog(active);
+        markAutoRefreshed(`playlist_${active.id}`);
+      }
+      if (
+        (savedSettings.epgRefreshHours ?? 12) > 0 &&
+        (active.epgUrl || (active.extraEpgUrls && active.extraEpgUrls.length > 0)) &&
+        isAutoRefreshDue(`epg_${active.id}`, (savedSettings.epgRefreshHours ?? 12) * 3600_000)
+      ) {
+        const urls = [active.epgUrl, ...(active.extraEpgUrls || [])].filter(Boolean) as string[];
+        void bridge.epg.loadXmltv({ urls, profileId: active.id }).then(() => {
+          markAutoRefreshed(`epg_${active.id}`);
+        });
       }
     }
   }, [loadCachedCatalogFromWorker, refreshDetectedPlayers, refreshProgress, syncProfileCatalog]);
@@ -1424,6 +1477,218 @@ export const App: React.FC = () => {
     localStorage.setItem('vtx_preferred_player', p);
   }, []);
 
+  // Group 4: EPG Reminders, Scheduled DVR Jobs, Keyword Watchlist Rules & Live Restart
+  const reminderSlotIdSet = useMemo(
+    () => new Set(epgReminders.map((r) => r.id)),
+    [epgReminders]
+  );
+  const scheduledDvrSlotIdSet = useMemo(
+    () => new Set(scheduledDvrJobs.map((j) => j.id)),
+    [scheduledDvrJobs]
+  );
+
+  const handleToggleProgramReminder = useCallback(
+    (channel: CatalogItem, program: EpgProgram) => {
+      const res = toggleEpgReminder({
+        profileId: activeProfileId || 'default',
+        channelId: channel.id,
+        channelName: channel.name,
+        programTitle: program.title,
+        startSec: program.startSec,
+        stopSec: program.stopSec,
+        autoTune: true,
+      });
+      setEpgReminders(res.reminders);
+      showToast(
+        res.added
+          ? `Reminder set: "${program.title}" on ${channel.name} (auto-tune)`
+          : `Removed reminder for "${program.title}"`
+      );
+    },
+    [activeProfileId, showToast]
+  );
+
+  const handleToggleProgramScheduledDvr = useCallback(
+    (channel: CatalogItem, program: EpgProgram) => {
+      const res = toggleScheduledDvrJob({
+        profileId: activeProfileId || 'default',
+        channelId: channel.id,
+        channelName: channel.name,
+        programTitle: program.title,
+        startSec: program.startSec,
+        stopSec: program.stopSec,
+      });
+      setScheduledDvrJobs(res.jobs);
+      showToast(
+        res.added
+          ? `Scheduled DVR recording: "${program.title}" on ${channel.name}`
+          : `Cancelled scheduled recording for "${program.title}"`
+      );
+    },
+    [activeProfileId, showToast]
+  );
+
+  const handleActiveProgramsLoaded = useCallback(
+    (channel: CatalogItem, programs: EpgProgram[]) => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const current = programs.find((p) => p.startSec <= nowSec && p.stopSec > nowSec);
+      if (current) {
+        setActiveLiveProgramMap((prev) => ({ ...prev, [channel.id]: current }));
+      }
+      const evalRes = evaluateWatchlistRulesForChannel(
+        activeProfileId || 'default',
+        channel,
+        programs,
+        nowSec
+      );
+      if (evalRes.scheduledJobs > 0 || evalRes.addedReminders > 0) {
+        setScheduledDvrJobs(listScheduledDvrJobs());
+        setEpgReminders(listEpgReminders());
+        showToast(
+          `Watchlist matched on ${channel.name}: +${evalRes.scheduledJobs} DVR, +${evalRes.addedReminders} reminders`
+        );
+      }
+    },
+    [activeProfileId, showToast]
+  );
+
+  const findChannelById = useCallback(
+    async (channelId: string, channelName: string): Promise<CatalogItem | null> => {
+      const direct =
+        liveChannels.find((c) => c.id === channelId) ||
+        favoriteLiveItems.find((c) => c.id === channelId) ||
+        mergedLiveChannels?.find((c) => c.id === channelId);
+      if (direct) return direct;
+      const bridge = getDesktopBridge();
+      if (!bridge || !activeProfileId) return null;
+      const res = await bridge.catalog
+        .search({ profileId: activeProfileId, query: channelName, kinds: ['live'], limit: 10 })
+        .catch(() => ({ items: [] as CatalogItem[] }));
+      return res.items.find((c) => c.id === channelId) || res.items[0] || null;
+    },
+    [liveChannels, favoriteLiveItems, mergedLiveChannels, activeProfileId]
+  );
+
+  // Background 5-second scheduler loop for EPG Auto-Tune Reminders & Scheduled DVR Jobs
+  useEffect(() => {
+    const tick = async () => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const dueReminders = findDueReminders(listEpgReminders(), nowSec, 15);
+      if (dueReminders.length > 0) {
+        const first = dueReminders[0];
+        setEpgReminders(markReminderTriggered(first.id));
+        setActiveReminderBanner({ reminder: first, countdownSec: 15 });
+      }
+
+      const dueJobs = findDueScheduledDvrJobs(listScheduledDvrJobs(), nowSec);
+      if (dueJobs.length > 0) {
+        const bridge = getDesktopBridge();
+        if (!bridge) return;
+        for (const job of dueJobs) {
+          setScheduledDvrJobs(updateScheduledDvrStatus(job.id, 'recording'));
+          const ch = await findChannelById(job.channelId, job.channelName);
+          if (!ch) {
+            setScheduledDvrJobs(updateScheduledDvrStatus(job.id, 'missed'));
+            continue;
+          }
+          try {
+            const { proxyUrl } = await resolveStreamToProxy(ch.cmd, {
+              drmMeta: ch.drmMeta,
+              isLive: false,
+              cmd: ch.cmd,
+              streamType: 'itv',
+              multiView: true,
+            });
+            const durationLimitSec = Math.max(60, Math.floor(job.stopSec - nowSec));
+            await bridge.dvr.start({
+              channelId: ch.id,
+              channelName: `${ch.name} - ${job.programTitle}`,
+              profileId: activeProfileId || undefined,
+              proxyUrl,
+              durationLimitSec,
+            });
+            showToast(`Scheduled DVR started: "${job.programTitle}" on ${ch.name}`);
+          } catch {
+            setScheduledDvrJobs(updateScheduledDvrStatus(job.id, 'missed'));
+          }
+        }
+      }
+    };
+
+    const timer = setInterval(() => void tick(), 5000);
+    return () => clearInterval(timer);
+  }, [activeProfileId, findChannelById, resolveStreamToProxy, showToast]);
+
+  // Countdown tick for active Auto-Tune Reminder Banner
+  useEffect(() => {
+    if (!activeReminderBanner) return;
+    if (activeReminderBanner.countdownSec <= 0) {
+      const rem = activeReminderBanner.reminder;
+      setActiveReminderBanner(null);
+      if (rem.autoTune) {
+        void findChannelById(rem.channelId, rem.channelName).then((ch) => {
+          if (ch) {
+            setActiveTab('live');
+            void handlePlayChannel(ch);
+            showToast(`Auto-tuned to ${ch.name} for "${rem.programTitle}"`);
+          }
+        });
+      }
+      return;
+    }
+    const t = setTimeout(() => {
+      setActiveReminderBanner((prev) =>
+        prev ? { ...prev, countdownSec: prev.countdownSec - 1 } : null
+      );
+    }, 1000);
+    return () => clearTimeout(t);
+  }, [activeReminderBanner, findChannelById, handlePlayChannel, showToast]);
+
+  // Periodic background Playlist Auto-Update & XMLTV EPG Auto-Refresh timer (checks every 5 min)
+  useEffect(() => {
+    if (!activeProfile) return;
+    const timer = setInterval(() => {
+      const playlistMs = getPlaylistAutoUpdateIntervalMs(settings.playlistAutoUpdate);
+      if (playlistMs > 0 && isAutoRefreshDue(`playlist_${activeProfile.id}`, playlistMs)) {
+        markAutoRefreshed(`playlist_${activeProfile.id}`);
+        void syncProfileCatalog(activeProfile);
+      }
+      const epgHrs = settings.epgRefreshHours ?? 12;
+      if (
+        epgHrs > 0 &&
+        (activeProfile.epgUrl || (activeProfile.extraEpgUrls && activeProfile.extraEpgUrls.length > 0)) &&
+        isAutoRefreshDue(`epg_${activeProfile.id}`, epgHrs * 3600_000)
+      ) {
+        markAutoRefreshed(`epg_${activeProfile.id}`);
+        void ensureProfileEpgLoaded(activeProfile, liveChannels, { forceReload: true });
+      }
+    }, 5 * 60_000);
+    return () => clearInterval(timer);
+  }, [
+    activeProfile,
+    settings.playlistAutoUpdate,
+    settings.epgRefreshHours,
+    liveChannels,
+    syncProfileCatalog,
+    ensureProfileEpgLoaded,
+  ]);
+
+  const activeNowProgramForRestart = useMemo(() => {
+    if (!activeMedia || activeMedia.kind !== 'live' || activeMedia.isArchive) return null;
+    const chKey = activeMedia.channelKey || activeMedia.id;
+    return nowNextByChannel[chKey]?.now || activeLiveProgramMap[chKey] || null;
+  }, [activeMedia, nowNextByChannel, activeLiveProgramMap]);
+
+  const canRestartActiveProgram = Boolean(
+    activeMedia?.kind === 'live' &&
+      !activeMedia.isArchive &&
+      activeMedia.sourceChannel &&
+      activeNowProgramForRestart &&
+      (activeMedia.sourceChannel.catchup ||
+        (activeMedia.sourceChannel.catchupDays && activeMedia.sourceChannel.catchupDays > 0) ||
+        activeProfile?.type === 'stalker')
+  );
+
   const persistentVideoStagePortal = createPortal(
     <VideoStage
       controller={controller}
@@ -1470,6 +1735,12 @@ export const App: React.FC = () => {
       previousLiveChannel={previousLiveChannel}
       onRecallPreviousChannel={
         previousLiveChannel ? () => void handlePlayChannel(previousLiveChannel) : undefined
+      }
+      canRestartProgram={canRestartActiveProgram}
+      onRestartProgram={
+        canRestartActiveProgram && activeMedia?.sourceChannel && activeNowProgramForRestart
+          ? () => void handlePlayArchive(activeMedia.sourceChannel!, activeNowProgramForRestart)
+          : undefined
       }
       onUpdateSettings={(patch) => {
         const bridge = getDesktopBridge();
@@ -1607,6 +1878,11 @@ export const App: React.FC = () => {
               profileCount={profiles.length}
               catalogPrefsRev={catalogPrefsRev}
               onOpenQuickClean={() => setQuickCleanKind('live')}
+              reminderSlotIds={reminderSlotIdSet}
+              scheduledDvrSlotIds={scheduledDvrSlotIdSet}
+              onToggleReminder={handleToggleProgramReminder}
+              onToggleScheduledDvr={handleToggleProgramScheduledDvr}
+              onActiveProgramsLoaded={handleActiveProgramsLoaded}
               onToggleMergedPlaylists={() => {
                 const nextVal = !settings.mergedLivePlaylists;
                 const bridge = getDesktopBridge();
@@ -1734,6 +2010,18 @@ export const App: React.FC = () => {
                 recordings={dvrRecordings}
                 downloads={vodDownloads}
                 settings={settings}
+                reminders={epgReminders}
+                scheduledJobs={scheduledDvrJobs}
+                watchlistRules={watchlistRules}
+                onDeleteReminder={(id) => setEpgReminders(removeEpgReminder(id))}
+                onDeleteScheduledJob={(id) => setScheduledDvrJobs(removeScheduledDvrJob(id))}
+                onAddWatchlistRule={(rule) => {
+                  const next = addWatchlistRule({ ...rule, enabled: true });
+                  setWatchlistRules(next);
+                  showToast(`Added watchlist rule "${rule.keyword}"`);
+                }}
+                onToggleWatchlistRule={(id) => setWatchlistRules(toggleWatchlistRule(id))}
+                onDeleteWatchlistRule={(id) => setWatchlistRules(deleteWatchlistRule(id))}
                 onStopRecording={(id) => void getDesktopBridge()?.dvr.stop(id)}
                 onPlayRecording={async (rec) => {
                   const url = await getDesktopBridge()?.dvr.getPlayUrl(rec.id);
@@ -1867,6 +2155,10 @@ export const App: React.FC = () => {
           }
         }}
         onPlayArchive={(ch, prog) => void handlePlayArchive(ch, prog)}
+        reminderSlotIds={reminderSlotIdSet}
+        scheduledDvrSlotIds={scheduledDvrSlotIdSet}
+        onToggleReminder={handleToggleProgramReminder}
+        onToggleScheduledDvr={handleToggleProgramScheduledDvr}
       />
 
       {/* Unified Command Palette (Ctrl+K) */}
@@ -2038,6 +2330,54 @@ export const App: React.FC = () => {
           return ok;
         }}
       />
+
+      {/* Auto-Tune Reminder Floating Banner */}
+      {activeReminderBanner && (
+        <div
+          role="alert"
+          className="fixed top-14 right-4 z-50 w-80 rounded-2xl border border-amber-400/50 bg-[#0b1022]/95 backdrop-blur-xl shadow-2xl p-3.5 space-y-2.5"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                Starting Soon · Auto-Tune in {activeReminderBanner.countdownSec}s
+              </div>
+              <div className="text-xs font-bold text-white truncate mt-0.5">
+                {activeReminderBanner.reminder.programTitle}
+              </div>
+              <div className="text-[11px] text-slate-400 truncate">
+                {activeReminderBanner.reminder.channelName}
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const rem = activeReminderBanner.reminder;
+                setActiveReminderBanner(null);
+                void findChannelById(rem.channelId, rem.channelName).then((ch) => {
+                  if (ch) {
+                    setActiveTab('live');
+                    void handlePlayChannel(ch);
+                  }
+                });
+              }}
+              className="flex-1 py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer"
+              style={{ background: 'var(--accent-primary)' }}
+            >
+              Tune Now
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveReminderBanner(null)}
+              className="px-3 py-1.5 rounded-lg text-xs text-slate-300 bg-white/10 hover:bg-white/20 cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Toast Notification */}
       {toast && (
