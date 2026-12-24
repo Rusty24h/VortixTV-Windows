@@ -1,0 +1,942 @@
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import type { IpcMainInvokeEvent } from 'electron';
+import type {
+  CatalogCategory,
+  CatalogItem,
+  CatalogKind,
+  EpgChannelMapping,
+  RichMediaMetadata,
+} from '../../src/shared/types/media';
+import type {
+  AppSettings,
+  FavoriteEntry,
+  PortalProfile,
+  VortixBackupPayload,
+  WatchHistoryEntry,
+  WindowStateSnapshot,
+} from '../../src/shared/types/profile';
+import type {
+  CatalogPageRequest,
+  CatalogSearchRequest,
+  ProxyUrlRequest,
+  StalkerArchiveLinkRequest,
+  StalkerCreateLinkRequest,
+  XmltvLoadRequest,
+} from '../../src/shared/types/ipc';
+import type {
+  ExternalControlRequest,
+  ExternalLaunchRequest,
+  ExternalPlayerKind,
+  PlaybackProgressRecord,
+} from '../../src/shared/types/playback';
+import { IPC_CHANNELS } from './channels';
+import type { CatalogIndexClient } from '../services/catalogIndexClient';
+import type { DvrRecorderService } from '../services/dvrRecorder';
+import type { EpgMappingStore } from '../services/epgMappingStore';
+import type { LocalProxyService } from '../services/localProxy';
+import type { M3uService } from '../services/m3uService';
+import type { MpvPlayerController } from '../services/mpvPlayer';
+import type { ProfileStore } from '../services/profileStore';
+import type { PlaybackProgressStore } from '../services/progressStore';
+import type { StalkerService } from '../services/stalkerService';
+import { extractYoutubeVideoId, type TmdbService } from '../services/tmdbService';
+import type { TraktService } from '../services/traktService';
+import type { VlcPlayerController } from '../services/vlcPlayer';
+import type { VodDownloaderService } from '../services/vodDownloader';
+import { encodeVtxSyncCode, validateAndImportVtxSyncCode } from '../services/vtxSync';
+import type { XmltvService } from '../services/xmltvService';
+import { buildXtreamTimeshiftUrl, type XtreamService } from '../services/xtreamService';
+
+export interface BackendServices {
+  localProxy: LocalProxyService;
+  stalker: StalkerService;
+  xtream: XtreamService;
+  m3u: M3uService;
+  xmltv: XmltvService;
+  epgMappings: EpgMappingStore;
+  catalogIndex: CatalogIndexClient;
+  profileStore: ProfileStore;
+  progressStore: PlaybackProgressStore;
+  mpvPlayer: MpvPlayerController;
+  vlcPlayer: VlcPlayerController;
+  tmdb: TmdbService;
+  trakt: TraktService;
+  dvrRecorder: DvrRecorderService;
+  vodDownloader: VodDownloaderService;
+  setKeepAwake: (webContentsId: number, active: boolean) => boolean;
+}
+
+const ALLOWED_EXTERNAL_HOSTS = new Set([
+  'youtube.com',
+  'www.youtube.com',
+  'youtu.be',
+  'trakt.tv',
+  'www.trakt.tv',
+  'themoviedb.org',
+  'www.themoviedb.org',
+]);
+
+function extractPortalMetadata(
+  portalInfo?: Record<string, unknown>
+): RichMediaMetadata | null {
+  if (!portalInfo || typeof portalInfo !== 'object') return null;
+  const info =
+    portalInfo.info && typeof portalInfo.info === 'object'
+      ? (portalInfo.info as Record<string, unknown>)
+      : portalInfo;
+
+  const backdropList = Array.isArray(info.backdrop_path)
+    ? (info.backdrop_path as unknown[]).filter((x): x is string => typeof x === 'string' && /^https?:\/\//i.test(x))
+    : typeof info.backdrop_path === 'string' && /^https?:\/\//i.test(info.backdrop_path)
+      ? [info.backdrop_path]
+      : [];
+
+  const posterRaw = info.movie_image || info.cover_big || info.cover || info.poster;
+  const posterUrl = typeof posterRaw === 'string' && /^https?:\/\//i.test(posterRaw) ? posterRaw : undefined;
+  const overview = String(info.plot || info.description || '').trim() || undefined;
+  const director = String(info.director || '').trim() || undefined;
+  const genreStr = String(info.genre || info.genres_str || '').trim();
+  const genres = genreStr
+    ? genreStr
+        .split(/[,/|]/)
+        .map((g) => g.trim())
+        .filter(Boolean)
+    : [];
+
+  const castStr = String(info.cast || info.actors || '').trim();
+  const cast = castStr
+    ? castStr
+        .split(',')
+        .map((n) => n.trim())
+        .filter(Boolean)
+        .slice(0, 8)
+        .map((name) => ({ name }))
+    : [];
+
+  let runtimeMin: number | undefined;
+  if (typeof info.duration_secs === 'number' && info.duration_secs > 60) {
+    runtimeMin = Math.round(info.duration_secs / 60);
+  } else if (typeof info.duration === 'string') {
+    const hms = info.duration.match(/^(\d+):(\d+):(\d+)/);
+    if (hms) {
+      runtimeMin = Number(hms[1]) * 60 + Number(hms[2]);
+    } else {
+      const mins = parseInt(info.duration, 10);
+      if (Number.isFinite(mins) && mins > 0) runtimeMin = mins;
+    }
+  } else if (typeof info.episode_run_time === 'string' || typeof info.episode_run_time === 'number') {
+    const mins = parseInt(String(info.episode_run_time), 10);
+    if (Number.isFinite(mins) && mins > 0) runtimeMin = mins;
+  }
+
+  const ratingNum = Number(info.rating || info.rating_imdb || 0);
+  const tmdbNum = Number(info.tmdb_id || info.tmdb || 0);
+  const trailerYoutubeId = extractYoutubeVideoId(String(info.youtube_trailer || ''));
+  const relDate = String(info.releasedate || info.releaseDate || info.release_date || '').trim();
+
+  if (!overview && !backdropList[0] && !director && cast.length === 0 && !trailerYoutubeId && !tmdbNum) {
+    return null;
+  }
+
+  return {
+    source: 'portal',
+    tmdbId: Number.isFinite(tmdbNum) && tmdbNum > 0 ? tmdbNum : undefined,
+    title: typeof info.name === 'string' ? info.name : undefined,
+    overview,
+    releaseDate: relDate || undefined,
+    year: relDate ? relDate.slice(0, 4) : undefined,
+    runtimeMin,
+    rating: Number.isFinite(ratingNum) && ratingNum > 0 ? Math.round(ratingNum * 10) / 10 : undefined,
+    genres,
+    director,
+    cast,
+    posterUrl,
+    backdropUrl: backdropList[0],
+    trailerYoutubeId,
+  };
+}
+
+function getSenderWindow(event: IpcMainInvokeEvent): BrowserWindow | null {
+  return BrowserWindow.fromWebContents(event.sender);
+}
+
+export function getWindowStateSnapshot(win: BrowserWindow | null): WindowStateSnapshot {
+  if (!win || win.isDestroyed()) {
+    return { isMaximized: false, isFullScreen: false, isMinimized: false };
+  }
+  return {
+    isMaximized: win.isMaximized(),
+    isFullScreen: win.isFullScreen(),
+    isMinimized: win.isMinimized(),
+  };
+}
+
+export function registerIpcHandlers(services: BackendServices): void {
+  const allowedM3uFilePaths = new Set<string>();
+
+  // App
+  ipcMain.handle(IPC_CHANNELS.APP_GET_VERSION, () => app.getVersion());
+  ipcMain.handle(IPC_CHANNELS.APP_GET_USER_DATA_PATH, () => app.getPath('userData'));
+  ipcMain.handle(IPC_CHANNELS.APP_OPEN_EXTERNAL, async (_e, rawUrl: string) => {
+    try {
+      const parsed = new URL(String(rawUrl || '').trim());
+      if (parsed.protocol !== 'https:' || !ALLOWED_EXTERNAL_HOSTS.has(parsed.hostname.toLowerCase())) {
+        return false;
+      }
+      await shell.openExternal(parsed.toString());
+      return true;
+    } catch {
+      return false;
+    }
+  });
+
+  // Window controls (sender-scoped)
+  ipcMain.handle(IPC_CHANNELS.WINDOW_MINIMIZE, (event) => {
+    getSenderWindow(event)?.minimize();
+  });
+  ipcMain.handle(IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE, (event) => {
+    const win = getSenderWindow(event);
+    if (!win) return;
+    if (win.isMaximized()) win.unmaximize();
+    else win.maximize();
+  });
+  ipcMain.handle(IPC_CHANNELS.WINDOW_TOGGLE_FULLSCREEN, (event) => {
+    const win = getSenderWindow(event);
+    if (!win) return;
+    win.setFullScreen(!win.isFullScreen());
+  });
+  ipcMain.handle(IPC_CHANNELS.WINDOW_CLOSE, (event) => {
+    getSenderWindow(event)?.close();
+  });
+  ipcMain.handle(IPC_CHANNELS.WINDOW_GET_STATE, (event) =>
+    getWindowStateSnapshot(getSenderWindow(event))
+  );
+
+  // Playback & Pure Pass-Through Loopback Proxy
+  ipcMain.handle(IPC_CHANNELS.PLAYBACK_SET_KEEP_AWAKE, (event, active: boolean) =>
+    services.setKeepAwake(event.sender.id, Boolean(active))
+  );
+  ipcMain.handle(IPC_CHANNELS.PLAYBACK_GET_PROXY_INFO, () => services.localProxy.getInfo());
+  ipcMain.handle(IPC_CHANNELS.PLAYBACK_BUILD_PROXY_URL, (_event, req: ProxyUrlRequest) =>
+    services.localProxy.buildProxyUrl(req)
+  );
+  ipcMain.handle(IPC_CHANNELS.PLAYBACK_ABORT_STREAMS, () => {
+    services.localProxy.abortActiveStreams();
+  });
+  ipcMain.handle(IPC_CHANNELS.PLAYBACK_GET_PROGRESS, (_e, mediaId: string) =>
+    services.progressStore.get(mediaId)
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.PLAYBACK_SAVE_PROGRESS,
+    (_e, record: Omit<PlaybackProgressRecord, 'updatedAt'>) =>
+      services.progressStore.save(record)
+  );
+  ipcMain.handle(IPC_CHANNELS.PLAYBACK_LIST_PROGRESS, () => services.progressStore.list());
+
+  // External Players (MPV & VLC)
+  ipcMain.handle(IPC_CHANNELS.PLAYERS_DETECT, async () => {
+    const settings = await services.profileStore.getSettings();
+    return {
+      mpv: services.mpvPlayer.detect({ customPath: settings.mpvPath }),
+      vlc: services.vlcPlayer.detect({ customPath: settings.vlcPath }),
+    };
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.PLAYERS_BROWSE_EXE,
+    async (event, player: ExternalPlayerKind) => {
+      const win = getSenderWindow(event);
+      const label = player === 'mpv' ? 'MPV Executable (mpv.exe)' : 'VLC Executable (vlc.exe)';
+      const result = await dialog.showOpenDialog(win ?? undefined!, {
+        title: `Locate ${label}`,
+        properties: ['openFile'],
+        filters: [
+          { name: 'Windows Executables', extensions: ['exe'] },
+          { name: 'All Files', extensions: ['*'] },
+        ],
+      });
+      if (result.canceled || result.filePaths.length === 0) {
+        return null;
+      }
+      const chosenPath = result.filePaths[0];
+      await services.profileStore.updateSettings(
+        player === 'mpv' ? { mpvPath: chosenPath } : { vlcPath: chosenPath }
+      );
+      return chosenPath;
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.PLAYERS_LAUNCH_EXTERNAL,
+    async (_event, req: ExternalLaunchRequest) => {
+      const settings = await services.profileStore.getSettings();
+      if (req.player === 'mpv') {
+        await services.vlcPlayer.disposeAll();
+        return services.mpvPlayer.launch({
+          ...req,
+          customExePath: req.customExePath || settings.mpvPath,
+        });
+      }
+      if (req.player === 'vlc') {
+        await services.mpvPlayer.disposeAll();
+        return services.vlcPlayer.launch({
+          ...req,
+          customExePath: req.customExePath || settings.vlcPath,
+        });
+      }
+      throw new Error(`Unsupported external player: ${String(req.player)}`);
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.PLAYERS_CONTROL_EXTERNAL,
+    async (_event, req: ExternalControlRequest) => {
+      if (req.player === 'mpv') {
+        return services.mpvPlayer.control(req.command, req.sessionId);
+      }
+      if (req.player === 'vlc') {
+        return services.vlcPlayer.control(req.command, req.sessionId);
+      }
+      if (services.mpvPlayer.hasActiveSessions()) {
+        return services.mpvPlayer.control(req.command, req.sessionId);
+      }
+      if (services.vlcPlayer.hasActiveSessions()) {
+        return services.vlcPlayer.control(req.command, req.sessionId);
+      }
+      return false;
+    }
+  );
+
+  // Stalker / Ministra
+  ipcMain.handle(IPC_CHANNELS.STALKER_AUTHENTICATE, (_e, profile: PortalProfile) =>
+    services.stalker.authenticate(profile)
+  );
+  ipcMain.handle(IPC_CHANNELS.STALKER_GET_GENRES, (_e, profile: PortalProfile) =>
+    services.stalker.getGenres(profile)
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.STALKER_GET_CHANNELS,
+    (_e, profile: PortalProfile, opts?: { genreId?: string; page?: number; forceAll?: boolean }) =>
+      services.stalker.getChannels(profile, opts)
+  );
+  ipcMain.handle(IPC_CHANNELS.STALKER_GET_VOD_CATEGORIES, (_e, profile: PortalProfile) =>
+    services.stalker.getVodCategories(profile)
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.STALKER_GET_VOD_ITEMS,
+    (
+      _e,
+      profile: PortalProfile,
+      opts?: { categoryId?: string; page?: number; sortBy?: string; search?: string }
+    ) => services.stalker.getVodItems(profile, opts)
+  );
+  ipcMain.handle(IPC_CHANNELS.STALKER_GET_SERIES_CATEGORIES, (_e, profile: PortalProfile) =>
+    services.stalker.getSeriesCategories(profile)
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.STALKER_GET_SERIES_ITEMS,
+    (
+      _e,
+      profile: PortalProfile,
+      opts?: { categoryId?: string; page?: number; sortBy?: string; search?: string }
+    ) => services.stalker.getSeriesItems(profile, opts)
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.STALKER_GET_SERIES_SEASONS,
+    (_e, profile: PortalProfile, seriesId: string, streamType?: 'vod' | 'series') =>
+      services.stalker.getSeriesSeasons(profile, seriesId, streamType)
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.STALKER_CREATE_LINK,
+    (_e, profile: PortalProfile, req: StalkerCreateLinkRequest) =>
+      services.stalker.createLink(profile, req)
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.STALKER_CREATE_ARCHIVE_LINK,
+    (_e, profile: PortalProfile, req: StalkerArchiveLinkRequest) =>
+      services.stalker.createArchiveLink(profile, req)
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.STALKER_GET_SHORT_EPG,
+    (_e, profile: PortalProfile, channelId: string, size?: number) =>
+      services.stalker.getShortEpg(profile, channelId, size)
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.STALKER_GET_FULL_EPG,
+    (_e, profile: PortalProfile, periodHours?: number) =>
+      services.stalker.getFullEpg(profile, periodHours)
+  );
+
+  // Xtream Codes
+  ipcMain.handle(IPC_CHANNELS.XTREAM_AUTHENTICATE, (_e, profile: PortalProfile) =>
+    services.xtream.authenticate(profile)
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.XTREAM_GET_CATEGORIES,
+    (_e, profile: PortalProfile, kind: CatalogKind) => services.xtream.getCategories(profile, kind)
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.XTREAM_GET_STREAMS,
+    async (_e, profile: PortalProfile, kind: CatalogKind, categoryId?: string) => {
+      const settings = await services.profileStore.getSettings();
+      return services.xtream.getStreams(profile, kind, categoryId, settings.streamFormat);
+    }
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.XTREAM_GET_VOD_INFO,
+    (_e, profile: PortalProfile, vodId: string) => services.xtream.getVodInfo(profile, vodId)
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.XTREAM_GET_SERIES_INFO,
+    (_e, profile: PortalProfile, seriesId: string) =>
+      services.xtream.getSeriesInfo(profile, seriesId)
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.XTREAM_GET_SHORT_EPG,
+    (_e, profile: PortalProfile, streamId: string, limit?: number) =>
+      services.xtream.getShortEpg(profile, streamId, limit)
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.XTREAM_GET_ARCHIVE_EPG,
+    (_e, profile: PortalProfile, streamId: string) =>
+      services.xtream.getArchiveEpg(profile, streamId)
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.XTREAM_BUILD_ARCHIVE_URL,
+    (
+      _e,
+      profile: PortalProfile,
+      req: { streamId: string; startSec: number; durationSec: number }
+    ) => ({
+      url: buildXtreamTimeshiftUrl(profile, req.streamId, req.startSec, req.durationSec),
+    })
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.XTREAM_SYNC_CATALOG,
+    async (_e, profile: PortalProfile, kind: CatalogKind) => {
+      const settings = await services.profileStore.getSettings();
+      const [categories, items] = await Promise.all([
+        services.xtream.getCategories(profile, kind),
+        services.xtream.getStreams(profile, kind, undefined, settings.streamFormat),
+      ]);
+      const res = await services.catalogIndex.indexItems({
+        profileId: profile.id,
+        kind,
+        items,
+        categories,
+      });
+      return { indexed: res.indexed, categories: categories.length, partitions: res.partitions };
+    }
+  );
+
+  // M3U / DRM
+  ipcMain.handle(IPC_CHANNELS.M3U_OPEN_FILE_DIALOG, async (event) => {
+    const win = getSenderWindow(event);
+    const result = await dialog.showOpenDialog(win ?? undefined!, {
+      properties: ['openFile'],
+      filters: [{ name: 'M3U Playlists', extensions: ['m3u', 'm3u8'] }],
+    });
+    if (result.canceled || result.filePaths.length === 0) {
+      return null;
+    }
+    const chosen = result.filePaths[0];
+    allowedM3uFilePaths.add(chosen);
+    return chosen;
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.M3U_FETCH_AND_PARSE,
+    async (
+      _e,
+      opts: {
+        url?: string;
+        filePath?: string;
+        userAgent?: string;
+        referer?: string;
+        profileId?: string;
+        indexAfterParse?: boolean;
+      }
+    ) => {
+      let parsed;
+      if (opts.filePath) {
+        if (!allowedM3uFilePaths.has(opts.filePath)) {
+          throw new Error('Unauthorized local file path (select via openFileDialog first)');
+        }
+        parsed = await services.m3u.loadFromFile(opts.filePath);
+      } else if (opts.url) {
+        parsed = await services.m3u.fetchFromUrl({
+          url: opts.url,
+          userAgent: opts.userAgent,
+          referer: opts.referer,
+        });
+      } else {
+        throw new Error('Either url or filePath is required');
+      }
+
+      if (opts.indexAfterParse && opts.profileId) {
+        await Promise.all([
+          services.catalogIndex.indexItems({
+            profileId: opts.profileId,
+            kind: 'live',
+            items: parsed.live,
+            categories: parsed.categories.filter((c) => c.kind === 'live'),
+          }),
+          services.catalogIndex.indexItems({
+            profileId: opts.profileId,
+            kind: 'vod',
+            items: parsed.vod,
+            categories: parsed.categories.filter((c) => c.kind === 'vod'),
+          }),
+          services.catalogIndex.indexItems({
+            profileId: opts.profileId,
+            kind: 'series',
+            items: parsed.series,
+            categories: parsed.categories.filter((c) => c.kind === 'series'),
+          }),
+        ]);
+      }
+      return parsed;
+    }
+  );
+
+  ipcMain.handle(IPC_CHANNELS.M3U_PARSE_TEXT, (_e, rawText: string, baseUrl?: string) =>
+    services.m3u.parseText(rawText, baseUrl)
+  );
+
+  // XMLTV / EPG & Manual Mappings
+  ipcMain.handle(IPC_CHANNELS.EPG_LOAD_XMLTV, async (_e, req: XmltvLoadRequest) => {
+    const catalog = await services.xmltv.loadFromUrls(req.urls, {
+      userAgent: req.userAgent,
+      referer: req.referer,
+    });
+    const programCount = Object.values(catalog.programsByChannel).reduce(
+      (sum, arr) => sum + arr.length,
+      0
+    );
+    return {
+      channelCount: Object.keys(catalog.channelsById).length,
+      programCount,
+      sourceUrls: catalog.sourceUrls,
+      fetchedAt: catalog.fetchedAt,
+    };
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.EPG_GET_NOW_NEXT,
+    (
+      _e,
+      req: {
+        profileId?: string;
+        channels: Array<{
+          channelKey: string;
+          epgChannelId?: string;
+          tvgName?: string;
+          name: string;
+        }>;
+        offsetHours?: number;
+        fuzzy?: boolean;
+      }
+    ) => services.xmltv.getNowNextBatch(req)
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.EPG_GET_PROGRAMS,
+    (
+      _e,
+      req: { epgChannelId: string; fromSec: number; toSec: number; offsetHours?: number }
+    ) =>
+      services.xmltv.getProgramsInRange(
+        req.epgChannelId,
+        req.fromSec,
+        req.toSec,
+        req.offsetHours ?? 0
+      )
+  );
+
+  ipcMain.handle(IPC_CHANNELS.EPG_GET_MAPPINGS, (_e, profileId?: string) =>
+    services.epgMappings.list(profileId)
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.EPG_SET_MAPPING,
+    (_e, mapping: Omit<EpgChannelMapping, 'updatedAt'>) => services.epgMappings.set(mapping)
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.EPG_DELETE_MAPPING,
+    (_e, channelKey: string, profileId?: string) =>
+      services.epgMappings.delete(channelKey, profileId)
+  );
+
+  // Off-thread 250k+ Catalog Index
+  ipcMain.handle(
+    IPC_CHANNELS.CATALOG_INDEX_ITEMS,
+    (
+      _e,
+      req: {
+        profileId: string;
+        kind: CatalogKind;
+        items: CatalogItem[];
+        categories?: CatalogCategory[];
+      }
+    ) => services.catalogIndex.indexItems(req)
+  );
+  ipcMain.handle(IPC_CHANNELS.CATALOG_QUERY_PAGE, (_e, req: CatalogPageRequest) =>
+    services.catalogIndex.queryPage(req)
+  );
+  ipcMain.handle(IPC_CHANNELS.CATALOG_SEARCH, (_e, req: CatalogSearchRequest) =>
+    services.catalogIndex.search(req)
+  );
+  ipcMain.handle(IPC_CHANNELS.CATALOG_GET_STATS, (_e, profileId: string) =>
+    services.catalogIndex.getStats(profileId)
+  );
+  ipcMain.handle(IPC_CHANNELS.CATALOG_CLEAR, (_e, profileId: string, kind?: CatalogKind) =>
+    services.catalogIndex.clear(profileId, kind)
+  );
+
+  // VTX1 Sync
+  ipcMain.handle(
+    IPC_CHANNELS.SYNC_EXPORT_VTX_CODE,
+    async (_e, overrides?: Partial<VortixBackupPayload>) => {
+      const payload = await services.profileStore.exportBackupPayload(overrides);
+      return encodeVtxSyncCode(payload);
+    }
+  );
+  ipcMain.handle(IPC_CHANNELS.SYNC_IMPORT_VTX_CODE, async (_e, code: string) => {
+    const result = validateAndImportVtxSyncCode(code);
+    if (!result.ok || !result.payload) {
+      return result;
+    }
+    const applied = await services.profileStore.applyBackupPayload(result.payload);
+    return {
+      ok: true,
+      payload: result.payload,
+      restoredKeys: applied.restoredKeys,
+      restoredProfiles: applied.restoredProfiles,
+    };
+  });
+
+  // Profiles & Settings
+  ipcMain.handle(IPC_CHANNELS.PROFILES_LIST, () => services.profileStore.listProfiles());
+  ipcMain.handle(IPC_CHANNELS.PROFILES_SAVE, (_e, profile: PortalProfile) =>
+    services.profileStore.saveProfile(profile)
+  );
+  ipcMain.handle(IPC_CHANNELS.PROFILES_DELETE, (_e, profileId: string) =>
+    services.profileStore.deleteProfile(profileId)
+  );
+  ipcMain.handle(IPC_CHANNELS.PROFILES_SET_ACTIVE, (_e, profileId: string) =>
+    services.profileStore.setActiveProfile(profileId)
+  );
+  ipcMain.handle(IPC_CHANNELS.SETTINGS_GET, () => services.profileStore.getSettings());
+  ipcMain.handle(IPC_CHANNELS.SETTINGS_UPDATE, (_e, patch: Partial<AppSettings>) =>
+    services.profileStore.updateSettings(patch)
+  );
+
+  // Favorites, Watch History & Parental PIN
+  ipcMain.handle(IPC_CHANNELS.FAVORITES_LIST, (_e, profileId?: string) =>
+    services.profileStore.listFavorites(profileId)
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.FAVORITES_TOGGLE,
+    (_e, entry: Omit<FavoriteEntry, 'addedAt'>) => services.profileStore.toggleFavorite(entry)
+  );
+  ipcMain.handle(IPC_CHANNELS.FAVORITES_CLEAR, (_e, profileId?: string) =>
+    services.profileStore.clearFavorites(profileId)
+  );
+  ipcMain.handle(IPC_CHANNELS.HISTORY_LIST, (_e, profileId?: string) =>
+    services.profileStore.listHistory(profileId)
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.HISTORY_RECORD,
+    (_e, entry: Omit<WatchHistoryEntry, 'watchedAt'>) => services.profileStore.recordHistory(entry)
+  );
+  ipcMain.handle(IPC_CHANNELS.HISTORY_REMOVE, (_e, id: string, profileId?: string) =>
+    services.profileStore.removeHistory(id, profileId)
+  );
+  ipcMain.handle(IPC_CHANNELS.HISTORY_CLEAR, (_e, profileId?: string) =>
+    services.profileStore.clearHistory(profileId)
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.PARENTAL_SET_PIN,
+    (_e, req: { newPin: string; currentPin?: string }) =>
+      services.profileStore.setParentalPin(req.newPin, req.currentPin)
+  );
+  ipcMain.handle(IPC_CHANNELS.PARENTAL_VERIFY_PIN, (_e, pin: string) =>
+    services.profileStore.verifyParentalPin(pin)
+  );
+  ipcMain.handle(IPC_CHANNELS.PARENTAL_DISABLE, (_e, currentPin: string) =>
+    services.profileStore.disableParental(currentPin)
+  );
+
+  // Rich Media Metadata (Portal + TMDB merge) & Trakt Scrobbling
+  ipcMain.handle(IPC_CHANNELS.TMDB_TEST_KEY, (_e, apiKey: string) =>
+    services.tmdb.testApiKey(apiKey)
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.METADATA_ENRICH,
+    async (
+      _e,
+      req: {
+        kind: 'vod' | 'series';
+        title: string;
+        year?: string;
+        tmdbId?: number;
+        portalInfo?: Record<string, unknown>;
+      }
+    ): Promise<RichMediaMetadata | null> => {
+      const portalMeta = extractPortalMetadata(req.portalInfo);
+      const settings = await services.profileStore.getSettings();
+      const apiKey = String(settings.tmdbApiKey || '').trim();
+      const resolvedTmdbId = req.tmdbId || portalMeta?.tmdbId;
+
+      if (!apiKey) {
+        return portalMeta;
+      }
+
+      const tmdbMeta = await services.tmdb
+        .lookup({
+          apiKey,
+          kind: req.kind,
+          title: req.title,
+          year: req.year || portalMeta?.year,
+          tmdbId: resolvedTmdbId,
+          language: settings.language || 'en-US',
+        })
+        .catch(() => null);
+
+      if (!tmdbMeta) return portalMeta;
+      if (!portalMeta) return tmdbMeta;
+
+      return {
+        ...portalMeta,
+        ...tmdbMeta,
+        source: 'merged',
+        genres: tmdbMeta.genres.length > 0 ? tmdbMeta.genres : portalMeta.genres,
+        cast: tmdbMeta.cast.length > 0 ? tmdbMeta.cast : portalMeta.cast,
+        backdropUrl: tmdbMeta.backdropUrl || portalMeta.backdropUrl,
+        posterUrl: tmdbMeta.posterUrl || portalMeta.posterUrl,
+        overview: tmdbMeta.overview || portalMeta.overview,
+        director: tmdbMeta.director || portalMeta.director,
+        trailerYoutubeId: tmdbMeta.trailerYoutubeId || portalMeta.trailerYoutubeId,
+        runtimeMin: tmdbMeta.runtimeMin || portalMeta.runtimeMin,
+        rating: tmdbMeta.rating || portalMeta.rating,
+      };
+    }
+  );
+
+  ipcMain.handle(IPC_CHANNELS.TRAKT_START_DEVICE_AUTH, (_e, clientId: string) =>
+    services.trakt.startDeviceAuth(clientId)
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.TRAKT_POLL_DEVICE_AUTH,
+    async (
+      _e,
+      req: { clientId: string; clientSecret: string; deviceCode: string }
+    ) => {
+      const res = await services.trakt.pollDeviceAuth(
+        req.clientId,
+        req.clientSecret,
+        req.deviceCode
+      );
+      if (res.status === 'authorized' && res.accessToken) {
+        await services.profileStore.updateSettings({
+          traktClientId: req.clientId.trim(),
+          traktClientSecret: req.clientSecret.trim(),
+          traktToken: res.accessToken,
+          traktRefreshToken: res.refreshToken,
+          traktUser: res.username,
+          traktScrobbleEnabled: true,
+        });
+      }
+      return {
+        status: res.status,
+        username: res.username,
+        error: res.error,
+      };
+    }
+  );
+  ipcMain.handle(IPC_CHANNELS.TRAKT_DISCONNECT, async () => {
+    await services.profileStore.updateSettings({
+      traktToken: undefined,
+      traktRefreshToken: undefined,
+      traktUser: undefined,
+      traktScrobbleEnabled: false,
+    });
+    return true;
+  });
+  ipcMain.handle(
+    IPC_CHANNELS.TRAKT_SCROBBLE,
+    async (
+      _e,
+      req: {
+        action: 'start' | 'pause' | 'stop';
+        kind: 'vod' | 'series';
+        title: string;
+        year?: string;
+        tmdbId?: number;
+        imdbId?: string;
+        seasonNum?: number;
+        episodeNum?: number;
+        progressPct: number;
+      }
+    ) => {
+      const settings = await services.profileStore.getSettings();
+      if (!settings.traktScrobbleEnabled || !settings.traktClientId || !settings.traktToken) {
+        return { ok: false, status: 401 };
+      }
+      return services.trakt.scrobble(
+        { clientId: settings.traktClientId, accessToken: settings.traktToken },
+        req.action,
+        req,
+        req.progressPct
+      );
+    }
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.TRAKT_MARK_WATCHED,
+    async (
+      _e,
+      req: {
+        kind: 'vod' | 'series';
+        title: string;
+        year?: string;
+        tmdbId?: number;
+        imdbId?: string;
+        seasonNum?: number;
+        episodeNum?: number;
+      }
+    ) => {
+      const settings = await services.profileStore.getSettings();
+      if (!settings.traktClientId || !settings.traktToken) {
+        return { ok: false, status: 401 };
+      }
+      return services.trakt.markWatched(
+        { clientId: settings.traktClientId, accessToken: settings.traktToken },
+        req
+      );
+    }
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.TRAKT_ADD_WATCHLIST,
+    async (
+      _e,
+      req: {
+        kind: 'vod' | 'series';
+        title: string;
+        year?: string;
+        tmdbId?: number;
+        imdbId?: string;
+      }
+    ) => {
+      const settings = await services.profileStore.getSettings();
+      if (!settings.traktClientId || !settings.traktToken) {
+        return { ok: false, status: 401 };
+      }
+      return services.trakt.addToWatchlist(
+        { clientId: settings.traktClientId, accessToken: settings.traktToken },
+        req
+      );
+    }
+  );
+
+  // Live DVR Recording (.ts)
+  ipcMain.handle(IPC_CHANNELS.DVR_LIST, () => services.dvrRecorder.list());
+  ipcMain.handle(
+    IPC_CHANNELS.DVR_START,
+    async (
+      _e,
+      req: {
+        channelId: string;
+        channelName: string;
+        profileId?: string;
+        proxyUrl: string;
+        durationLimitSec?: number;
+      }
+    ) => {
+      const settings = await services.profileStore.getSettings();
+      return services.dvrRecorder.start({
+        ...req,
+        outputDir: settings.recordingsDir || undefined,
+      });
+    }
+  );
+  ipcMain.handle(IPC_CHANNELS.DVR_STOP, (_e, id: string) => services.dvrRecorder.stop(id));
+  ipcMain.handle(IPC_CHANNELS.DVR_DELETE, async (_e, id: string) => {
+    services.localProxy.unregisterLocalFile(id);
+    return services.dvrRecorder.delete(id);
+  });
+  ipcMain.handle(IPC_CHANNELS.DVR_GET_PLAY_URL, async (_e, id: string) => {
+    const rec = await services.dvrRecorder.getById(id);
+    if (!rec) return null;
+    return services.localProxy.registerLocalFile(rec.id, rec.filePath);
+  });
+  ipcMain.handle(IPC_CHANNELS.DVR_BROWSE_DIR, async (event) => {
+    const win = getSenderWindow(event);
+    const res = await dialog.showOpenDialog(win ?? undefined!, {
+      title: 'Choose DVR Recordings Folder',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (res.canceled || !res.filePaths[0]) return null;
+    await services.profileStore.updateSettings({ recordingsDir: res.filePaths[0] });
+    return res.filePaths[0];
+  });
+  ipcMain.handle(IPC_CHANNELS.DVR_REVEAL_FILE, async (_e, id: string) => {
+    const rec = await services.dvrRecorder.getById(id);
+    if (!rec) return false;
+    shell.showItemInFolder(rec.filePath);
+    return true;
+  });
+
+  // Offline VOD Downloader
+  ipcMain.handle(IPC_CHANNELS.DOWNLOADS_LIST, () => services.vodDownloader.list());
+  ipcMain.handle(
+    IPC_CHANNELS.DOWNLOADS_START,
+    async (
+      _e,
+      req: {
+        mediaId: string;
+        title: string;
+        kind: 'vod' | 'series';
+        profileId?: string;
+        poster?: string;
+        proxyUrl: string;
+        ext?: string;
+      }
+    ) => {
+      const settings = await services.profileStore.getSettings();
+      return services.vodDownloader.enqueue({
+        ...req,
+        outputDir: settings.downloadsDir || undefined,
+      });
+    }
+  );
+  ipcMain.handle(IPC_CHANNELS.DOWNLOADS_PAUSE, (_e, id: string) =>
+    services.vodDownloader.pause(id)
+  );
+  ipcMain.handle(IPC_CHANNELS.DOWNLOADS_RESUME, (_e, id: string, freshProxyUrl?: string) =>
+    services.vodDownloader.resume(id, freshProxyUrl)
+  );
+  ipcMain.handle(IPC_CHANNELS.DOWNLOADS_DELETE, async (_e, id: string) => {
+    services.localProxy.unregisterLocalFile(id);
+    return services.vodDownloader.cancelAndDelete(id);
+  });
+  ipcMain.handle(IPC_CHANNELS.DOWNLOADS_GET_PLAY_URL, async (_e, id: string) => {
+    const rec = await services.vodDownloader.getById(id);
+    if (!rec || rec.status !== 'completed') return null;
+    return services.localProxy.registerLocalFile(rec.id, rec.filePath);
+  });
+  ipcMain.handle(IPC_CHANNELS.DOWNLOADS_BROWSE_DIR, async (event) => {
+    const win = getSenderWindow(event);
+    const res = await dialog.showOpenDialog(win ?? undefined!, {
+      title: 'Choose Offline Downloads Folder',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (res.canceled || !res.filePaths[0]) return null;
+    await services.profileStore.updateSettings({ downloadsDir: res.filePaths[0] });
+    return res.filePaths[0];
+  });
+  ipcMain.handle(IPC_CHANNELS.DOWNLOADS_REVEAL_FILE, async (_e, id: string) => {
+    const rec = await services.vodDownloader.getById(id);
+    if (!rec) return false;
+    shell.showItemInFolder(rec.filePath);
+    return true;
+  });
+}

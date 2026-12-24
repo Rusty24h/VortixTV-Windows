@@ -1,0 +1,1085 @@
+import type HlsType from 'hls.js';
+import type MpegtsType from 'mpegts.js';
+import type ShakaType from 'shaka-player';
+import type { VortixDesktopApi } from '../shared/types/ipc';
+import type {
+  ActivePlayerEngine,
+  DetectedPlayersResult,
+  ExternalControlCommand,
+  ExternalLaunchResult,
+  ExternalPlaybackStateEvent,
+  ExternalPlayerKind,
+  PlaybackSourceInput,
+  PlaybackTrack,
+  StreamTelemetrySnapshot,
+  UnsupportedCodecNotice,
+  WebPlayerEngine,
+} from '../shared/types/playback';
+
+const UNSUPPORTED_AUDIO_RE = /\b(?:ac-?3|ec-?3|eac-?3|dolby|dts[ce+]?|truehd|mlp)\b/i;
+const HEVC_CODEC_RE = /\b(?:hev1|hvc1|hevc|h\.?265|x265)\b/i;
+const UNSUPPORTED_CONTAINER_RE = /\.(?:mkv|avi|wmv|flv)(?:$|[?#])/i;
+
+export function formatResolutionLabel(width: number, height: number): string {
+  if (!width || !height) return '';
+  if (height >= 4320 || width >= 7680) return '8K UHD';
+  if (height >= 2160 || width >= 3840) return '4K UHD';
+  if (height >= 1440 || width >= 2560) return '1440p QHD';
+  if (height >= 1080 || width >= 1920) return '1080p FHD';
+  if (height >= 720 || width >= 1280) return '720p HD';
+  if (height >= 480 || width >= 720) return '480p SD';
+  return `${height}p`;
+}
+
+export function isHevcSupportedInBrowser(
+  isTypeSupported?: (mime: string) => boolean
+): boolean {
+  const checker =
+    isTypeSupported ??
+    (typeof MediaSource !== 'undefined' && typeof MediaSource.isTypeSupported === 'function'
+      ? (m: string) => MediaSource.isTypeSupported(m)
+      : undefined);
+  if (!checker) return false;
+  return (
+    checker('video/mp4; codecs="hvc1.1.6.L93.B0"') ||
+    checker('video/mp4; codecs="hev1.1.6.L93.B0"')
+  );
+}
+
+export interface CodecInspectionInput {
+  url?: string;
+  mimeType?: string;
+  videoCodec?: string;
+  audioCodec?: string;
+  errorMessage?: string;
+  mediaErrorCode?: number;
+  isTypeSupported?: (mime: string) => boolean;
+}
+
+/**
+ * Inspects container/codec metadata or Chromium playback errors to detect
+ * HEVC/AC3/EAC3/DTS/MKV streams that require one-click fallback to MPV or VLC.
+ */
+export function detectUnsupportedCodecs(input: CodecInspectionInput): {
+  unsupported: boolean;
+  detectedCodecs: string[];
+  reason: string;
+} {
+  const detected = new Set<string>();
+  const reasons: string[] = [];
+
+  const vCodec = String(input.videoCodec || '');
+  const aCodec = String(input.audioCodec || '');
+  const errMsg = String(input.errorMessage || '');
+  const combinedText = `${vCodec} ${aCodec} ${errMsg}`;
+
+  if (HEVC_CODEC_RE.test(combinedText) && !isHevcSupportedInBrowser(input.isTypeSupported)) {
+    detected.add('HEVC/H.265');
+    reasons.push('HEVC/H.265 video codec is not supported by this Chromium runtime');
+  }
+
+  if (UNSUPPORTED_AUDIO_RE.test(combinedText)) {
+    if (/ec-?3|eac-?3/i.test(combinedText)) detected.add('EAC3');
+    else if (/ac-?3/i.test(combinedText)) detected.add('AC3');
+    else if (/dts/i.test(combinedText)) detected.add('DTS');
+    else if (/truehd|mlp/i.test(combinedText)) detected.add('TrueHD');
+    else detected.add('Dolby Audio');
+    reasons.push('Dolby/DTS surround audio is unsupported in built-in Chromium playback');
+  }
+
+  const checkUrl = String(input.url || '');
+  const checkMime = String(input.mimeType || '');
+  if (UNSUPPORTED_CONTAINER_RE.test(checkUrl) || /matroska|x-msvideo/i.test(checkMime)) {
+    detected.add('MKV/AVI');
+    reasons.push('Container format may require an external player');
+  }
+
+  if (input.mediaErrorCode === 3) {
+    reasons.push('Browser media decode error (MEDIA_ERR_DECODE)');
+  } else if (input.mediaErrorCode === 4) {
+    reasons.push('Browser media format not supported (MEDIA_ERR_SRC_NOT_SUPPORTED)');
+  } else if (
+    /codec|unsupported|bufferAddCodecError|manifestIncompatibleCodecsError|CodecUnsupported|CONTENT_UNSUPPORTED/i.test(
+      errMsg
+    )
+  ) {
+    reasons.push(errMsg.slice(0, 180));
+  }
+
+  return {
+    unsupported: detected.size > 0 || reasons.length > 0,
+    detectedCodecs: Array.from(detected),
+    reason: reasons.join('; '),
+  };
+}
+
+export function selectWebEngine(
+  source: PlaybackSourceInput,
+  caps?: { hlsSupported?: boolean; mpegtsSupported?: boolean }
+): WebPlayerEngine {
+  if (source.preferredEngine && source.preferredEngine !== 'auto') {
+    return source.preferredEngine;
+  }
+
+  const url = String(source.originalUrl || source.proxyUrl || '').trim();
+  const drm = source.drmMeta;
+  const hasDrm = Boolean(
+    drm &&
+      (drm.drmType ||
+        drm.drmLicenseUrl ||
+        drm.clearKeyPair ||
+        (drm.clearKeys && Object.keys(drm.clearKeys).length > 0))
+  );
+
+  if (hasDrm || drm?.manifestType === 'mpd' || /\.mpd(?:$|[?#])/i.test(url)) {
+    return 'shaka';
+  }
+
+  const isHls =
+    drm?.manifestType === 'hls' ||
+    /\.m3u8(?:$|[?#])/i.test(url) ||
+    /[?&](?:extension|output|type)=m3u8(?:&|$)/i.test(url) ||
+    /mpegurl/i.test(source.mimeType || '');
+
+  if (isHls) {
+    if (caps?.hlsSupported !== false) {
+      return 'hls';
+    }
+    return 'html5';
+  }
+
+  const isLiveTs =
+    /\.ts(?:$|[?#])/i.test(url) ||
+    /\/live\//i.test(url) ||
+    Boolean(source.isLive && !/\.(?:mp4|webm|ogg)(?:$|[?#])/i.test(url));
+
+  if (isLiveTs) {
+    if (caps?.mpegtsSupported !== false) {
+      return 'mpegts';
+    }
+    return 'html5';
+  }
+
+  return 'html5';
+}
+
+export interface PlayerControllerCallbacks {
+  onTelemetry?: (snapshot: StreamTelemetrySnapshot) => void;
+  onUnsupportedCodec?: (notice: UnsupportedCodecNotice) => void;
+  onExternalState?: (event: ExternalPlaybackStateEvent) => void;
+  onEnded?: (info: { eof: boolean; mediaId?: string; engine: ActivePlayerEngine }) => void;
+  onError?: (err: { message: string; recoverable: boolean; engine: ActivePlayerEngine }) => void;
+}
+
+export interface PlayerControllerOptions {
+  desktopBridge?: Pick<
+    VortixDesktopApi,
+    'detectPlayers' | 'browsePlayerExe' | 'launchExternal' | 'controlExternal' | 'onPlaybackState' | 'playback'
+  >;
+  callbacks?: PlayerControllerCallbacks;
+  telemetryIntervalMs?: number;
+}
+
+function emptyTelemetry(): StreamTelemetrySnapshot {
+  return {
+    engine: 'none',
+    width: 0,
+    height: 0,
+    resolutionLabel: '',
+    fps: 0,
+    bitrateKbps: 0,
+    droppedFrames: 0,
+    totalFrames: 0,
+    videoCodec: '',
+    audioCodec: '',
+    bufferedSec: 0,
+    positionSec: 0,
+    durationSec: 0,
+    paused: true,
+    audioTracks: [],
+    subtitleTracks: [],
+  };
+}
+
+export class PlayerController {
+  private readonly bridge?: PlayerControllerOptions['desktopBridge'];
+  private readonly callbacks: PlayerControllerCallbacks;
+  private readonly telemetryIntervalMs: number;
+
+  private videoEl: HTMLVideoElement | null = null;
+  private currentSource: PlaybackSourceInput | null = null;
+  private activeEngine: ActivePlayerEngine = 'none';
+  private activeExternalSessionId: string | null = null;
+  private activeExternalPlayer: ExternalPlayerKind | null = null;
+
+  private hlsInstance: HlsType | null = null;
+  private mpegtsInstance: MpegtsType.Player | null = null;
+  private shakaInstance: ShakaType.Player | null = null;
+
+  private telemetry: StreamTelemetrySnapshot = emptyTelemetry();
+  private telemetryTimer: ReturnType<typeof setInterval> | null = null;
+  private lastQualitySample: { frames: number; ts: number } | null = null;
+  private lastProgressSaveAt = 0;
+  private cachedDetectedPlayers: DetectedPlayersResult | null = null;
+  private unsubExternalState: (() => void) | null = null;
+  private videoListeners: Array<{ event: string; fn: EventListener }> = [];
+
+  constructor(opts: PlayerControllerOptions = {}) {
+    this.bridge =
+      opts.desktopBridge ??
+      (typeof window !== 'undefined' ? window.vortixDesktop : undefined);
+    this.callbacks = opts.callbacks ?? {};
+    this.telemetryIntervalMs = opts.telemetryIntervalMs ?? 1000;
+
+    if (this.bridge?.onPlaybackState) {
+      this.unsubExternalState = this.bridge.onPlaybackState((evt) => {
+        this.handleExternalStateEvent(evt);
+      });
+    }
+  }
+
+  public getTelemetry(): StreamTelemetrySnapshot {
+    return {
+      ...this.telemetry,
+      audioTracks: this.telemetry.audioTracks.slice(),
+      subtitleTracks: this.telemetry.subtitleTracks.slice(),
+    };
+  }
+
+  public getActiveEngine(): ActivePlayerEngine {
+    return this.activeEngine;
+  }
+
+  public attachVideoElement(video: HTMLVideoElement | null): void {
+    if (this.videoEl === video) return;
+    this.detachVideoListeners();
+    this.videoEl = video;
+  }
+
+  public async detectExternalPlayers(forceRefresh = false): Promise<DetectedPlayersResult> {
+    if (!forceRefresh && this.cachedDetectedPlayers) {
+      return this.cachedDetectedPlayers;
+    }
+    if (!this.bridge) {
+      return {
+        mpv: { player: 'mpv', found: false, exePath: null, source: 'none' },
+        vlc: { player: 'vlc', found: false, exePath: null, source: 'none' },
+      };
+    }
+    this.cachedDetectedPlayers = await this.bridge.detectPlayers();
+    return this.cachedDetectedPlayers;
+  }
+
+  public async load(
+    source: PlaybackSourceInput,
+    videoEl?: HTMLVideoElement
+  ): Promise<ActivePlayerEngine> {
+    if (videoEl) {
+      this.attachVideoElement(videoEl);
+    }
+    await this.stopWebPlayback();
+
+    this.currentSource = source;
+    this.telemetry = emptyTelemetry();
+    this.lastQualitySample = null;
+
+    // Do not pre-warn for MKV containers since modern Electron/Chromium decodes H.264/HEVC/AAC MKV cleanly;
+    // unsupported codec notices still fire immediately if Chromium reports a real codec/decode failure.
+    if (!this.videoEl) {
+      throw new Error('HTMLVideoElement must be attached before starting built-in web playback');
+    }
+
+    const engine = selectWebEngine(source);
+    this.activeEngine = engine;
+    this.telemetry.engine = engine;
+    this.bindVideoElementEvents(this.videoEl, source);
+    this.startTelemetryLoop();
+
+    try {
+      if (engine === 'shaka') {
+        await this.startShakaEngine(this.videoEl, source);
+      } else if (engine === 'hls') {
+        await this.startHlsEngine(this.videoEl, source);
+      } else if (engine === 'mpegts') {
+        await this.startMpegtsEngine(this.videoEl, source);
+      } else {
+        await this.startHtml5Engine(this.videoEl, source);
+      }
+    } catch (err) {
+      // Fallback to native HTML5 <video> if MSE engine fails to initialize
+      if (engine !== 'html5' && this.videoEl) {
+        await this.teardownMseInstances();
+        this.activeEngine = 'html5';
+        this.telemetry.engine = 'html5';
+        await this.startHtml5Engine(this.videoEl, source);
+      } else {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.callbacks.onError?.({ message: msg, recoverable: false, engine: this.activeEngine });
+        throw err;
+      }
+    }
+
+    return this.activeEngine;
+  }
+
+  /**
+   * One-click fallback to external MPV or VLC preserving the current playback timestamp.
+   */
+  public async fallbackToExternal(
+    preferredPlayer?: ExternalPlayerKind
+  ): Promise<ExternalLaunchResult> {
+    if (!this.bridge) {
+      throw new Error('window.vortixDesktop bridge is unavailable');
+    }
+    if (!this.currentSource) {
+      throw new Error('No active stream to hand off to an external player');
+    }
+
+    const resumeSec =
+      this.telemetry.positionSec > 1
+        ? this.telemetry.positionSec
+        : this.currentSource.resumeSec || 0;
+
+    const detected = await this.detectExternalPlayers();
+    let chosen: ExternalPlayerKind;
+    if (preferredPlayer) {
+      chosen = preferredPlayer;
+    } else if (detected.mpv.found) {
+      chosen = 'mpv';
+    } else if (detected.vlc.found) {
+      chosen = 'vlc';
+    } else {
+      throw new Error('Neither MPV nor VLC was detected. Locate mpv.exe or vlc.exe in Settings.');
+    }
+
+    const source = this.currentSource;
+    await this.stopWebPlayback();
+    return this.launchExternal({
+      player: chosen,
+      proxyUrl: source.proxyUrl,
+      mediaId: source.mediaId,
+      title: source.title,
+      resumeSec: source.isLive ? 0 : resumeSec,
+    });
+  }
+
+  public async launchExternal(req: {
+    player: ExternalPlayerKind;
+    proxyUrl: string;
+    mediaId?: string;
+    title?: string;
+    resumeSec?: number;
+    customExePath?: string;
+  }): Promise<ExternalLaunchResult> {
+    if (!this.bridge) {
+      throw new Error('window.vortixDesktop bridge is unavailable');
+    }
+    await this.stopWebPlayback();
+    this.currentSource = {
+      proxyUrl: req.proxyUrl,
+      mediaId: req.mediaId,
+      title: req.title,
+      resumeSec: req.resumeSec,
+    };
+    const result = await this.bridge.launchExternal(req);
+    this.activeExternalSessionId = result.sessionId;
+    this.activeExternalPlayer = result.player;
+    this.activeEngine = result.player;
+    this.telemetry = { ...emptyTelemetry(), engine: result.player, paused: false };
+    this.emitTelemetry();
+    return result;
+  }
+
+  public async controlExternal(command: ExternalControlCommand): Promise<boolean> {
+    if (!this.bridge) return false;
+    return this.bridge.controlExternal({
+      sessionId: this.activeExternalSessionId || undefined,
+      player: this.activeExternalPlayer || undefined,
+      command,
+    });
+  }
+
+  public async play(): Promise<void> {
+    if (this.activeExternalPlayer) {
+      await this.controlExternal({ action: 'resume' });
+      return;
+    }
+    if (this.videoEl) {
+      await this.videoEl.play();
+    }
+  }
+
+  public async pause(): Promise<void> {
+    if (this.activeExternalPlayer) {
+      await this.controlExternal({ action: 'pause' });
+      return;
+    }
+    if (this.videoEl) {
+      this.videoEl.pause();
+    }
+  }
+
+  public async seek(positionSec: number): Promise<void> {
+    const safeSec = Math.max(0, positionSec);
+    if (this.activeExternalPlayer) {
+      await this.controlExternal({ action: 'seek', positionSec: safeSec });
+      return;
+    }
+    if (this.videoEl) {
+      this.videoEl.currentTime = safeSec;
+    }
+  }
+
+  public async setVolume(volume0To100: number): Promise<void> {
+    const clamped = Math.max(0, Math.min(100, volume0To100));
+    if (this.activeExternalPlayer) {
+      await this.controlExternal({ action: 'setVolume', volume: clamped });
+      return;
+    }
+    if (this.videoEl) {
+      this.videoEl.volume = clamped / 100;
+    }
+  }
+
+  public async setAudioTrack(trackId: string | number): Promise<void> {
+    if (this.activeExternalPlayer) {
+      await this.controlExternal({ action: 'setAudioTrack', trackId });
+      return;
+    }
+    if (this.hlsInstance && typeof trackId === 'number') {
+      this.hlsInstance.audioTrack = trackId;
+    } else if (this.shakaInstance) {
+      const audioTracks = this.shakaInstance.getAudioTracks();
+      const target = audioTracks.find((t) => t.id === trackId || t.language === String(trackId));
+      if (target) {
+        this.shakaInstance.selectAudioTrack(target);
+      }
+    }
+  }
+
+  public async setSubtitleTrack(trackId: string | number | 'no'): Promise<void> {
+    if (this.activeExternalPlayer) {
+      await this.controlExternal({ action: 'setSubtitleTrack', trackId });
+      return;
+    }
+    if (this.hlsInstance) {
+      this.hlsInstance.subtitleTrack = trackId === 'no' ? -1 : Number(trackId);
+    } else if (this.shakaInstance) {
+      if (trackId === 'no') {
+        this.shakaInstance.selectTextTrack(null);
+      } else {
+        const tracks = this.shakaInstance.getTextTracks();
+        const found = tracks.find((t) => t.id === trackId || t.language === String(trackId));
+        if (found) {
+          this.shakaInstance.selectTextTrack(found);
+        }
+      }
+    }
+  }
+
+  public async stop(): Promise<void> {
+    if (this.activeExternalPlayer) {
+      await this.controlExternal({ action: 'stop' });
+      this.activeExternalPlayer = null;
+      this.activeExternalSessionId = null;
+    }
+    await this.stopWebPlayback();
+    this.activeEngine = 'none';
+    this.telemetry = emptyTelemetry();
+    this.emitTelemetry();
+  }
+
+  public async destroy(): Promise<void> {
+    await this.stop();
+    if (this.unsubExternalState) {
+      this.unsubExternalState();
+      this.unsubExternalState = null;
+    }
+    this.detachVideoListeners();
+    this.videoEl = null;
+  }
+
+  private async startHlsEngine(
+    video: HTMLVideoElement,
+    source: PlaybackSourceInput
+  ): Promise<void> {
+    const HlsModule = await import('hls.js');
+    const Hls = HlsModule.default;
+    if (!Hls.isSupported()) {
+      throw new Error('hls.js is not supported in this runtime');
+    }
+
+    const hls = new Hls({
+      enableWorker: true,
+      // Standard IPTV HLS panels use 4-10s segments, not LL-HLS; lowLatencyMode causes aggressive chasing/stutter
+      lowLatencyMode: false,
+      liveSyncDurationCount: 3,
+      liveMaxLatencyDurationCount: 10,
+      maxBufferLength: 30,
+      maxMaxBufferLength: 60,
+      backBufferLength: 20,
+      startPosition: source.resumeSec && source.resumeSec > 0 ? source.resumeSec : -1,
+    });
+    this.hlsInstance = hls;
+
+    hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      this.syncHlsTracks(hls);
+      void video.play().catch(() => undefined);
+    });
+
+    hls.on(Hls.Events.LEVEL_SWITCHED, (_e, data) => {
+      const level = hls.levels?.[data.level];
+      if (level) {
+        this.telemetry.bitrateKbps = Math.round((level.bitrate || 0) / 1000);
+        this.telemetry.videoCodec = level.videoCodec || this.telemetry.videoCodec;
+        this.telemetry.audioCodec = level.audioCodec || this.telemetry.audioCodec;
+        const check = detectUnsupportedCodecs({
+          videoCodec: level.videoCodec,
+          audioCodec: level.audioCodec,
+        });
+        if (check.unsupported) {
+          void this.emitUnsupportedCodecNotice(check.detectedCodecs, check.reason);
+        }
+        this.emitTelemetry();
+      }
+    });
+
+    hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => this.syncHlsTracks(hls));
+    hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, () => this.syncHlsTracks(hls));
+
+    hls.on(Hls.Events.ERROR, (_e, data) => {
+      const codecCheck = detectUnsupportedCodecs({
+        errorMessage: `${data.type} ${data.details}`,
+        videoCodec: this.telemetry.videoCodec,
+        audioCodec: this.telemetry.audioCodec,
+      });
+      if (codecCheck.unsupported) {
+        void this.emitUnsupportedCodecNotice(codecCheck.detectedCodecs, codecCheck.reason);
+      }
+      if (data.fatal) {
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          hls.startLoad();
+        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          hls.recoverMediaError();
+        } else {
+          this.callbacks.onError?.({
+            message: `HLS fatal error: ${data.details}`,
+            recoverable: false,
+            engine: 'hls',
+          });
+        }
+      }
+    });
+
+    hls.loadSource(source.proxyUrl);
+    hls.attachMedia(video);
+  }
+
+  private syncHlsTracks(hls: HlsType): void {
+    this.telemetry.audioTracks = (hls.audioTracks || []).map((t, idx) => ({
+      id: idx,
+      type: 'audio',
+      title: t.name,
+      lang: t.lang,
+      codec: t.audioCodec,
+      selected: idx === hls.audioTrack,
+    }));
+    this.telemetry.subtitleTracks = (hls.subtitleTracks || []).map((t, idx) => ({
+      id: idx,
+      type: 'sub',
+      title: t.name,
+      lang: t.lang,
+      selected: idx === hls.subtitleTrack,
+    }));
+    this.emitTelemetry();
+  }
+
+  private async startMpegtsEngine(
+    video: HTMLVideoElement,
+    source: PlaybackSourceInput
+  ): Promise<void> {
+    const mpegtsModule = await import('mpegts.js');
+    const mpegts = mpegtsModule.default;
+    if (!mpegts.isSupported()) {
+      throw new Error('mpegts.js is not supported in this runtime');
+    }
+
+    const player = mpegts.createPlayer(
+      {
+        type: 'mpegts',
+        isLive: Boolean(source.isLive),
+        url: source.proxyUrl,
+      },
+      {
+        enableWorker: true,
+        enableStashBuffer: true,
+        // 1 MB initial stash handles 4K 50fps HEVC streams smoothly without starving the demuxer
+        stashInitialSize: 1024 * 1024,
+        lazyLoad: false,
+        // CRITICAL: Never use hard-seek liveBufferLatencyChasing (1.5s default violently seeks 4K IPTV bursts every second)
+        liveBufferLatencyChasing: false,
+        // Use gentle playbackRate sync only if live drift exceeds 12s
+        liveSync: Boolean(source.isLive),
+        liveSyncMaxLatency: 12,
+        liveSyncTargetLatency: 5,
+        liveSyncPlaybackRate: 1.05,
+        // Keep Chromium MSE SourceBuffer bounded on long 4K live sessions
+        autoCleanupSourceBuffer: true,
+        autoCleanupMaxBackwardDuration: 30,
+        autoCleanupMinBackwardDuration: 15,
+        // Avoid injecting silent audio padding frames on IPTV broadcast TS PTS jitter
+        fixAudioTimestampGap: false,
+      }
+    );
+    this.mpegtsInstance = player;
+
+    let mpegtsStatSamples = 0;
+    let smoothedMpegtsKbps = 0;
+
+    player.on(mpegts.Events.MEDIA_INFO, (info: Record<string, unknown>) => {
+      const videoCodec = String(info.videoCodec || '');
+      const audioCodec = String(info.audioCodec || '');
+      this.telemetry.videoCodec = videoCodec || this.telemetry.videoCodec;
+      this.telemetry.audioCodec = audioCodec || this.telemetry.audioCodec;
+      if (typeof info.width === 'number') this.telemetry.width = info.width;
+      if (typeof info.height === 'number') this.telemetry.height = info.height;
+      if (typeof info.fps === 'number' && info.fps > 0) this.telemetry.fps = Math.round(info.fps * 10) / 10;
+      this.telemetry.resolutionLabel = formatResolutionLabel(
+        this.telemetry.width,
+        this.telemetry.height
+      );
+
+      const check = detectUnsupportedCodecs({ videoCodec, audioCodec });
+      if (check.unsupported) {
+        void this.emitUnsupportedCodecNotice(check.detectedCodecs, check.reason);
+      }
+      this.emitTelemetry();
+    });
+
+    player.on(mpegts.Events.STATISTICS_INFO, (stats: Record<string, unknown>) => {
+      if (typeof stats.speed === 'number' && Number.isFinite(stats.speed) && stats.speed > 0) {
+        // mpegts.js speed is KB/s -> multiply by 8 for kbps; smooth out initial TCP pre-buffer bursts
+        const instantKbps = Math.round(stats.speed * 8);
+        mpegtsStatSamples += 1;
+        if (mpegtsStatSamples <= 2 && instantKbps > 60_000) {
+          // Ignore transient initial IPTV pre-buffer burst spike on first 1-2 samples
+          smoothedMpegtsKbps = smoothedMpegtsKbps || Math.min(instantKbps, 25_000);
+        } else if (smoothedMpegtsKbps === 0) {
+          smoothedMpegtsKbps = instantKbps;
+        } else {
+          smoothedMpegtsKbps = Math.round(smoothedMpegtsKbps * 0.75 + instantKbps * 0.25);
+        }
+        this.telemetry.bitrateKbps = smoothedMpegtsKbps;
+      }
+      if (typeof stats.droppedFrames === 'number') {
+        this.telemetry.droppedFrames = stats.droppedFrames;
+      }
+    });
+
+    player.on(mpegts.Events.ERROR, (errType: string, errDetail: string) => {
+      const check = detectUnsupportedCodecs({
+        errorMessage: `${errType} ${errDetail}`,
+        videoCodec: this.telemetry.videoCodec,
+        audioCodec: this.telemetry.audioCodec,
+      });
+      if (check.unsupported) {
+        void this.emitUnsupportedCodecNotice(check.detectedCodecs, check.reason);
+      }
+      this.callbacks.onError?.({
+        message: `MPEG-TS error: ${errType} (${errDetail})`,
+        recoverable: false,
+        engine: 'mpegts',
+      });
+    });
+
+    player.attachMediaElement(video);
+    player.load();
+    void video.play().catch(() => undefined);
+  }
+
+  private async startShakaEngine(
+    video: HTMLVideoElement,
+    source: PlaybackSourceInput
+  ): Promise<void> {
+    const shakaModule = await import('shaka-player');
+    const shaka = shakaModule.default;
+    shaka.polyfill.installAll();
+    if (!shaka.Player.isBrowserSupported()) {
+      throw new Error('Shaka Player is not supported in this runtime');
+    }
+
+    const player = new shaka.Player();
+    await player.attach(video);
+    this.shakaInstance = player;
+
+    const drm = source.drmMeta;
+    const drmConfig: Record<string, unknown> = {};
+    if (drm?.clearKeys && Object.keys(drm.clearKeys).length > 0) {
+      drmConfig.clearKeys = drm.clearKeys;
+    }
+    if (drm?.drmLicenseUrl) {
+      const servers: Record<string, string> = {};
+      if (drm.drmType === 'playready') {
+        servers['com.microsoft.playready'] = drm.drmLicenseUrl;
+      } else if (drm.drmType === 'clearkey') {
+        servers['org.w3.clearkey'] = drm.drmLicenseUrl;
+      } else {
+        servers['com.widevine.alpha'] = drm.drmLicenseUrl;
+      }
+      drmConfig.servers = servers;
+    }
+    if (drm?.drmServerCert) {
+      const rawBytes = Uint8Array.from(atob(drm.drmServerCert), (c) => c.charCodeAt(0));
+      drmConfig.advanced = {
+        'com.widevine.alpha': { serverCertificate: rawBytes },
+      };
+    }
+
+    player.configure({
+      drm: drmConfig,
+      streaming: {
+        bufferingGoal: 18,
+        rebufferingGoal: 2,
+        bufferBehind: 15,
+      },
+    });
+
+    const netEngine = player.getNetworkingEngine();
+    if (netEngine && drm?.drmHeaders && Object.keys(drm.drmHeaders).length > 0) {
+      netEngine.registerRequestFilter((type, request) => {
+        if (type === shaka.net.NetworkingEngine.RequestType.LICENSE) {
+          Object.assign(request.headers, drm.drmHeaders);
+        }
+      });
+    }
+
+    player.addEventListener('error', (evt: Event) => {
+      const detail = (evt as CustomEvent<{ code?: number; message?: string }>).detail;
+      const msg = detail?.message || `Shaka error ${detail?.code ?? ''}`;
+      const check = detectUnsupportedCodecs({
+        errorMessage: msg,
+        videoCodec: this.telemetry.videoCodec,
+        audioCodec: this.telemetry.audioCodec,
+      });
+      if (check.unsupported || [3015, 3016, 4012, 4032].includes(Number(detail?.code))) {
+        void this.emitUnsupportedCodecNotice(
+          check.detectedCodecs,
+          check.reason || `Shaka codec/EME error (${detail?.code})`
+        );
+      }
+      this.callbacks.onError?.({ message: msg, recoverable: false, engine: 'shaka' });
+    });
+
+    const startTime = source.resumeSec && source.resumeSec > 0 ? source.resumeSec : null;
+    await player.load(source.proxyUrl, startTime);
+    this.syncShakaTracks(player);
+    void video.play().catch(() => undefined);
+  }
+
+  private syncShakaTracks(player: ShakaType.Player): void {
+    const variants = player.getVariantTracks();
+    const activeVariant = variants.find((v) => v.active);
+    if (activeVariant) {
+      this.telemetry.videoCodec = activeVariant.videoCodec || '';
+      this.telemetry.audioCodec = activeVariant.audioCodec || '';
+      if (activeVariant.width) this.telemetry.width = activeVariant.width;
+      if (activeVariant.height) this.telemetry.height = activeVariant.height;
+      if (activeVariant.frameRate) this.telemetry.fps = Math.round(activeVariant.frameRate * 10) / 10;
+      this.telemetry.resolutionLabel = formatResolutionLabel(
+        this.telemetry.width,
+        this.telemetry.height
+      );
+    }
+
+    const audioTracks = player.getAudioTracks();
+    this.telemetry.audioTracks = audioTracks.map((a, idx) => ({
+      id: a.id ?? idx,
+      type: 'audio',
+      lang: a.language,
+      title: a.label || a.language,
+      codec: a.codecs || undefined,
+      selected: a.active,
+    }));
+
+    this.telemetry.subtitleTracks = player.getTextTracks().map((t) => ({
+      id: t.id,
+      type: 'sub',
+      lang: t.language,
+      title: t.label || t.language,
+      selected: t.active,
+    }));
+    this.emitTelemetry();
+  }
+
+  private async startHtml5Engine(
+    video: HTMLVideoElement,
+    source: PlaybackSourceInput
+  ): Promise<void> {
+    video.src = source.proxyUrl;
+    if (source.resumeSec && source.resumeSec > 0) {
+      const onMeta = () => {
+        video.removeEventListener('loadedmetadata', onMeta);
+        if (Number.isFinite(video.duration) && video.duration > source.resumeSec!) {
+          video.currentTime = source.resumeSec!;
+          void video.play().catch(() => undefined);
+        }
+      };
+      video.addEventListener('loadedmetadata', onMeta);
+    }
+    video.load();
+    await video.play().catch(() => undefined);
+  }
+
+  private bindVideoElementEvents(video: HTMLVideoElement, source: PlaybackSourceInput): void {
+    this.detachVideoListeners();
+    const bind = (event: string, fn: EventListener) => {
+      video.addEventListener(event, fn);
+      this.videoListeners.push({ event, fn });
+    };
+
+    bind('playing', () => {
+      this.telemetry.paused = false;
+      void this.bridge?.playback.setKeepAwake(true);
+      this.sampleVideoTelemetry();
+    });
+
+    bind('pause', () => {
+      this.telemetry.paused = true;
+      void this.bridge?.playback.setKeepAwake(false);
+      void this.persistWebProgress(false, true);
+      this.sampleVideoTelemetry();
+    });
+
+    bind('ended', () => {
+      this.telemetry.paused = true;
+      void this.bridge?.playback.setKeepAwake(false);
+      void this.persistWebProgress(true, true);
+      this.callbacks.onEnded?.({
+        eof: true,
+        mediaId: source.mediaId,
+        engine: this.activeEngine,
+      });
+    });
+
+    bind('error', () => {
+      const code = video.error?.code;
+      const errMsg = video.error?.message || `HTML5 MediaError code ${code ?? 'unknown'}`;
+      const check = detectUnsupportedCodecs({
+        url: source.originalUrl || source.proxyUrl,
+        mimeType: source.mimeType,
+        videoCodec: this.telemetry.videoCodec,
+        audioCodec: this.telemetry.audioCodec,
+        mediaErrorCode: code,
+        errorMessage: errMsg,
+      });
+      if (check.unsupported) {
+        void this.emitUnsupportedCodecNotice(check.detectedCodecs, check.reason);
+      }
+      this.callbacks.onError?.({
+        message: errMsg,
+        recoverable: false,
+        engine: this.activeEngine,
+      });
+    });
+  }
+
+  private detachVideoListeners(): void {
+    if (!this.videoEl) {
+      this.videoListeners = [];
+      return;
+    }
+    for (const { event, fn } of this.videoListeners) {
+      this.videoEl.removeEventListener(event, fn);
+    }
+    this.videoListeners = [];
+  }
+
+  private startTelemetryLoop(): void {
+    this.stopTelemetryLoop();
+    this.telemetryTimer = setInterval(() => {
+      this.sampleVideoTelemetry();
+      void this.persistWebProgress(false, false);
+    }, this.telemetryIntervalMs);
+  }
+
+  private stopTelemetryLoop(): void {
+    if (this.telemetryTimer) {
+      clearInterval(this.telemetryTimer);
+      this.telemetryTimer = null;
+    }
+  }
+
+  private sampleVideoTelemetry(): void {
+    const video = this.videoEl;
+    if (!video || this.activeExternalPlayer) return;
+
+    if (video.videoWidth > 0) this.telemetry.width = video.videoWidth;
+    if (video.videoHeight > 0) this.telemetry.height = video.videoHeight;
+    this.telemetry.resolutionLabel = formatResolutionLabel(
+      this.telemetry.width,
+      this.telemetry.height
+    );
+    this.telemetry.positionSec = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+    this.telemetry.durationSec = Number.isFinite(video.duration) ? video.duration : 0;
+    this.telemetry.paused = video.paused;
+
+    if (video.buffered && video.buffered.length > 0) {
+      const end = video.buffered.end(video.buffered.length - 1);
+      this.telemetry.bufferedSec = Math.max(0, Math.round((end - this.telemetry.positionSec) * 10) / 10);
+    }
+
+    if (typeof video.getVideoPlaybackQuality === 'function') {
+      const q = video.getVideoPlaybackQuality();
+      this.telemetry.droppedFrames = q.droppedVideoFrames || 0;
+      this.telemetry.totalFrames = q.totalVideoFrames || 0;
+      const now = Date.now();
+      if (this.lastQualitySample && now > this.lastQualitySample.ts) {
+        const dtSec = (now - this.lastQualitySample.ts) / 1000;
+        const dFrames = this.telemetry.totalFrames - this.lastQualitySample.frames;
+        if (dtSec >= 0.4 && dFrames >= 0) {
+          this.telemetry.fps = Math.round((dFrames / dtSec) * 10) / 10;
+        }
+      }
+      this.lastQualitySample = { frames: this.telemetry.totalFrames, ts: now };
+    }
+
+    if (this.shakaInstance) {
+      const stats = this.shakaInstance.getStats();
+      if (stats.streamBandwidth > 0) {
+        this.telemetry.bitrateKbps = Math.round(stats.streamBandwidth / 1000);
+      }
+    }
+
+    this.emitTelemetry();
+  }
+
+  private async persistWebProgress(completed: boolean, force: boolean): Promise<void> {
+    if (!this.bridge?.playback || !this.currentSource?.mediaId || this.currentSource.isLive) {
+      return;
+    }
+    const now = Date.now();
+    if (!force && now - this.lastProgressSaveAt < 5000) return;
+    this.lastProgressSaveAt = now;
+    try {
+      await this.bridge.playback.saveProgress({
+        mediaId: this.currentSource.mediaId,
+        positionSec: completed ? 0 : this.telemetry.positionSec,
+        durationSec: this.telemetry.durationSec,
+        completed,
+        player: this.activeEngine,
+      });
+    } catch {
+      // ignore
+    }
+  }
+
+  private handleExternalStateEvent(evt: ExternalPlaybackStateEvent): void {
+    if (this.activeExternalSessionId && evt.sessionId !== this.activeExternalSessionId) {
+      return;
+    }
+    this.activeExternalSessionId = evt.sessionId;
+    this.activeExternalPlayer = evt.player;
+    this.activeEngine = evt.player;
+    this.telemetry.engine = evt.player;
+    this.telemetry.positionSec = evt.positionSec;
+    this.telemetry.durationSec = evt.durationSec;
+    this.telemetry.paused = evt.paused;
+    this.telemetry.audioTracks = evt.tracks.filter((t) => t.type === 'audio');
+    this.telemetry.subtitleTracks = evt.tracks.filter((t) => t.type === 'sub');
+    this.emitTelemetry();
+    this.callbacks.onExternalState?.(evt);
+
+    if (evt.state === 'ended' || evt.state === 'closed') {
+      this.activeExternalSessionId = null;
+      this.activeExternalPlayer = null;
+      this.callbacks.onEnded?.({
+        eof: evt.eof,
+        mediaId: evt.mediaId,
+        engine: evt.player,
+      });
+    } else if (evt.state === 'error' && evt.error) {
+      this.callbacks.onError?.({
+        message: evt.error,
+        recoverable: false,
+        engine: evt.player,
+      });
+    }
+  }
+
+  private async emitUnsupportedCodecNotice(
+    detectedCodecs: string[],
+    reason: string
+  ): Promise<void> {
+    const detected = await this.detectExternalPlayers().catch(() => null);
+    const suggested: ExternalPlayerKind[] = [];
+    if (detected?.mpv.found) suggested.push('mpv');
+    if (detected?.vlc.found) suggested.push('vlc');
+    if (suggested.length === 0) {
+      suggested.push('mpv', 'vlc');
+    }
+    const codecLabel = detectedCodecs.length > 0 ? detectedCodecs.join(' / ') : 'Codec';
+    this.callbacks.onUnsupportedCodec?.({
+      detectedCodecs,
+      reason,
+      message: `${codecLabel} is not fully supported in the built-in player. Switch to MPV or VLC in one click.`,
+      suggestedPlayers: suggested,
+    });
+  }
+
+  private async teardownMseInstances(): Promise<void> {
+    if (this.hlsInstance) {
+      try {
+        this.hlsInstance.destroy();
+      } catch {
+        // ignore
+      }
+      this.hlsInstance = null;
+    }
+    if (this.mpegtsInstance) {
+      try {
+        this.mpegtsInstance.pause();
+        this.mpegtsInstance.unload();
+        this.mpegtsInstance.detachMediaElement();
+        this.mpegtsInstance.destroy();
+      } catch {
+        // ignore
+      }
+      this.mpegtsInstance = null;
+    }
+    if (this.shakaInstance) {
+      try {
+        await this.shakaInstance.destroy();
+      } catch {
+        // ignore
+      }
+      this.shakaInstance = null;
+    }
+  }
+
+  private async stopWebPlayback(): Promise<void> {
+    if (this.videoEl && this.currentSource?.mediaId && !this.currentSource.isLive) {
+      this.sampleVideoTelemetry();
+      if (this.telemetry.positionSec > 1) {
+        await this.persistWebProgress(false, true);
+      }
+    }
+    this.stopTelemetryLoop();
+    this.detachVideoListeners();
+    await this.teardownMseInstances();
+    if (this.videoEl) {
+      try {
+        this.videoEl.pause();
+        this.videoEl.removeAttribute('src');
+        this.videoEl.load();
+      } catch {
+        // ignore
+      }
+    }
+    void this.bridge?.playback.setKeepAwake(false);
+    await this.bridge?.playback.abortStreams().catch(() => undefined);
+  }
+
+  private emitTelemetry(): void {
+    this.callbacks.onTelemetry?.(this.getTelemetry());
+  }
+}

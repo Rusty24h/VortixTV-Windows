@@ -1,0 +1,173 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  detectUnsupportedCodecs,
+  formatResolutionLabel,
+  PlayerController,
+  selectWebEngine,
+} from '../src/core/playerController';
+import type {
+  ExternalLaunchRequest,
+  ExternalPlaybackStateEvent,
+} from '../src/shared/types/playback';
+
+describe('PlayerController — web engine routing, unsupported codec detection & one-click MPV/VLC fallback', () => {
+  it('routes DASH/DRM to shaka, HLS to hls.js, live TS to mpegts.js, and MP4 to html5', () => {
+    expect(
+      selectWebEngine({
+        proxyUrl: 'http://127.0.0.1:9999/stream?url=a',
+        originalUrl: 'https://cdn.test/live.mpd',
+      })
+    ).toBe('shaka');
+
+    expect(
+      selectWebEngine({
+        proxyUrl: 'http://127.0.0.1:9999/stream?url=a',
+        originalUrl: 'https://cdn.test/live.m3u8',
+        drmMeta: { drmType: 'clearkey', clearKeys: { '00112233445566778899aabbccddeeff': 'ffeeddccbbaa99887766554433221100' } },
+      })
+    ).toBe('shaka');
+
+    expect(
+      selectWebEngine({
+        proxyUrl: 'http://127.0.0.1:9999/stream?url=a',
+        originalUrl: 'https://cdn.test/live.m3u8',
+      })
+    ).toBe('hls');
+
+    expect(
+      selectWebEngine({
+        proxyUrl: 'http://127.0.0.1:9999/stream?url=a',
+        originalUrl: 'http://xtream.test/live/u/p/101.ts',
+        isLive: true,
+      })
+    ).toBe('mpegts');
+
+    expect(
+      selectWebEngine({
+        proxyUrl: 'http://127.0.0.1:9999/stream?url=a',
+        originalUrl: 'http://xtream.test/movie/u/p/55.mp4',
+      })
+    ).toBe('html5');
+
+    expect(formatResolutionLabel(3840, 2160)).toBe('4K UHD');
+    expect(formatResolutionLabel(1920, 1080)).toBe('1080p FHD');
+  });
+
+  it('detects HEVC, AC3, EAC3, DTS, MKV, and Chromium decode errors for MPV/VLC fallback', () => {
+    const hevcCheck = detectUnsupportedCodecs({
+      videoCodec: 'hvc1.1.6.L120.90',
+      audioCodec: 'ec-3',
+      isTypeSupported: () => false,
+    });
+    expect(hevcCheck.unsupported).toBe(true);
+    expect(hevcCheck.detectedCodecs).toContain('HEVC/H.265');
+    expect(hevcCheck.detectedCodecs).toContain('EAC3');
+
+    const ac3Check = detectUnsupportedCodecs({
+      videoCodec: 'avc1.640028',
+      audioCodec: 'ac-3',
+      isTypeSupported: () => true,
+    });
+    expect(ac3Check.unsupported).toBe(true);
+    expect(ac3Check.detectedCodecs).toEqual(['AC3']);
+
+    const h264AacOk = detectUnsupportedCodecs({
+      videoCodec: 'avc1.640028',
+      audioCodec: 'mp4a.40.2',
+      isTypeSupported: () => true,
+    });
+    expect(h264AacOk.unsupported).toBe(false);
+
+    const mediaErr = detectUnsupportedCodecs({ mediaErrorCode: 3 });
+    expect(mediaErr.unsupported).toBe(true);
+  });
+
+  it('executes one-click fallback to MPV/VLC preserving resume time and mirrors external EOF vs manual close', async () => {
+    let pushListener: ((evt: ExternalPlaybackStateEvent) => void) | null = null;
+    const launched: ExternalLaunchRequest[] = [];
+    const endedEvents: Array<{ eof: boolean; mediaId?: string; engine: string }> = [];
+
+    const mockBridge = {
+      detectPlayers: vi.fn(async () => ({
+        mpv: { player: 'mpv' as const, found: true, exePath: 'C:\\Program Files\\mpv\\mpv.exe', source: 'program-files' as const },
+        vlc: { player: 'vlc' as const, found: true, exePath: 'C:\\Program Files\\VideoLAN\\VLC\\vlc.exe', source: 'program-files' as const },
+      })),
+      browsePlayerExe: vi.fn(async () => null),
+      launchExternal: vi.fn(async (req: ExternalLaunchRequest) => {
+        launched.push(req);
+        return { sessionId: 'ext-1', player: req.player, pid: 1234, exePath: 'C:\\Program Files\\mpv\\mpv.exe' };
+      }),
+      controlExternal: vi.fn(async () => true),
+      onPlaybackState: vi.fn((cb: (evt: ExternalPlaybackStateEvent) => void) => {
+        pushListener = cb;
+        return () => {
+          pushListener = null;
+        };
+      }),
+      playback: {
+        setKeepAwake: vi.fn(async () => true),
+        getProxyInfo: vi.fn(async () => ({ baseUrl: 'http://127.0.0.1:40000', port: 40000, token: 't' })),
+        buildProxyUrl: vi.fn(async () => 'http://127.0.0.1:40000/stream?token=t&url=x'),
+        abortStreams: vi.fn(async () => undefined),
+        getProgress: vi.fn(async () => null),
+        saveProgress: vi.fn(async (r) => ({ ...r, updatedAt: Date.now() })),
+        listProgress: vi.fn(async () => []),
+      },
+    };
+
+    const controller = new PlayerController({
+      desktopBridge: mockBridge,
+      callbacks: {
+        onEnded: (info) => endedEvents.push(info),
+      },
+    });
+
+    // Seed active source via external launch or direct fallback scenario
+    await controller.launchExternal({
+      player: 'vlc',
+      proxyUrl: 'http://127.0.0.1:40000/stream?token=t&url=http%3A%2F%2Fcdn.test%2F4k_hevc.mkv',
+      mediaId: 'vod_hevc_1',
+      title: '4K HEVC Film',
+      resumeSec: 120,
+    });
+
+    // Simulate external VLC progressing to 245s
+    pushListener!({
+      sessionId: 'ext-1',
+      player: 'vlc',
+      mediaId: 'vod_hevc_1',
+      state: 'playing',
+      positionSec: 245,
+      durationSec: 5400,
+      paused: false,
+      tracks: [],
+      eof: false,
+      updatedAt: Date.now(),
+    });
+    expect(controller.getTelemetry().positionSec).toBe(245);
+
+    // One-click fallback switches to MPV preserving current 245s position
+    await controller.fallbackToExternal('mpv');
+    expect(launched[1].player).toBe('mpv');
+    expect(launched[1].resumeSec).toBe(245);
+
+    // Simulate external MPV reaching EOF
+    pushListener!({
+      sessionId: 'ext-1',
+      player: 'mpv',
+      mediaId: 'vod_hevc_1',
+      state: 'ended',
+      positionSec: 5400,
+      durationSec: 5400,
+      paused: false,
+      tracks: [],
+      eof: true,
+      endReason: 'eof',
+      updatedAt: Date.now(),
+    });
+    expect(endedEvents).toHaveLength(1);
+    expect(endedEvents[0]).toEqual({ eof: true, mediaId: 'vod_hevc_1', engine: 'mpv' });
+
+    await controller.destroy();
+  });
+});

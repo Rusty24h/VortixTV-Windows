@@ -1,0 +1,95 @@
+import type { CatalogItem, CatalogKind, MagModel, ProviderType, StreamFormatPreference } from './media';
+
+export interface PortalProfile {
+  id: string;
+  name: string;
+  type: ProviderType;
+  portal?: string;
+  mac?: string;
+  magModel?: MagModel;
+  xtreamUrl?: string;
+  xtreamUser?: string;
+  xtreamPass?: string;
+  m3uUrl?: string;
+  m3uFileName?: string;
+  epgUrl?: string;
+  extraEpgUrls?: string[];
+  epgOffsetHours?: number;
+  userAgent?: string;
+  httpReferer?: string;
+}
+
+export type ThemeAccent = 'blue' | 'purple' | 'cyan' | 'green' | 'red' | 'amber' | 'rose';
+export type SurfaceTheme = 'liquid-glass' | 'classic-dark';
+
+export interface AppSettings {
+  theme: ThemeAccent;
+  surfaceTheme: SurfaceTheme;
+  uiFontSize: 'compact' | 'normal' | 'large' | 'xlarge';
+  uiEffectsMode: 'full' | 'lite';
+  language: string;
+  streamFormat: StreamFormatPreference;
+  epgFuzzyEnabled: boolean;
+  tmdbApiKey?: string;
+  traktClientId?: string;
+  traktClientSecret?: string;
+  traktUser?: string;
+  traktToken?: string;
+  traktRefreshToken?: string;
+  traktScrobbleEnabled?: boolean;
+  mpvPath?: string;
+  vlcPath?: string;
+  recordingsDir?: string;
+  downloadsDir?: string;
+  parentalEnabled?: boolean;
+  parentalHideLocked?: boolean;
+  parentalPinSet?: boolean;
+  lockedCategoryIds?: string[];
+}
+
+export interface FavoriteEntry {
+  id: string;
+  profileId: string;
+  kind: CatalogKind;
+  item: CatalogItem;
+  addedAt: number;
+}
+
+export interface WatchHistoryEntry {
+  id: string;
+  profileId: string;
+  kind: CatalogKind;
+  title: string;
+  subtitle?: string;
+  logo?: string;
+  poster?: string;
+  item?: CatalogItem;
+  watchedAt: number;
+  positionSec?: number;
+  durationSec?: number;
+}
+
+export interface VortixBackupPayload {
+  version: number;
+  exportedAt: string;
+  profiles: PortalProfile[];
+  activeProfileId: string;
+  theme: string;
+  uiFontSize: string;
+  uiEffectsMode: string;
+  storage: Record<string, string>;
+}
+
+export interface VtxSyncImportResult {
+  ok: boolean;
+  payload?: VortixBackupPayload;
+  restoredKeys: number;
+  restoredProfiles: number;
+  error?: string;
+}
+
+export interface WindowStateSnapshot {
+  isMaximized: boolean;
+  isFullScreen: boolean;
+  isMinimized: boolean;
+}

@@ -1,0 +1,1829 @@
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import type {
+  CatalogCategory,
+  CatalogItem,
+  DvrRecordingRecord,
+  EpgChannelMapping,
+  EpgProgram,
+  RichMediaMetadata,
+  SeriesEpisode,
+  VodDownloadRecord,
+} from './shared/types/media';
+import type { EpgNowNextEntry } from './shared/types/ipc';
+import type {
+  DetectedPlayersResult,
+  ExternalPlayerKind,
+  PlaybackProgressRecord,
+  StreamTelemetrySnapshot,
+  UnsupportedCodecNotice,
+} from './shared/types/playback';
+import type {
+  AppSettings,
+  FavoriteEntry,
+  PortalProfile,
+  WatchHistoryEntry,
+} from './shared/types/profile';
+import {
+  buildM3uCatchupUrl,
+  getDesktopBridge,
+  isItemLocked,
+  type ActivePlaybackMedia,
+  type AppNavTab,
+  type SettingsTabId,
+} from './core/desktopBridge';
+import { PlayerController } from './core/playerController';
+import { applyDocumentLanguage, loadLocale, translate } from './i18n';
+import { CommandPalette } from './components/CommandPalette';
+import { DownloadsDvrView } from './components/DownloadsDvrView';
+import { EpgGridModal } from './components/EpgGridModal';
+import { LibraryView } from './components/LibraryView';
+import { LiveTvWorkspace } from './components/LiveTvWorkspace';
+import { MultiViewWorkspace } from './components/MultiViewWorkspace';
+import { PinLockDialog } from './components/PinLockDialog';
+import { SettingsModal } from './components/SettingsModal';
+import { Sidebar } from './components/Sidebar';
+import { TitleBar } from './components/TitleBar';
+import { VideoStage } from './components/VideoStage';
+import { VodSeriesBrowser } from './components/VodSeriesBrowser';
+
+const DEFAULT_SETTINGS: AppSettings = {
+  theme: 'blue',
+  surfaceTheme: 'liquid-glass',
+  uiFontSize: 'normal',
+  uiEffectsMode: 'full',
+  language: 'en',
+  streamFormat: 'auto',
+  epgFuzzyEnabled: true,
+};
+
+const EMPTY_TELEMETRY: StreamTelemetrySnapshot = {
+  engine: 'none',
+  width: 0,
+  height: 0,
+  resolutionLabel: '',
+  fps: 0,
+  bitrateKbps: 0,
+  droppedFrames: 0,
+  totalFrames: 0,
+  videoCodec: '',
+  audioCodec: '',
+  bufferedSec: 0,
+  positionSec: 0,
+  durationSec: 0,
+  paused: true,
+  audioTracks: [],
+  subtitleTracks: [],
+};
+
+function moveElementPreservingState(target: Element, node: Node): void {
+  if (node.parentNode === target) return;
+  const movableTarget = target as Element & {
+    moveBefore?: (movedNode: Node, child: Node | null) => void;
+  };
+  if (typeof movableTarget.moveBefore === 'function' && node.isConnected && target.isConnected) {
+    try {
+      movableTarget.moveBefore(node, null);
+      return;
+    } catch {
+      // Fallback to insertBefore if browser rejects cross-tree atomic move
+    }
+  }
+  target.insertBefore(node, null);
+}
+
+interface VideoStageSlotProps {
+  host: HTMLDivElement;
+  parkingRef: React.RefObject<HTMLDivElement | null>;
+  active: boolean;
+}
+
+const VideoStageSlot: React.FC<VideoStageSlotProps> = ({ host, parkingRef, active }) => {
+  const slotRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (!active) return;
+    const target = slotRef.current;
+    if (!target) return;
+    moveElementPreservingState(target, host);
+    return () => {
+      const park = parkingRef.current;
+      if (park && host.parentNode === target) {
+        moveElementPreservingState(park, host);
+      }
+    };
+  }, [active, host, parkingRef]);
+
+  return <div ref={slotRef} className="w-full h-full flex" />;
+};
+
+export const App: React.FC = () => {
+  const [activeTab, setActiveTab] = useState<AppNavTab>('live');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+
+  const [profiles, setProfiles] = useState<PortalProfile[]>([]);
+  const [activeProfileId, setActiveProfileId] = useState('');
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [localeReadyRev, setLocaleReadyRev] = useState(0);
+
+  const [preferredPlayer, setPreferredPlayer] = useState<'web' | ExternalPlayerKind>(() => {
+    const saved = localStorage.getItem('vtx_preferred_player');
+    return saved === 'mpv' || saved === 'vlc' ? saved : 'web';
+  });
+  const [detectedPlayers, setDetectedPlayers] = useState<DetectedPlayersResult | null>(null);
+
+  // Catalog state (worker-backed pagination & counts for 300k+ mega-portals)
+  const [categories, setCategories] = useState<{
+    live: CatalogCategory[];
+    vod: CatalogCategory[];
+    series: CatalogCategory[];
+  }>({ live: [], vod: [], series: [] });
+  const [catalogCounts, setCatalogCounts] = useState<{
+    live: number;
+    vod: number;
+    series: number;
+  }>({ live: 0, vod: 0, series: 0 });
+  const [liveChannels, setLiveChannels] = useState<CatalogItem[]>([]);
+  const [liveTotalCount, setLiveTotalCount] = useState(0);
+  const [liveFilter, setLiveFilter] = useState<{ categoryId: string; query: string }>({
+    categoryId: '*',
+    query: '',
+  });
+  const [vodItems, setVodItems] = useState<CatalogItem[]>([]);
+  const [vodTotalCount, setVodTotalCount] = useState(0);
+  const [vodQuery, setVodQuery] = useState<{
+    categoryId: string;
+    query: string;
+    sortBy: 'default' | 'name' | 'rating';
+    page: number;
+  }>({ categoryId: '*', query: '', sortBy: 'default', page: 0 });
+  const [seriesItems, setSeriesItems] = useState<CatalogItem[]>([]);
+  const [seriesTotalCount, setSeriesTotalCount] = useState(0);
+  const [seriesQuery, setSeriesQuery] = useState<{
+    categoryId: string;
+    query: string;
+    sortBy: 'default' | 'name' | 'rating';
+    page: number;
+  }>({ categoryId: '*', query: '', sortBy: 'default', page: 0 });
+  const [progressRecords, setProgressRecords] = useState<PlaybackProgressRecord[]>([]);
+  const [favorites, setFavorites] = useState<FavoriteEntry[]>([]);
+  const [history, setHistory] = useState<WatchHistoryEntry[]>([]);
+  const [dvrRecordings, setDvrRecordings] = useState<DvrRecordingRecord[]>([]);
+  const [vodDownloads, setVodDownloads] = useState<VodDownloadRecord[]>([]);
+  const [offlineTheaterOpen, setOfflineTheaterOpen] = useState(false);
+  const [parentalUnlocked, setParentalUnlocked] = useState(false);
+  const [pinDialogOpen, setPinDialogOpen] = useState(false);
+  const pendingAfterUnlockRef = useRef<(() => void) | null>(null);
+
+  const VOD_PAGE_SIZE = 48;
+
+  // EPG state
+  const [nowNextByChannel, setNowNextByChannel] = useState<Record<string, EpgNowNextEntry>>({});
+  const [epgMappings, setEpgMappings] = useState<EpgChannelMapping[]>([]);
+
+  // Modals & Overlays
+  const [epgGridOpen, setEpgGridOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId>('profiles');
+  const [channelDrawerOpen, setChannelDrawerOpen] = useState(false);
+  const [pendingMediaSelection, setPendingMediaSelection] = useState<{
+    item: CatalogItem;
+    autoPlay: boolean;
+    nonce: number;
+  } | null>(null);
+  const [toast, setToast] = useState<string>('');
+
+  // Playback state
+  const [activeMedia, setActiveMedia] = useState<ActivePlaybackMedia | null>(null);
+  const [telemetry, setTelemetry] = useState<StreamTelemetrySnapshot>(EMPTY_TELEMETRY);
+  const [unsupportedCodec, setUnsupportedCodec] = useState<UnsupportedCodecNotice | null>(null);
+
+  // Persistent non-VDOM host for VideoStage so moveBefore() reparents <video> without losing MSE/playback
+  const videoHostEl = useMemo(() => {
+    const el = document.createElement('div');
+    el.className = 'w-full h-full flex';
+    return el;
+  }, []);
+  const videoParkingRef = useRef<HTMLDivElement>(null);
+  const loadedEpgKeysRef = useRef<Set<string>>(new Set());
+  const activeProfileIdRef = useRef<string>('');
+
+  useLayoutEffect(() => {
+    const park = videoParkingRef.current;
+    if (park && !videoHostEl.isConnected) {
+      park.insertBefore(videoHostEl, null);
+    }
+  }, [videoHostEl]);
+
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(''), 3500);
+  }, []);
+
+  const refreshProgress = useCallback(async () => {
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    const list = await bridge.playback.listProgress().catch(() => []);
+    setProgressRecords(list);
+  }, []);
+
+  const activeMediaRef = useRef<ActivePlaybackMedia | null>(null);
+  const telemetryRef = useRef<StreamTelemetrySnapshot>(EMPTY_TELEMETRY);
+  const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
+
+  useEffect(() => {
+    activeMediaRef.current = activeMedia;
+  }, [activeMedia]);
+  useEffect(() => {
+    telemetryRef.current = telemetry;
+  }, [telemetry]);
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
+  const sendTraktScrobble = useCallback(
+    (action: 'start' | 'pause' | 'stop', mediaOverride?: ActivePlaybackMedia | null, pctOverride?: number) => {
+      const bridge = getDesktopBridge();
+      const s = settingsRef.current;
+      const m = mediaOverride ?? activeMediaRef.current;
+      if (!bridge || !s.traktScrobbleEnabled || !s.traktToken || !m || m.kind === 'live') {
+        return;
+      }
+      const snap = telemetryRef.current;
+      const pct =
+        pctOverride ??
+        (snap.durationSec > 0 ? Math.min(100, (snap.positionSec / snap.durationSec) * 100) : 0);
+      void bridge.trakt
+        .scrobble({
+          action,
+          kind: m.kind,
+          title: m.seriesTitle || m.title,
+          year: m.year,
+          tmdbId: m.tmdbId,
+          imdbId: m.imdbId,
+          seasonNum: m.seasonNum,
+          episodeNum: m.episodeNum,
+          progressPct: pct,
+        })
+        .catch(() => undefined);
+    },
+    []
+  );
+
+  const controller = useMemo(
+    () =>
+      new PlayerController({
+        callbacks: {
+          onTelemetry: (snap) => setTelemetry(snap),
+          onUnsupportedCodec: (notice) => setUnsupportedCodec(notice),
+          onEnded: (info) => {
+            void refreshProgress();
+            sendTraktScrobble('stop', activeMediaRef.current, info.eof ? 100 : undefined);
+            if (info.eof) {
+              showToast('Playback finished.');
+            }
+          },
+          onError: (err) => {
+            showToast(err.message);
+          },
+        },
+      }),
+    [refreshProgress, sendTraktScrobble, showToast]
+  );
+
+  useEffect(() => {
+    return () => {
+      void controller.destroy();
+    };
+  }, [controller]);
+
+  // Apply Liquid Glass / Classic Dark surface + 7 VortixTV accent themes
+  useEffect(() => {
+    const body = document.body;
+    body.className = `theme-${settings.theme} surface-${settings.surfaceTheme}`;
+    applyDocumentLanguage(settings.language);
+    void loadLocale(settings.language).then(() => setLocaleReadyRev((r) => r + 1));
+  }, [settings.theme, settings.surfaceTheme, settings.language]);
+
+  const t = useCallback(
+    (key: string, fallback?: string) => {
+      void localeReadyRev;
+      return translate(settings.language, key, fallback);
+    },
+    [settings.language, localeReadyRev]
+  );
+
+  const activeProfile = useMemo(
+    () => profiles.find((p) => p.id === activeProfileId) || null,
+    [profiles, activeProfileId]
+  );
+
+  const refreshDetectedPlayers = useCallback(async () => {
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    const res = await bridge.detectPlayers().catch(() => null);
+    if (res) setDetectedPlayers(res);
+  }, []);
+
+  const refreshMappingsAndNowNext = useCallback(
+    async (profId: string, channels: CatalogItem[], offsetHours = 0, fuzzy = true) => {
+      const bridge = getDesktopBridge();
+      if (!bridge) return;
+      const maps = await bridge.epg.getMappings(profId || undefined).catch(() => []);
+      setEpgMappings(maps);
+
+      if (channels.length === 0) {
+        setNowNextByChannel({});
+        return;
+      }
+      const batch = await bridge.epg
+        .getNowNext({
+          profileId: profId || undefined,
+          channels: channels.slice(0, 1200).map((c) => ({
+            channelKey: c.id,
+            epgChannelId: c.epgChannelId,
+            tvgName: c.tvgName,
+            name: c.name,
+          })),
+          offsetHours,
+          fuzzy,
+        })
+        .catch(() => []);
+
+      const record: Record<string, EpgNowNextEntry> = {};
+      for (const entry of batch) {
+        record[entry.channelKey] = entry;
+      }
+      setNowNextByChannel(record);
+    },
+    []
+  );
+
+  const ensureProfileEpgLoaded = useCallback(
+    async (
+      prof: PortalProfile,
+      channels: CatalogItem[],
+      opts?: { extraUrls?: string[]; forceReload?: boolean }
+    ) => {
+      const bridge = getDesktopBridge();
+      if (!bridge) return;
+      const urls = Array.from(
+        new Set(
+          [prof.epgUrl, ...(prof.extraEpgUrls || []), ...(opts?.extraUrls || [])].filter(
+            Boolean
+          ) as string[]
+        )
+      );
+      if (urls.length === 0) return;
+
+      const cacheKey = `${prof.id}|${urls.join(',')}`;
+      if (opts?.forceReload || !loadedEpgKeysRef.current.has(cacheKey)) {
+        loadedEpgKeysRef.current.add(cacheKey);
+        try {
+          await bridge.epg.loadXmltv({ urls, profileId: prof.id });
+        } catch {
+          loadedEpgKeysRef.current.delete(cacheKey);
+          return;
+        }
+      }
+      if (activeProfileIdRef.current && activeProfileIdRef.current !== prof.id) return;
+      await refreshMappingsAndNowNext(
+        prof.id,
+        channels,
+        prof.epgOffsetHours || 0,
+        settings.epgFuzzyEnabled
+      );
+    },
+    [refreshMappingsAndNowNext, settings.epgFuzzyEnabled]
+  );
+
+  const queryLiveFromWorker = useCallback(
+    async (
+      prof: PortalProfile,
+      filter: { categoryId: string; query: string }
+    ): Promise<CatalogItem[]> => {
+      const bridge = getDesktopBridge();
+      if (!bridge) return [];
+      const q = filter.query.trim();
+      if (q) {
+        const res = await bridge.catalog
+          .search({
+            profileId: prof.id,
+            query: q,
+            kinds: ['live'],
+            categoryId: filter.categoryId !== '*' ? filter.categoryId : undefined,
+            limit: 200,
+          })
+          .catch(() => ({ items: [], total: 0, tookMs: 0 }));
+        if (activeProfileIdRef.current && activeProfileIdRef.current !== prof.id) return [];
+        setLiveChannels(res.items);
+        setLiveTotalCount(res.total);
+        return res.items;
+      }
+      const res = await bridge.catalog
+        .queryPage({
+          profileId: prof.id,
+          kind: 'live',
+          categoryId: filter.categoryId !== '*' ? filter.categoryId : undefined,
+          offset: 0,
+          limit: 2000,
+        })
+        .catch(() => ({ items: [], total: 0, offset: 0, limit: 2000 }));
+      if (activeProfileIdRef.current && activeProfileIdRef.current !== prof.id) return [];
+      setLiveChannels(res.items);
+      setLiveTotalCount(res.total);
+      await refreshMappingsAndNowNext(
+        prof.id,
+        res.items,
+        prof.epgOffsetHours || 0,
+        settings.epgFuzzyEnabled
+      );
+      return res.items;
+    },
+    [refreshMappingsAndNowNext, settings.epgFuzzyEnabled]
+  );
+
+  const queryVodOrSeries = useCallback(
+    async (
+      prof: PortalProfile,
+      kind: 'vod' | 'series',
+      qState: {
+        categoryId: string;
+        query: string;
+        sortBy: 'default' | 'name' | 'rating';
+        page: number;
+      }
+    ) => {
+      const bridge = getDesktopBridge();
+      if (!bridge) return;
+
+      // Stalker paginates VOD & Series directly from the portal server
+      if (prof.type === 'stalker') {
+        const res =
+          kind === 'vod'
+            ? await bridge.stalker
+                .getVodItems(prof, {
+                  categoryId: qState.categoryId,
+                  page: qState.page + 1,
+                  sortBy: qState.sortBy === 'name' ? 'name' : qState.sortBy === 'rating' ? 'rating' : 'added',
+                  search: qState.query.trim() || undefined,
+                })
+                .catch(() => ({ items: [], total: 0 }))
+            : await bridge.stalker
+                .getSeriesItems(prof, {
+                  categoryId: qState.categoryId,
+                  page: qState.page + 1,
+                  sortBy: qState.sortBy === 'name' ? 'name' : qState.sortBy === 'rating' ? 'rating' : 'added',
+                  search: qState.query.trim() || undefined,
+                })
+                .catch(() => ({ items: [], total: 0 }));
+        if (activeProfileIdRef.current && activeProfileIdRef.current !== prof.id) return;
+        if (kind === 'vod') {
+          setVodItems(res.items);
+          setVodTotalCount(res.total);
+          if (qState.categoryId === '*' && !qState.query.trim() && res.total > 0) {
+            setCatalogCounts((prev) => ({ ...prev, vod: res.total }));
+          }
+        } else {
+          setSeriesItems(res.items);
+          setSeriesTotalCount(res.total);
+          if (qState.categoryId === '*' && !qState.query.trim() && res.total > 0) {
+            setCatalogCounts((prev) => ({ ...prev, series: res.total }));
+          }
+        }
+        return;
+      }
+
+      const trimmed = qState.query.trim();
+      if (trimmed) {
+        const res = await bridge.catalog
+          .search({
+            profileId: prof.id,
+            query: trimmed,
+            kinds: [kind],
+            categoryId: qState.categoryId !== '*' ? qState.categoryId : undefined,
+            offset: qState.page * VOD_PAGE_SIZE,
+            limit: VOD_PAGE_SIZE,
+          })
+          .catch(() => ({ items: [], total: 0, tookMs: 0 }));
+        if (activeProfileIdRef.current && activeProfileIdRef.current !== prof.id) return;
+        if (kind === 'vod') {
+          setVodItems(res.items);
+          setVodTotalCount(res.total);
+        } else {
+          setSeriesItems(res.items);
+          setSeriesTotalCount(res.total);
+        }
+        return;
+      }
+
+      const res = await bridge.catalog
+        .queryPage({
+          profileId: prof.id,
+          kind,
+          categoryId: qState.categoryId !== '*' ? qState.categoryId : undefined,
+          offset: qState.page * VOD_PAGE_SIZE,
+          limit: VOD_PAGE_SIZE,
+          sortBy: qState.sortBy,
+        })
+        .catch(() => ({ items: [], total: 0, offset: 0, limit: VOD_PAGE_SIZE }));
+      if (activeProfileIdRef.current && activeProfileIdRef.current !== prof.id) return;
+      if (kind === 'vod') {
+        setVodItems(res.items);
+        setVodTotalCount(res.total);
+      } else {
+        setSeriesItems(res.items);
+        setSeriesTotalCount(res.total);
+      }
+    },
+    []
+  );
+
+  const loadCachedCatalogFromWorker = useCallback(
+    async (prof: PortalProfile): Promise<boolean> => {
+      const bridge = getDesktopBridge();
+      if (!bridge) return false;
+      const stats = await bridge.catalog.getStats(prof.id).catch(() => null);
+      if (!stats) return false;
+      if (activeProfileIdRef.current && activeProfileIdRef.current !== prof.id) return false;
+      const hasCached = stats.counts.live + stats.counts.vod + stats.counts.series > 0;
+      setCategories(stats.categories);
+      setCatalogCounts(stats.counts);
+      const resetLive = { categoryId: '*', query: '' };
+      const resetMedia = { categoryId: '*', query: '', sortBy: 'default' as const, page: 0 };
+      setLiveFilter(resetLive);
+      setVodQuery(resetMedia);
+      setSeriesQuery(resetMedia);
+      const [liveItems] = await Promise.all([
+        queryLiveFromWorker(prof, resetLive),
+        queryVodOrSeries(prof, 'vod', resetMedia),
+        queryVodOrSeries(prof, 'series', resetMedia),
+      ]);
+      if (hasCached && (prof.epgUrl || (prof.extraEpgUrls && prof.extraEpgUrls.length > 0))) {
+        void ensureProfileEpgLoaded(prof, liveItems);
+      }
+      return hasCached;
+    },
+    [ensureProfileEpgLoaded, queryLiveFromWorker, queryVodOrSeries]
+  );
+
+  const syncProfileCatalog = useCallback(
+    async (prof: PortalProfile) => {
+      const bridge = getDesktopBridge();
+      if (!bridge) return;
+      showToast(`Syncing ${prof.name}…`);
+      try {
+        if (prof.type === 'm3u' && prof.m3uUrl) {
+          const isHttp = /^https?:\/\//i.test(prof.m3uUrl);
+          const parsed = await bridge.m3u.fetchAndParse({
+            url: isHttp ? prof.m3uUrl : undefined,
+            filePath: !isHttp ? prof.m3uUrl : undefined,
+            userAgent: prof.userAgent,
+            referer: prof.httpReferer,
+            profileId: prof.id,
+            indexAfterParse: true,
+          });
+          setCategories({
+            live: parsed.categories.filter((c) => c.kind === 'live'),
+            vod: parsed.categories.filter((c) => c.kind === 'vod'),
+            series: parsed.categories.filter((c) => c.kind === 'series'),
+          });
+          setCatalogCounts({
+            live: parsed.live.length,
+            vod: parsed.vod.length,
+            series: parsed.series.length,
+          });
+          await loadCachedCatalogFromWorker(prof);
+          await ensureProfileEpgLoaded(prof, parsed.live.slice(0, 1200), {
+            extraUrls: parsed.epgUrls,
+            forceReload: true,
+          });
+          showToast(
+            `Loaded ${parsed.live.length} live, ${parsed.vod.length} movies, ${parsed.series.length} series.`
+          );
+        } else if (prof.type === 'xtream') {
+          await bridge.xtream.authenticate(prof);
+          const [liveRes, vodRes, serRes] = await Promise.all([
+            bridge.xtream.syncCatalogToIndex(prof, 'live'),
+            bridge.xtream.syncCatalogToIndex(prof, 'vod'),
+            bridge.xtream.syncCatalogToIndex(prof, 'series'),
+          ]);
+          await loadCachedCatalogFromWorker(prof);
+          showToast(
+            `Indexed ${liveRes.indexed.toLocaleString()} live, ${vodRes.indexed.toLocaleString()} movies, ${serRes.indexed.toLocaleString()} series.`
+          );
+        } else if (prof.type === 'stalker') {
+          await bridge.stalker.authenticate(prof);
+          const [genres, channelsRes, vodCats, vodRes, serCats, serRes] = await Promise.all([
+            bridge.stalker.getGenres(prof),
+            bridge.stalker.getChannels(prof, { forceAll: true }),
+            bridge.stalker.getVodCategories(prof).catch(() => []),
+            bridge.stalker.getVodItems(prof, { page: 1 }).catch(() => ({ items: [], total: 0 })),
+            bridge.stalker.getSeriesCategories(prof).catch(() => []),
+            bridge.stalker.getSeriesItems(prof, { page: 1 }).catch(() => ({ items: [], total: 0 })),
+          ]);
+          await Promise.all([
+            bridge.catalog.indexItems({
+              profileId: prof.id,
+              kind: 'live',
+              items: channelsRes.items,
+              categories: genres,
+            }),
+            bridge.catalog.indexItems({
+              profileId: prof.id,
+              kind: 'vod',
+              items: vodRes.items,
+              categories: vodCats,
+            }),
+            bridge.catalog.indexItems({
+              profileId: prof.id,
+              kind: 'series',
+              items: serRes.items,
+              categories: serCats,
+            }),
+          ]);
+          setCategories({ live: genres, vod: vodCats, series: serCats });
+          setCatalogCounts({
+            live: channelsRes.items.length,
+            vod: vodRes.total,
+            series: serRes.total,
+          });
+          await loadCachedCatalogFromWorker(prof);
+          showToast(
+            `Connected Stalker (${channelsRes.items.length.toLocaleString()} live channels).`
+          );
+        }
+      } catch (err) {
+        showToast(`Sync error: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [ensureProfileEpgLoaded, loadCachedCatalogFromWorker, showToast]
+  );
+
+  // Initial Electron bootstrap
+  const loadAppState = useCallback(async () => {
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    const [profData, savedSettings] = await Promise.all([
+      bridge.profiles.list(),
+      bridge.profiles.getSettings(),
+    ]);
+    setProfiles(profData.profiles);
+    activeProfileIdRef.current = profData.activeProfileId;
+    setActiveProfileId(profData.activeProfileId);
+    setSettings(savedSettings);
+    await Promise.all([refreshDetectedPlayers(), refreshProgress()]);
+
+    const active = profData.profiles.find((p) => p.id === profData.activeProfileId);
+    if (active) {
+      const [favList, histList] = await Promise.all([
+        bridge.favorites.list(active.id).catch(() => []),
+        bridge.history.list(active.id).catch(() => []),
+      ]);
+      setFavorites(favList);
+      setHistory(histList);
+      const hasCached = await loadCachedCatalogFromWorker(active);
+      if (!hasCached) {
+        await syncProfileCatalog(active);
+      }
+    }
+  }, [loadCachedCatalogFromWorker, refreshDetectedPlayers, refreshProgress, syncProfileCatalog]);
+
+  useEffect(() => {
+    void loadAppState();
+  }, [loadAppState]);
+
+  // Subscribe to Live DVR Recording & Offline VOD Download status streams
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    void bridge.dvr.list().then(setDvrRecordings).catch(() => undefined);
+    void bridge.downloads.list().then(setVodDownloads).catch(() => undefined);
+    const unsubDvr = bridge.dvr.onStateChanged(setDvrRecordings);
+    const unsubDl = bridge.downloads.onStateChanged(setVodDownloads);
+    return () => {
+      unsubDvr();
+      unsubDl();
+    };
+  }, []);
+
+  // Handle OS file-associated .m3u/.m3u8 opened via double-click
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    return bridge.app.onOpenPlaylistFile(async (filePath) => {
+      const name = filePath.split(/[\\/]/).pop() || 'Opened Playlist';
+      const prof: PortalProfile = {
+        id: `prof_file_${Date.now()}`,
+        name,
+        type: 'm3u',
+        m3uUrl: filePath,
+      };
+      await bridge.profiles.save(prof);
+      await bridge.profiles.setActive(prof.id);
+      await loadAppState();
+      await syncProfileCatalog(prof);
+    });
+  }, [loadAppState, syncProfileCatalog]);
+
+  // Global keyboard shortcuts: Ctrl+K (CommandPalette), G (EPG Grid), C (Channel Drawer)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((v) => !v);
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      if (inInput || settingsOpen || commandPaletteOpen) return;
+
+      if (e.key.toLowerCase() === 'g' && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        setEpgGridOpen((v) => !v);
+      } else if (e.key.toLowerCase() === 'c' && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        setChannelDrawerOpen((v) => !v);
+      } else if (e.key.toLowerCase() === 'm' && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        setEpgGridOpen(false);
+        setActiveTab((t) => (t === 'multiview' ? 'live' : 'multiview'));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [settingsOpen, commandPaletteOpen]);
+
+  const startPlayback = useCallback(
+    async (
+      media: ActivePlaybackMedia,
+      playerChoice: 'web' | ExternalPlayerKind = preferredPlayer
+    ) => {
+      setUnsupportedCodec(null);
+      setActiveMedia(media);
+      try {
+        if (playerChoice === 'mpv' || playerChoice === 'vlc') {
+          await controller.launchExternal({
+            player: playerChoice,
+            proxyUrl: media.proxyUrl,
+            mediaId: media.id,
+            title: media.title,
+            resumeSec: media.kind === 'live' ? 0 : media.resumeSec,
+          });
+        } else {
+          await controller.load({
+            proxyUrl: media.proxyUrl,
+            originalUrl: media.originalUrl,
+            mediaId: media.id,
+            title: media.title,
+            isLive: media.kind === 'live' && !media.isArchive,
+            resumeSec: media.resumeSec,
+            drmMeta: media.drmMeta,
+          });
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [controller, preferredPlayer, showToast]
+  );
+
+  const resolveStreamToProxy = useCallback(
+    async (
+      rawUrl: string,
+      item: {
+        drmMeta?: CatalogItem['drmMeta'];
+        isLive?: boolean;
+        cmd?: string;
+        streamType?: 'itv' | 'vod' | 'series';
+        seriesNum?: number;
+        multiView?: boolean;
+      }
+    ) => {
+      const bridge = getDesktopBridge();
+      let finalUrl = rawUrl;
+      if (bridge && activeProfile?.type === 'stalker' && item.cmd) {
+        const created = await bridge.stalker.createLink(activeProfile, {
+          cmd: item.cmd,
+          streamType: item.streamType || (item.isLive ? 'itv' : 'vod'),
+          seriesNum: item.seriesNum,
+          formatPreference: settings.streamFormat,
+        });
+        finalUrl = created.url;
+      }
+      if (!bridge) return { proxyUrl: finalUrl, originalUrl: finalUrl };
+      const proxyUrl = await bridge.playback.buildProxyUrl({
+        url: finalUrl,
+        kind: item.drmMeta?.manifestType === 'mpd' ? 'dash' : 'stream',
+        headers: item.drmMeta?.streamHeaders,
+        userAgent: item.drmMeta?.userAgent || activeProfile?.userAgent,
+        referer: activeProfile?.httpReferer,
+        magModel: activeProfile?.magModel,
+        profileId: activeProfile?.id,
+        portal: activeProfile?.portal,
+        mac: activeProfile?.mac,
+        cmd: item.cmd,
+        streamType: item.streamType,
+        live: item.isLive,
+        multiView: item.multiView,
+      });
+      return { proxyUrl, originalUrl: finalUrl };
+    },
+    [activeProfile, settings.streamFormat]
+  );
+
+  const favoriteIdSet = useMemo(() => new Set(favorites.map((f) => f.id)), [favorites]);
+  const favoriteLiveItems = useMemo(
+    () => favorites.filter((f) => f.kind === 'live').map((f) => f.item),
+    [favorites]
+  );
+  const favoriteVodItems = useMemo(
+    () => favorites.filter((f) => f.kind === 'vod').map((f) => f.item),
+    [favorites]
+  );
+  const favoriteSeriesItems = useMemo(
+    () => favorites.filter((f) => f.kind === 'series').map((f) => f.item),
+    [favorites]
+  );
+
+  const handleToggleFavorite = useCallback(
+    async (item: CatalogItem) => {
+      const bridge = getDesktopBridge();
+      if (!bridge) return;
+      const pid = activeProfileIdRef.current || activeProfileId || 'default';
+      const res = await bridge.favorites.toggle({
+        id: item.id,
+        profileId: pid,
+        kind: item.kind,
+        item,
+      });
+      setFavorites(res.favorites);
+      showToast(res.isFavorite ? `Added "${item.name}" to Favorites` : `Removed "${item.name}" from Favorites`);
+    },
+    [activeProfileId, showToast]
+  );
+
+  const recordWatchHistoryEntry = useCallback(
+    (entry: Omit<WatchHistoryEntry, 'watchedAt' | 'profileId'>) => {
+      const bridge = getDesktopBridge();
+      if (!bridge) return;
+      const pid = activeProfileIdRef.current || activeProfileId || 'default';
+      void bridge.history
+        .record({ ...entry, profileId: pid })
+        .then((list) => {
+          if (activeProfileIdRef.current === pid || !activeProfileIdRef.current) {
+            setHistory(list);
+          }
+        })
+        .catch(() => undefined);
+    },
+    [activeProfileId]
+  );
+
+  const requestParentalUnlock = useCallback((afterUnlock?: () => void) => {
+    pendingAfterUnlockRef.current = afterUnlock || null;
+    setPinDialogOpen(true);
+  }, []);
+
+  const recordingChannelIdSet = useMemo(
+    () => new Set(dvrRecordings.filter((r) => r.status === 'recording').map((r) => r.channelId)),
+    [dvrRecordings]
+  );
+
+  const handleToggleRecordChannel = useCallback(
+    async (channel: CatalogItem) => {
+      const bridge = getDesktopBridge();
+      if (!bridge) return;
+      const activeRec = dvrRecordings.find(
+        (r) => r.status === 'recording' && r.channelId === channel.id
+      );
+      if (activeRec) {
+        await bridge.dvr.stop(activeRec.id);
+        showToast(`Stopped recording "${channel.name}".`);
+        return;
+      }
+      try {
+        const { proxyUrl } = await resolveStreamToProxy(channel.cmd, {
+          drmMeta: channel.drmMeta,
+          isLive: false,
+          cmd: channel.cmd,
+          streamType: 'itv',
+          multiView: true,
+        });
+        await bridge.dvr.start({
+          channelId: channel.id,
+          channelName: channel.name,
+          profileId: activeProfileId || undefined,
+          proxyUrl,
+        });
+        showToast(`Recording "${channel.name}" (.ts) started.`);
+      } catch (err) {
+        showToast(`Recording error: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [activeProfileId, dvrRecordings, resolveStreamToProxy, showToast]
+  );
+
+  const handleDownloadVod = useCallback(
+    async (item: CatalogItem) => {
+      const bridge = getDesktopBridge();
+      if (!bridge) return;
+      try {
+        const { proxyUrl, originalUrl } = await resolveStreamToProxy(item.cmd, {
+          drmMeta: item.drmMeta,
+          isLive: false,
+          cmd: item.cmd,
+          streamType: 'vod',
+        });
+        const extMatch = originalUrl.match(/\.([a-z0-9]{2,4})(?:[?#]|$)/i);
+        await bridge.downloads.start({
+          mediaId: item.id,
+          title: item.name,
+          kind: 'vod',
+          profileId: activeProfileId || undefined,
+          poster: item.poster,
+          proxyUrl,
+          ext: item.ext || extMatch?.[1] || 'mp4',
+        });
+        showToast(`Queued offline download: "${item.name}"`);
+      } catch (err) {
+        showToast(`Download error: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [activeProfileId, resolveStreamToProxy, showToast]
+  );
+
+  const handleDownloadEpisode = useCallback(
+    async (series: CatalogItem, ep: SeriesEpisode) => {
+      const bridge = getDesktopBridge();
+      if (!bridge) return;
+      try {
+        const { proxyUrl, originalUrl } = await resolveStreamToProxy(ep.cmd, {
+          drmMeta: ep.drmMeta || series.drmMeta,
+          isLive: false,
+          cmd: ep.cmd,
+          streamType: 'series',
+          seriesNum: ep.seriesNum,
+        });
+        const extMatch = originalUrl.match(/\.([a-z0-9]{2,4})(?:[?#]|$)/i);
+        const dlTitle = `${series.name} - S${ep.seasonNum}E${ep.episodeNum} - ${ep.title}`;
+        await bridge.downloads.start({
+          mediaId: ep.id,
+          title: dlTitle,
+          kind: 'series',
+          profileId: activeProfileId || undefined,
+          poster: series.poster,
+          proxyUrl,
+          ext: ep.ext || extMatch?.[1] || 'mp4',
+        });
+        showToast(`Queued episode download: S${ep.seasonNum}E${ep.episodeNum}`);
+      } catch (err) {
+        showToast(`Download error: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [activeProfileId, resolveStreamToProxy, showToast]
+  );
+
+  const resolveMultiViewStream = useCallback(
+    async (channel: CatalogItem) =>
+      resolveStreamToProxy(channel.cmd, {
+        drmMeta: channel.drmMeta,
+        isLive: true,
+        cmd: channel.cmd,
+        streamType: 'itv',
+        multiView: true,
+      }),
+    [resolveStreamToProxy]
+  );
+
+  const handlePlayLocalMedia = useCallback(
+    async (title: string, subtitle: string, playUrl: string, fileName: string, mediaId: string) => {
+      setActiveTab('downloads');
+      setOfflineTheaterOpen(true);
+      await startPlayback({
+        id: mediaId,
+        kind: 'vod',
+        title,
+        subtitle,
+        proxyUrl: playUrl,
+        originalUrl: fileName,
+      });
+    },
+    [startPlayback]
+  );
+
+  const handlePlayChannel = useCallback(
+    async (channel: CatalogItem, playerOverride?: 'web' | ExternalPlayerKind) => {
+      const { proxyUrl, originalUrl } = await resolveStreamToProxy(channel.cmd, {
+        drmMeta: channel.drmMeta,
+        isLive: true,
+        cmd: channel.cmd,
+        streamType: 'itv',
+      });
+      const nowProg = nowNextByChannel[channel.id]?.now;
+      recordWatchHistoryEntry({
+        id: channel.id,
+        kind: 'live',
+        title: channel.name,
+        subtitle: nowProg ? nowProg.title : channel.categoryName,
+        logo: channel.logo,
+        item: channel,
+      });
+      await startPlayback(
+        {
+          id: channel.id,
+          kind: 'live',
+          title: channel.name,
+          subtitle: nowProg ? nowProg.title : channel.categoryName,
+          logo: channel.logo,
+          proxyUrl,
+          originalUrl,
+          channelKey: channel.id,
+          epgChannelId: channel.epgChannelId,
+          drmMeta: channel.drmMeta,
+          sourceChannel: channel,
+        },
+        playerOverride
+      );
+    },
+    [nowNextByChannel, recordWatchHistoryEntry, resolveStreamToProxy, startPlayback]
+  );
+
+  const handlePlayArchive = useCallback(
+    async (channel: CatalogItem, program: EpgProgram) => {
+      const bridge = getDesktopBridge();
+      if (!bridge || !activeProfile) return;
+      const startSec = Math.floor(program.startSec);
+      const durationSec = Math.max(60, Math.floor((program.stopSec || startSec + 3600) - startSec));
+      try {
+        let rawArchiveUrl = '';
+        if (activeProfile.type === 'stalker') {
+          const res = await bridge.stalker.createArchiveLink(activeProfile, {
+            channelId: channel.id,
+            channelCmd: channel.cmd,
+            programId: program.id,
+            startSec,
+            durationSec,
+          });
+          rawArchiveUrl = res.url;
+        } else if (activeProfile.type === 'xtream') {
+          const streamId = (channel.xtreamStreamId || channel.id).replace(/^xt_live_/, '');
+          const res = await bridge.xtream.buildArchiveUrl(activeProfile, {
+            streamId,
+            startSec,
+            durationSec,
+          });
+          rawArchiveUrl = res.url;
+        } else {
+          rawArchiveUrl = buildM3uCatchupUrl(channel, program) || '';
+        }
+
+        if (!rawArchiveUrl) {
+          showToast('Catch-Up / TV Archive is not configured for this channel.');
+          return;
+        }
+
+        const proxyUrl = await bridge.playback.buildProxyUrl({
+          url: rawArchiveUrl,
+          kind: 'stream',
+          headers: channel.drmMeta?.streamHeaders,
+          userAgent: channel.drmMeta?.userAgent || activeProfile.userAgent,
+          referer: activeProfile.httpReferer,
+          magModel: activeProfile.magModel,
+          profileId: activeProfile.id,
+          portal: activeProfile.portal,
+          mac: activeProfile.mac,
+          live: false,
+        });
+
+        recordWatchHistoryEntry({
+          id: channel.id,
+          kind: 'live',
+          title: `${channel.name} · Catch-Up`,
+          subtitle: program.title,
+          logo: channel.logo,
+          item: channel,
+        });
+
+        await startPlayback({
+          id: `arch_${channel.id}_${startSec}`,
+          kind: 'live',
+          title: `${channel.name} · ${program.title}`,
+          subtitle: 'TV Archive / Catch-Up',
+          logo: channel.logo,
+          proxyUrl,
+          originalUrl: rawArchiveUrl,
+          channelKey: channel.id,
+          epgChannelId: channel.epgChannelId,
+          drmMeta: channel.drmMeta,
+          isArchive: true,
+          archiveProgramTitle: program.title,
+          sourceChannel: channel,
+        });
+        showToast(`Playing Catch-Up: ${program.title}`);
+      } catch (err) {
+        showToast(`Catch-Up unavailable: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [activeProfile, recordWatchHistoryEntry, showToast, startPlayback]
+  );
+
+  const handlePlayVod = useCallback(
+    async (
+      item: CatalogItem,
+      resumeSec = 0,
+      playerOverride?: 'web' | ExternalPlayerKind,
+      meta?: RichMediaMetadata | null
+    ) => {
+      const { proxyUrl, originalUrl } = await resolveStreamToProxy(item.cmd, {
+        drmMeta: item.drmMeta,
+        isLive: false,
+        cmd: item.cmd,
+        streamType: 'vod',
+      });
+      recordWatchHistoryEntry({
+        id: item.id,
+        kind: 'vod',
+        title: item.name,
+        subtitle: meta?.year || item.year || item.categoryName,
+        poster: meta?.posterUrl || item.poster,
+        item,
+        positionSec: resumeSec,
+      });
+      const mediaObj: ActivePlaybackMedia = {
+        id: item.id,
+        kind: 'vod',
+        title: item.name,
+        subtitle: meta?.year || item.year || item.categoryName,
+        proxyUrl,
+        originalUrl,
+        resumeSec,
+        drmMeta: item.drmMeta,
+        tmdbId: meta?.tmdbId,
+        imdbId: meta?.imdbId,
+        year: meta?.year || item.year,
+      };
+      await startPlayback(mediaObj, playerOverride);
+      sendTraktScrobble('start', mediaObj, 0);
+    },
+    [recordWatchHistoryEntry, resolveStreamToProxy, sendTraktScrobble, startPlayback]
+  );
+
+  const handlePlayEpisode = useCallback(
+    async (
+      series: CatalogItem,
+      episode: SeriesEpisode,
+      resumeSec = 0,
+      playerOverride?: 'web' | ExternalPlayerKind,
+      meta?: RichMediaMetadata | null
+    ) => {
+      const { proxyUrl, originalUrl } = await resolveStreamToProxy(episode.cmd, {
+        drmMeta: episode.drmMeta || series.drmMeta,
+        isLive: false,
+        cmd: episode.cmd,
+        streamType: 'series',
+        seriesNum: episode.seriesNum,
+      });
+      recordWatchHistoryEntry({
+        id: series.id,
+        kind: 'series',
+        title: `${series.name} · S${episode.seasonNum}E${episode.episodeNum}`,
+        subtitle: episode.title,
+        poster: meta?.posterUrl || series.poster,
+        item: series,
+        positionSec: resumeSec,
+      });
+      const mediaObj: ActivePlaybackMedia = {
+        id: episode.id,
+        kind: 'series',
+        title: `${series.name} · S${episode.seasonNum}E${episode.episodeNum}`,
+        subtitle: episode.title,
+        proxyUrl,
+        originalUrl,
+        seriesId: series.id,
+        seriesTitle: meta?.title || series.name,
+        seasonNum: episode.seasonNum,
+        episodeNum: episode.episodeNum,
+        resumeSec,
+        drmMeta: episode.drmMeta || series.drmMeta,
+        tmdbId: meta?.tmdbId,
+        imdbId: meta?.imdbId,
+        year: meta?.year || series.year,
+      };
+      await startPlayback(mediaObj, playerOverride);
+      sendTraktScrobble('start', mediaObj, 0);
+    },
+    [recordWatchHistoryEntry, resolveStreamToProxy, sendTraktScrobble, startPlayback]
+  );
+
+  const handleFallbackToExternal = useCallback(
+    async (player?: ExternalPlayerKind) => {
+      try {
+        await controller.fallbackToExternal(player);
+        setUnsupportedCodec(null);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [controller, showToast]
+  );
+
+  const handleSelectProfile = useCallback(
+    async (profileId: string) => {
+      const bridge = getDesktopBridge();
+      if (!bridge) return;
+      activeProfileIdRef.current = profileId;
+      setActiveProfileId(profileId);
+      setLiveChannels([]);
+      setVodItems([]);
+      setSeriesItems([]);
+      await bridge.profiles.setActive(profileId);
+      const [favList, histList] = await Promise.all([
+        bridge.favorites.list(profileId).catch(() => []),
+        bridge.history.list(profileId).catch(() => []),
+      ]);
+      if (activeProfileIdRef.current === profileId) {
+        setFavorites(favList);
+        setHistory(histList);
+      }
+      const prof = profiles.find((p) => p.id === profileId);
+      if (prof) {
+        const hasCached = await loadCachedCatalogFromWorker(prof);
+        if (!hasCached && activeProfileIdRef.current === prof.id) {
+          await syncProfileCatalog(prof);
+        }
+      }
+    },
+    [loadCachedCatalogFromWorker, profiles, syncProfileCatalog]
+  );
+
+  const handleChangePreferredPlayer = useCallback((p: 'web' | ExternalPlayerKind) => {
+    setPreferredPlayer(p);
+    localStorage.setItem('vtx_preferred_player', p);
+  }, []);
+
+  const persistentVideoStagePortal = createPortal(
+    <VideoStage
+      controller={controller}
+      media={activeMedia}
+      telemetry={telemetry}
+      unsupportedCodec={unsupportedCodec}
+      onDismissUnsupportedCodec={() => setUnsupportedCodec(null)}
+      detectedPlayers={detectedPlayers}
+      onFallbackToExternal={(p) => void handleFallbackToExternal(p)}
+      onStop={() => {
+        void controller.stop().then(() => refreshProgress());
+        setActiveMedia(null);
+        setUnsupportedCodec(null);
+      }}
+      onReturnToLive={
+        activeMedia?.isArchive && activeMedia.sourceChannel
+          ? () => void handlePlayChannel(activeMedia.sourceChannel!)
+          : undefined
+      }
+      isRecording={Boolean(
+        activeMedia?.sourceChannel && recordingChannelIdSet.has(activeMedia.sourceChannel.id)
+      )}
+      onToggleRecord={
+        activeMedia?.sourceChannel
+          ? () => void handleToggleRecordChannel(activeMedia.sourceChannel!)
+          : undefined
+      }
+      channelsForDrawer={liveChannels}
+      onSelectChannel={(ch) => void handlePlayChannel(ch)}
+      drawerOpen={channelDrawerOpen}
+      onToggleDrawer={(force) =>
+        setChannelDrawerOpen((prev) => (typeof force === 'boolean' ? force : !prev))
+      }
+      compact={epgGridOpen}
+    />,
+    videoHostEl
+  );
+
+  return (
+    <div className="h-screen w-screen flex flex-col overflow-hidden">
+      {/* Off-screen connected parking node keeps <video> attached during view transitions */}
+      <div
+        ref={videoParkingRef}
+        className="fixed -left-[9999px] top-0 w-px h-px overflow-hidden pointer-events-none"
+        aria-hidden="true"
+      />
+      {persistentVideoStagePortal}
+      <TitleBar
+        profiles={profiles}
+        activeProfileId={activeProfileId}
+        onSelectProfile={(id) => void handleSelectProfile(id)}
+        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+        onOpenEpgGrid={() => setEpgGridOpen(true)}
+        onOpenSettings={(tab) => {
+          setSettingsTab(tab || 'profiles');
+          setSettingsOpen(true);
+        }}
+        parentalEnabled={Boolean(settings.parentalEnabled && settings.parentalPinSet)}
+        parentalUnlocked={parentalUnlocked}
+        onToggleParentalLock={() => {
+          if (parentalUnlocked) {
+            setParentalUnlocked(false);
+            showToast('Parental control locked.');
+          } else {
+            requestParentalUnlock();
+          }
+        }}
+        t={t}
+      />
+
+      <div className="flex-1 flex min-h-0 overflow-hidden relative">
+        <Sidebar
+          activeTab={activeTab}
+          collapsed={sidebarCollapsed}
+          onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+          onSelectTab={(tab) => {
+            setEpgGridOpen(false);
+            setOfflineTheaterOpen(false);
+            if (tab === 'multiview' && activeMedia) {
+              void controller.stop();
+              setActiveMedia(null);
+            }
+            setActiveTab(tab);
+          }}
+          onOpenEpgGrid={() => setEpgGridOpen(true)}
+          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+          onOpenSettings={(tab) => {
+            setSettingsTab(tab || 'appearance');
+            setSettingsOpen(true);
+          }}
+          preferredPlayer={preferredPlayer}
+          counts={{
+            ...catalogCounts,
+            favorites: favorites.length,
+            history: history.length,
+            downloadsActive:
+              dvrRecordings.filter((r) => r.status === 'recording').length +
+              vodDownloads.filter((d) => d.status === 'downloading' || d.status === 'queued')
+                .length,
+          }}
+          t={t}
+        />
+
+        <main className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
+          {activeTab === 'live' && (
+            <LiveTvWorkspace
+              profile={activeProfile}
+              profileId={activeProfileId}
+              settings={settings}
+              parentalUnlocked={parentalUnlocked}
+              onRequestParentalUnlock={requestParentalUnlock}
+              favoriteIds={favoriteIdSet}
+              favoriteLiveItems={favoriteLiveItems}
+              onToggleFavorite={(item) => void handleToggleFavorite(item)}
+              categories={categories.live}
+              channels={liveChannels}
+              totalChannelCount={liveTotalCount || catalogCounts.live}
+              selectedCategoryId={liveFilter.categoryId}
+              searchQuery={liveFilter.query}
+              onFilterChange={(next) => {
+                setLiveFilter(next);
+                if (activeProfile) {
+                  void queryLiveFromWorker(activeProfile, next);
+                }
+              }}
+              activeMedia={activeMedia}
+              nowNextByChannel={nowNextByChannel}
+              epgMappings={epgMappings}
+              videoStage={
+                <VideoStageSlot
+                  host={videoHostEl}
+                  parkingRef={videoParkingRef}
+                  active={!epgGridOpen && activeTab === 'live'}
+                />
+              }
+              onPlayChannel={(ch, p) => void handlePlayChannel(ch, p)}
+              onPlayArchive={(ch, prog) => void handlePlayArchive(ch, prog)}
+              onToggleRecordChannel={(ch) => void handleToggleRecordChannel(ch)}
+              recordingChannelIds={recordingChannelIdSet}
+              onMappingsChanged={() =>
+                void refreshMappingsAndNowNext(
+                  activeProfileId,
+                  liveChannels,
+                  activeProfile?.epgOffsetHours || 0,
+                  settings.epgFuzzyEnabled
+                )
+              }
+              epgOffsetHours={activeProfile?.epgOffsetHours || 0}
+            />
+          )}
+
+          {(activeTab === 'vod' || activeTab === 'series') && (
+            <VodSeriesBrowser
+              mode={activeTab}
+              profile={activeProfile}
+              settings={settings}
+              parentalUnlocked={parentalUnlocked}
+              onRequestParentalUnlock={requestParentalUnlock}
+              favoriteIds={favoriteIdSet}
+              favoriteItems={activeTab === 'vod' ? favoriteVodItems : favoriteSeriesItems}
+              onToggleFavorite={(item) => void handleToggleFavorite(item)}
+              history={history}
+              categories={activeTab === 'vod' ? categories.vod : categories.series}
+              items={activeTab === 'vod' ? vodItems : seriesItems}
+              totalItemCount={
+                activeTab === 'vod'
+                  ? vodTotalCount || catalogCounts.vod
+                  : seriesTotalCount || catalogCounts.series
+              }
+              selectedCategoryId={
+                activeTab === 'vod' ? vodQuery.categoryId : seriesQuery.categoryId
+              }
+              searchQuery={activeTab === 'vod' ? vodQuery.query : seriesQuery.query}
+              sortBy={activeTab === 'vod' ? vodQuery.sortBy : seriesQuery.sortBy}
+              page={activeTab === 'vod' ? vodQuery.page : seriesQuery.page}
+              pageSize={VOD_PAGE_SIZE}
+              onQueryChange={(next) => {
+                if (activeTab === 'vod') {
+                  setVodQuery(next);
+                  if (activeProfile) void queryVodOrSeries(activeProfile, 'vod', next);
+                } else {
+                  setSeriesQuery(next);
+                  if (activeProfile) void queryVodOrSeries(activeProfile, 'series', next);
+                }
+              }}
+              progressRecords={progressRecords}
+              activeMedia={activeMedia}
+              preferredPlayer={preferredPlayer}
+              onChangePreferredPlayer={handleChangePreferredPlayer}
+              videoStage={
+                <VideoStageSlot
+                  host={videoHostEl}
+                  parkingRef={videoParkingRef}
+                  active={!epgGridOpen && (activeTab === 'vod' || activeTab === 'series')}
+                />
+              }
+              pendingSelection={pendingMediaSelection}
+              onConsumedPendingSelection={() => setPendingMediaSelection(null)}
+              onPlayVod={(item, r, p, meta) => void handlePlayVod(item, r, p, meta)}
+              onPlayEpisode={(s, ep, r, p, meta) => void handlePlayEpisode(s, ep, r, p, meta)}
+              onExitWatch={() => {
+                sendTraktScrobble('stop');
+                void controller.stop().then(() => refreshProgress());
+                setActiveMedia(null);
+                setUnsupportedCodec(null);
+              }}
+              onShowToast={showToast}
+              onDownloadVod={(item) => void handleDownloadVod(item)}
+              onDownloadEpisode={(s, ep) => void handleDownloadEpisode(s, ep)}
+            />
+          )}
+
+          {activeTab === 'multiview' && (
+            <MultiViewWorkspace
+              profile={activeProfile}
+              channels={liveChannels}
+              favoriteLiveItems={favoriteLiveItems}
+              initialChannel={activeMedia?.sourceChannel || null}
+              activeRecordings={dvrRecordings}
+              resolveMultiViewStream={resolveMultiViewStream}
+              onExpandToLive={(ch) => {
+                setActiveTab('live');
+                void handlePlayChannel(ch);
+              }}
+              onToggleRecordChannel={(ch) => void handleToggleRecordChannel(ch)}
+            />
+          )}
+
+          {activeTab === 'downloads' &&
+            (offlineTheaterOpen ? (
+              <div className="flex-1 flex flex-col min-w-0 min-h-0 p-3 gap-3 overflow-hidden">
+                <div className="flex items-center justify-between">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOfflineTheaterOpen(false);
+                      void controller.stop();
+                      setActiveMedia(null);
+                    }}
+                    className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 cursor-pointer"
+                  >
+                    ← Back to DVR &amp; Offline Downloads
+                  </button>
+                </div>
+                <div className="flex-1 min-h-0 flex">
+                  <VideoStageSlot
+                    host={videoHostEl}
+                    parkingRef={videoParkingRef}
+                    active={!epgGridOpen && activeTab === 'downloads' && offlineTheaterOpen}
+                  />
+                </div>
+              </div>
+            ) : (
+              <DownloadsDvrView
+                recordings={dvrRecordings}
+                downloads={vodDownloads}
+                settings={settings}
+                onStopRecording={(id) => void getDesktopBridge()?.dvr.stop(id)}
+                onPlayRecording={async (rec) => {
+                  const url = await getDesktopBridge()?.dvr.getPlayUrl(rec.id);
+                  if (url) {
+                    void handlePlayLocalMedia(
+                      rec.channelName,
+                      `DVR Recording · ${rec.fileName}`,
+                      url,
+                      rec.fileName,
+                      rec.id
+                    );
+                  }
+                }}
+                onDeleteRecording={(id) => void getDesktopBridge()?.dvr.delete(id)}
+                onRevealRecording={(id) => void getDesktopBridge()?.dvr.revealFile(id)}
+                onBrowseRecordingsDir={async () => {
+                  const dir = await getDesktopBridge()?.dvr.browseDir();
+                  if (dir) {
+                    setSettings((s) => ({ ...s, recordingsDir: dir }));
+                    showToast(`DVR folder set to: ${dir}`);
+                  }
+                }}
+                onPauseDownload={(id) => void getDesktopBridge()?.downloads.pause(id)}
+                onResumeDownload={(dl) => void getDesktopBridge()?.downloads.resume(dl.id)}
+                onPlayDownload={async (dl) => {
+                  const url = await getDesktopBridge()?.downloads.getPlayUrl(dl.id);
+                  if (url) {
+                    void handlePlayLocalMedia(
+                      dl.title,
+                      `Offline File · ${dl.fileName}`,
+                      url,
+                      dl.fileName,
+                      dl.mediaId
+                    );
+                  }
+                }}
+                onDeleteDownload={(id) => void getDesktopBridge()?.downloads.delete(id)}
+                onRevealDownload={(id) => void getDesktopBridge()?.downloads.revealFile(id)}
+                onBrowseDownloadsDir={async () => {
+                  const dir = await getDesktopBridge()?.downloads.browseDir();
+                  if (dir) {
+                    setSettings((s) => ({ ...s, downloadsDir: dir }));
+                    showToast(`Downloads folder set to: ${dir}`);
+                  }
+                }}
+              />
+            ))}
+
+          {(activeTab === 'favorites' || activeTab === 'history') && (
+            <LibraryView
+              mode={activeTab}
+              favorites={favorites}
+              history={history}
+              progressRecords={progressRecords}
+              onPlayItem={(item) => {
+                const launch = () => {
+                  if (item.kind === 'live') {
+                    setActiveTab('live');
+                    void handlePlayChannel(item);
+                  } else if (item.kind === 'vod') {
+                    setActiveTab('vod');
+                    setPendingMediaSelection({ item, autoPlay: true, nonce: Date.now() });
+                  } else {
+                    setActiveTab('series');
+                    setPendingMediaSelection({ item, autoPlay: false, nonce: Date.now() });
+                  }
+                };
+                if (isItemLocked(item, settings, parentalUnlocked)) {
+                  requestParentalUnlock(launch);
+                } else {
+                  launch();
+                }
+              }}
+              onToggleFavorite={(item) => void handleToggleFavorite(item)}
+              onRemoveHistory={(id) => {
+                const bridge = getDesktopBridge();
+                if (!bridge) return;
+                void bridge.history.remove(id, activeProfileId || undefined).then(setHistory);
+              }}
+              onClearAll={() => {
+                const bridge = getDesktopBridge();
+                if (!bridge) return;
+                if (activeTab === 'favorites') {
+                  void bridge.favorites.clear(activeProfileId || undefined).then(() => {
+                    setFavorites([]);
+                    showToast('Favorites cleared.');
+                  });
+                } else {
+                  void bridge.history.clear(activeProfileId || undefined).then(() => {
+                    setHistory([]);
+                    showToast('Watch history cleared.');
+                  });
+                }
+              }}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* 2D Multi-Channel EPG Grid Modal (G key) — Player remains visible above grid */}
+      <EpgGridModal
+        open={epgGridOpen}
+        onClose={() => setEpgGridOpen(false)}
+        channels={liveChannels}
+        activeMedia={activeMedia}
+        nowNextByChannel={nowNextByChannel}
+        epgOffsetHours={activeProfile?.epgOffsetHours || 0}
+        videoStage={
+          <VideoStageSlot
+            host={videoHostEl}
+            parkingRef={videoParkingRef}
+            active={epgGridOpen}
+          />
+        }
+        onSelectChannelSingleClick={(ch) => {
+          if (isItemLocked(ch, settings, parentalUnlocked)) {
+            requestParentalUnlock(() => void handlePlayChannel(ch));
+          } else {
+            void handlePlayChannel(ch);
+          }
+        }}
+        onSelectChannelDoubleClick={(ch) => {
+          const go = () => {
+            void handlePlayChannel(ch);
+            setEpgGridOpen(false);
+          };
+          if (isItemLocked(ch, settings, parentalUnlocked)) {
+            requestParentalUnlock(go);
+          } else {
+            go();
+          }
+        }}
+        onPlayArchive={(ch, prog) => void handlePlayArchive(ch, prog)}
+      />
+
+      {/* Unified Command Palette (Ctrl+K) */}
+      <CommandPalette
+        open={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        activeProfileId={activeProfileId}
+        profiles={profiles}
+        liveItems={liveChannels}
+        vodItems={vodItems}
+        seriesItems={seriesItems}
+        onSelectMedia={(item) => {
+          const go = () => {
+            if (item.kind === 'live') {
+              setActiveTab('live');
+              void handlePlayChannel(item);
+            } else if (item.kind === 'vod') {
+              setActiveTab('vod');
+              setPendingMediaSelection({ item, autoPlay: true, nonce: Date.now() });
+            } else {
+              setActiveTab('series');
+              setPendingMediaSelection({ item, autoPlay: false, nonce: Date.now() });
+            }
+          };
+          if (isItemLocked(item, settings, parentalUnlocked)) {
+            requestParentalUnlock(go);
+          } else {
+            go();
+          }
+        }}
+        onSelectProfile={(id) => void handleSelectProfile(id)}
+        onOpenSettings={(tab) => {
+          setSettingsTab(tab);
+          setSettingsOpen(true);
+        }}
+      />
+
+      {/* Settings Modal */}
+      <SettingsModal
+        open={settingsOpen}
+        initialTab={settingsTab}
+        onClose={() => setSettingsOpen(false)}
+        profiles={profiles}
+        activeProfileId={activeProfileId}
+        settings={settings}
+        preferredPlayer={preferredPlayer}
+        detectedPlayers={detectedPlayers}
+        epgMappings={epgMappings}
+        onSaveProfile={async (prof) => {
+          const bridge = getDesktopBridge();
+          if (!bridge) return;
+          await bridge.profiles.save(prof);
+          await bridge.profiles.setActive(prof.id);
+          await loadAppState();
+          await syncProfileCatalog(prof);
+        }}
+        onUpdateProfileMetadata={async (prof) => {
+          const bridge = getDesktopBridge();
+          if (!bridge) return;
+          await bridge.profiles.save(prof);
+          const profData = await bridge.profiles.list();
+          setProfiles(profData.profiles);
+        }}
+        onDeleteProfile={async (id) => {
+          const bridge = getDesktopBridge();
+          if (!bridge) return;
+          await bridge.profiles.delete(id);
+          await loadAppState();
+        }}
+        onSelectProfile={(id) => void handleSelectProfile(id)}
+        onSyncActiveProfile={async () => {
+          if (activeProfile) await syncProfileCatalog(activeProfile);
+        }}
+        onUpdateSettings={async (patch) => {
+          const bridge = getDesktopBridge();
+          const next = { ...settings, ...patch };
+          setSettings(next);
+          if (bridge) {
+            const saved = await bridge.profiles.updateSettings(patch);
+            setSettings(saved);
+          }
+        }}
+        onChangePreferredPlayer={handleChangePreferredPlayer}
+        onRefreshDetectedPlayers={refreshDetectedPlayers}
+        onReloadEpg={async (urls) => {
+          const bridge = getDesktopBridge();
+          if (!bridge) return;
+          const summary = await bridge.epg.loadXmltv({ urls, profileId: activeProfileId });
+          await refreshMappingsAndNowNext(
+            activeProfileId,
+            liveChannels,
+            activeProfile?.epgOffsetHours || 0,
+            settings.epgFuzzyEnabled
+          );
+          showToast(
+            `EPG loaded: ${summary.channelCount} channels, ${summary.programCount} programmes.`
+          );
+        }}
+        onDeleteEpgMapping={async (channelKey) => {
+          const bridge = getDesktopBridge();
+          if (!bridge) return;
+          await bridge.epg.deleteMapping(channelKey, activeProfileId || undefined);
+          await refreshMappingsAndNowNext(
+            activeProfileId,
+            liveChannels,
+            activeProfile?.epgOffsetHours || 0,
+            settings.epgFuzzyEnabled
+          );
+        }}
+        onVtxImported={async () => {
+          await loadAppState();
+          showToast('VTX1: sync imported successfully.');
+        }}
+        parentalUnlocked={parentalUnlocked}
+        onRefreshSettings={async () => {
+          const bridge = getDesktopBridge();
+          if (!bridge) return;
+          const next = await bridge.profiles.getSettings();
+          setSettings(next);
+          if (!next.parentalEnabled) setParentalUnlocked(false);
+        }}
+        onLockParentalNow={() => {
+          setParentalUnlocked(false);
+          showToast('Parental control locked.');
+        }}
+        onRequestParentalUnlock={() => {
+          setSettingsOpen(false);
+          requestParentalUnlock();
+        }}
+      />
+
+      {/* Parental Control PIN Prompt Dialog */}
+      <PinLockDialog
+        open={pinDialogOpen}
+        onCancel={() => {
+          pendingAfterUnlockRef.current = null;
+          setPinDialogOpen(false);
+        }}
+        onVerify={async (pin) => {
+          const bridge = getDesktopBridge();
+          if (!bridge) return false;
+          const ok = await bridge.parental.verifyPin(pin);
+          if (ok) {
+            setParentalUnlocked(true);
+            setPinDialogOpen(false);
+            showToast('Parental control unlocked for this session.');
+            const fn = pendingAfterUnlockRef.current;
+            pendingAfterUnlockRef.current = null;
+            if (fn) fn();
+          }
+          return ok;
+        }}
+      />
+
+      {/* Toast Notification */}
+      {toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-4 right-4 z-50 max-w-md px-4 py-2 rounded-xl border vtx-panel-strong shadow-2xl text-xs font-medium text-white break-words"
+        >
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+};

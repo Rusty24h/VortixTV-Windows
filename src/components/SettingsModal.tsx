@@ -1,0 +1,1349 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Check,
+  Copy,
+  ExternalLink,
+  FolderOpen,
+  Lock,
+  MonitorPlay,
+  Palette,
+  Plus,
+  RefreshCw,
+  Share2,
+  Shield,
+  Sparkles,
+  Trash2,
+  Tv,
+  Unlock,
+  Users,
+  X,
+} from 'lucide-react';
+import type {
+  EpgChannelMapping,
+  MagModel,
+  ProviderType,
+  TraktDeviceAuthStart,
+} from '../shared/types/media';
+import type { DetectedPlayersResult, ExternalPlayerKind } from '../shared/types/playback';
+import type {
+  AppSettings,
+  PortalProfile,
+  SurfaceTheme,
+  ThemeAccent,
+} from '../shared/types/profile';
+import { getDesktopBridge, type SettingsTabId } from '../core/desktopBridge';
+import { LANGUAGES } from '../i18n';
+
+interface SettingsModalProps {
+  open: boolean;
+  initialTab: SettingsTabId;
+  onClose: () => void;
+  profiles: PortalProfile[];
+  activeProfileId: string;
+  settings: AppSettings;
+  preferredPlayer: 'web' | ExternalPlayerKind;
+  detectedPlayers: DetectedPlayersResult | null;
+  epgMappings: EpgChannelMapping[];
+  onSaveProfile: (profile: PortalProfile) => Promise<void>;
+  onUpdateProfileMetadata?: (profile: PortalProfile) => Promise<void>;
+  onDeleteProfile: (profileId: string) => Promise<void>;
+  onSelectProfile: (profileId: string) => void;
+  onSyncActiveProfile: () => Promise<void>;
+  onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
+  onChangePreferredPlayer: (p: 'web' | ExternalPlayerKind) => void;
+  onRefreshDetectedPlayers: () => Promise<void>;
+  onReloadEpg: (urls: string[]) => Promise<void>;
+  onDeleteEpgMapping: (channelKey: string) => Promise<void>;
+  onVtxImported: () => Promise<void>;
+  parentalUnlocked?: boolean;
+  onRefreshSettings?: () => Promise<void>;
+  onLockParentalNow?: () => void;
+  onRequestParentalUnlock?: () => void;
+}
+
+const ACCENT_PALETTES: Array<{ id: ThemeAccent; label: string; swatch: string }> = [
+  { id: 'blue', label: 'Classic Blue', swatch: '#3b82f6' },
+  { id: 'purple', label: 'Royal Purple', swatch: '#a855f7' },
+  { id: 'cyan', label: 'Cyber Cyan', swatch: '#06b6d4' },
+  { id: 'green', label: 'Emerald Green', swatch: '#10b981' },
+  { id: 'red', label: 'Crimson Red', swatch: '#ef4444' },
+  { id: 'amber', label: 'Gold Amber', swatch: '#f59e0b' },
+  { id: 'rose', label: 'Rose Quartz', swatch: '#f43f5e' },
+];
+
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  open,
+  initialTab,
+  onClose,
+  profiles,
+  activeProfileId,
+  settings,
+  preferredPlayer,
+  detectedPlayers,
+  epgMappings,
+  onSaveProfile,
+  onUpdateProfileMetadata,
+  onDeleteProfile,
+  onSelectProfile,
+  onSyncActiveProfile,
+  onUpdateSettings,
+  onChangePreferredPlayer,
+  onRefreshDetectedPlayers,
+  onReloadEpg,
+  onDeleteEpgMapping,
+  onVtxImported,
+  parentalUnlocked = false,
+  onRefreshSettings,
+  onLockParentalNow,
+  onRequestParentalUnlock,
+}) => {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
+  const [statusMsg, setStatusMsg] = useState('');
+
+  // Profile Editor Form State
+  const [editingId, setEditingId] = useState('');
+  const [profName, setProfName] = useState('');
+  const [profType, setProfType] = useState<ProviderType>('m3u');
+  const [portalUrl, setPortalUrl] = useState('');
+  const [macAddr, setMacAddr] = useState('00:1A:79:00:00:01');
+  const [magModel, setMagModel] = useState<MagModel>('MAG254');
+  const [xtreamUrl, setXtreamUrl] = useState('');
+  const [xtreamUser, setXtreamUser] = useState('');
+  const [xtreamPass, setXtreamPass] = useState('');
+  const [m3uUrl, setM3uUrl] = useState('');
+  const [epgUrlInput, setEpgUrlInput] = useState('');
+
+  // VTX1 Sync State
+  const [exportedCode, setExportedCode] = useState('');
+  const [importCode, setImportCode] = useState('');
+
+  // XMLTV Sources State
+  const [xmltvUrlsText, setXmltvUrlsText] = useState('');
+
+  // Parental PIN Form State
+  const [currentPinInput, setCurrentPinInput] = useState('');
+  const [newPinInput, setNewPinInput] = useState('');
+  const [confirmPinInput, setConfirmPinInput] = useState('');
+  const [parentalError, setParentalError] = useState('');
+
+  // TMDB & Trakt Integrations State
+  const [tmdbKeyInput, setTmdbKeyInput] = useState(settings.tmdbApiKey || '');
+  const [tmdbTesting, setTmdbTesting] = useState(false);
+  const [tmdbStatus, setTmdbStatus] = useState('');
+  const [traktClientIdInput, setTraktClientIdInput] = useState(settings.traktClientId || '');
+  const [traktClientSecretInput, setTraktClientSecretInput] = useState(
+    settings.traktClientSecret || ''
+  );
+  const [traktAuthCode, setTraktAuthCode] = useState<TraktDeviceAuthStart | null>(null);
+  const [traktStatus, setTraktStatus] = useState('');
+  const traktPollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab, open]);
+
+  useEffect(() => {
+    const dlg = dialogRef.current;
+    if (!dlg) return;
+    if (open && !dlg.open) {
+      setStatusMsg('');
+      setTmdbKeyInput(settings.tmdbApiKey || '');
+      setTmdbStatus('');
+      setTraktClientIdInput(settings.traktClientId || '');
+      setTraktClientSecretInput(settings.traktClientSecret || '');
+      setTraktStatus('');
+      const activeProf = profiles.find((p) => p.id === activeProfileId);
+      if (activeProf) {
+        const urls = [activeProf.epgUrl, ...(activeProf.extraEpgUrls || [])].filter(Boolean);
+        setXmltvUrlsText(urls.join('\n'));
+      }
+      dlg.showModal();
+    } else if (!open && dlg.open) {
+      if (traktPollTimerRef.current) {
+        clearInterval(traktPollTimerRef.current);
+        traktPollTimerRef.current = null;
+      }
+      setTraktAuthCode(null);
+      dlg.close();
+    }
+  }, [open, profiles, activeProfileId, settings.tmdbApiKey, settings.traktClientId, settings.traktClientSecret]);
+
+  useEffect(() => {
+    return () => {
+      if (traktPollTimerRef.current) {
+        clearInterval(traktPollTimerRef.current);
+        traktPollTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const loadProfileIntoForm = (prof: PortalProfile) => {
+    setEditingId(prof.id);
+    setProfName(prof.name);
+    setProfType(prof.type);
+    setPortalUrl(prof.portal || '');
+    setMacAddr(prof.mac || '00:1A:79:00:00:01');
+    setMagModel(prof.magModel || 'MAG254');
+    setXtreamUrl(prof.xtreamUrl || '');
+    setXtreamUser(prof.xtreamUser || '');
+    setXtreamPass(prof.xtreamPass || '');
+    setM3uUrl(prof.m3uUrl || '');
+    setEpgUrlInput(prof.epgUrl || '');
+  };
+
+  const resetProfileForm = () => {
+    setEditingId('');
+    setProfName('');
+    setProfType('m3u');
+    setPortalUrl('');
+    setMacAddr('00:1A:79:00:00:01');
+    setMagModel('MAG254');
+    setXtreamUrl('');
+    setXtreamUser('');
+    setXtreamPass('');
+    setM3uUrl('');
+    setEpgUrlInput('');
+  };
+
+  const handleSaveProfileSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const id = editingId || `prof_${Date.now()}`;
+    const next: PortalProfile = {
+      id,
+      name: profName.trim() || `${profType.toUpperCase()} Portal`,
+      type: profType,
+      portal: profType === 'stalker' ? portalUrl.trim() : undefined,
+      mac: profType === 'stalker' ? macAddr.trim() : undefined,
+      magModel: profType === 'stalker' ? magModel : undefined,
+      xtreamUrl: profType === 'xtream' ? xtreamUrl.trim() : undefined,
+      xtreamUser: profType === 'xtream' ? xtreamUser.trim() : undefined,
+      xtreamPass: profType === 'xtream' ? xtreamPass.trim() : undefined,
+      m3uUrl: profType === 'm3u' ? m3uUrl.trim() : undefined,
+      epgUrl: epgUrlInput.trim() || undefined,
+    };
+    await onSaveProfile(next);
+    setStatusMsg(`Saved profile "${next.name}".`);
+    resetProfileForm();
+  };
+
+  const handleBrowseLocalM3u = async () => {
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    const picked = await bridge.m3u.openFileDialog();
+    if (picked) {
+      setM3uUrl(picked);
+      if (!profName) setProfName(picked.split(/[\\/]/).pop() || 'Local M3U');
+    }
+  };
+
+  const handleExportVtx = async () => {
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    const code = await bridge.sync.exportVtxCode();
+    setExportedCode(code);
+    setStatusMsg('Generated Tizen-compatible VTX1: sync code.');
+  };
+
+  const handleImportVtx = async () => {
+    const bridge = getDesktopBridge();
+    if (!bridge || !importCode.trim()) return;
+    const res = await bridge.sync.importVtxCode(importCode.trim());
+    if (res.ok) {
+      await onVtxImported();
+      setImportCode('');
+      setStatusMsg(
+        `Imported VTX1: sync (${res.restoredProfiles} profiles, ${res.restoredKeys} settings).`
+      );
+    } else {
+      setStatusMsg(res.error || 'Failed to parse VTX1: code.');
+    }
+  };
+
+  const handleBrowsePlayer = async (player: ExternalPlayerKind) => {
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    const picked = await bridge.browsePlayerExe(player);
+    if (picked) {
+      await onRefreshDetectedPlayers();
+      setStatusMsg(`Configured ${player.toUpperCase()} path: ${picked}`);
+    }
+  };
+
+  const handleApplyXmltv = async () => {
+    const urls = xmltvUrlsText
+      .split(/\r?\n/)
+      .map((u) => u.trim())
+      .filter(Boolean);
+    const activeProf = profiles.find((p) => p.id === activeProfileId);
+    if (activeProf) {
+      const updated = {
+        ...activeProf,
+        epgUrl: urls[0],
+        extraEpgUrls: urls.slice(1),
+      };
+      if (onUpdateProfileMetadata) {
+        await onUpdateProfileMetadata(updated);
+      } else {
+        await onSaveProfile(updated);
+      }
+    }
+    if (urls.length > 0) {
+      await onReloadEpg(urls);
+      setStatusMsg(`Loaded XMLTV from ${urls.length} feed(s).`);
+    }
+  };
+
+  const handleSaveParentalPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    setParentalError('');
+    if (newPinInput !== confirmPinInput) {
+      setParentalError('New PIN and confirmation do not match.');
+      return;
+    }
+    const res = await bridge.parental.setPin({
+      newPin: newPinInput,
+      currentPin: settings.parentalPinSet ? currentPinInput : undefined,
+    });
+    if (!res.ok) {
+      setParentalError(res.error || 'Could not update PIN.');
+      return;
+    }
+    setCurrentPinInput('');
+    setNewPinInput('');
+    setConfirmPinInput('');
+    await onRefreshSettings?.();
+    setStatusMsg('Parental PIN saved and enabled.');
+  };
+
+  const handleDisableParental = async () => {
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    setParentalError('');
+    const res = await bridge.parental.disable(currentPinInput);
+    if (!res.ok) {
+      setParentalError(res.error || 'Enter your current PIN to disable parental lock.');
+      return;
+    }
+    setCurrentPinInput('');
+    await onRefreshSettings?.();
+    setStatusMsg('Parental PIN lock disabled.');
+  };
+
+  const handleSaveTmdbKey = async () => {
+    await onUpdateSettings({ tmdbApiKey: tmdbKeyInput.trim() || undefined });
+    setTmdbStatus(tmdbKeyInput.trim() ? 'TMDB API key saved.' : 'TMDB API key cleared.');
+    setStatusMsg('Updated TMDB configuration.');
+  };
+
+  const handleTestTmdbKey = async () => {
+    const bridge = getDesktopBridge();
+    if (!bridge || !tmdbKeyInput.trim()) {
+      setTmdbStatus('Enter a TMDB v3 API key or v4 Read Access Token first.');
+      return;
+    }
+    setTmdbTesting(true);
+    setTmdbStatus('Testing TMDB key…');
+    try {
+      const res = await bridge.metadata.testTmdbKey(tmdbKeyInput.trim());
+      setTmdbStatus(res.ok ? 'TMDB key verified successfully!' : `Verification failed: ${res.error}`);
+    } finally {
+      setTmdbTesting(false);
+    }
+  };
+
+  const handleStartTraktAuth = async () => {
+    const bridge = getDesktopBridge();
+    const cid = traktClientIdInput.trim();
+    const csec = traktClientSecretInput.trim();
+    if (!bridge || !cid || !csec) {
+      setTraktStatus('Enter both your Trakt Client ID and Client Secret first.');
+      return;
+    }
+    setTraktStatus('Requesting Trakt activation code…');
+    try {
+      const started = await bridge.trakt.startDeviceAuth(cid);
+      setTraktAuthCode(started);
+      setTraktStatus(`Enter code ${started.userCode} at ${started.verificationUrl}`);
+      if (traktPollTimerRef.current) clearInterval(traktPollTimerRef.current);
+      const intervalMs = Math.max(4000, (started.interval || 5) * 1000);
+      traktPollTimerRef.current = setInterval(() => {
+        void bridge.trakt
+          .pollDeviceAuth({ clientId: cid, clientSecret: csec, deviceCode: started.deviceCode })
+          .then(async (poll) => {
+            if (poll.status === 'authorized') {
+              if (traktPollTimerRef.current) {
+                clearInterval(traktPollTimerRef.current);
+                traktPollTimerRef.current = null;
+              }
+              setTraktAuthCode(null);
+              await onRefreshSettings?.();
+              setTraktStatus(`Connected Trakt as @${poll.username || 'user'}!`);
+              setStatusMsg('Trakt.tv connected.');
+            } else if (poll.status === 'expired' || poll.status === 'denied' || poll.status === 'error') {
+              if (traktPollTimerRef.current) {
+                clearInterval(traktPollTimerRef.current);
+                traktPollTimerRef.current = null;
+              }
+              setTraktAuthCode(null);
+              setTraktStatus(poll.error || `Trakt auth ${poll.status}.`);
+            }
+          })
+          .catch(() => undefined);
+      }, intervalMs);
+    } catch (err) {
+      setTraktStatus(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleDisconnectTrakt = async () => {
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    await bridge.trakt.disconnect();
+    await onRefreshSettings?.();
+    setTraktAuthCode(null);
+    setTraktStatus('Trakt account disconnected.');
+  };
+
+  const tabs: Array<{ id: SettingsTabId; label: string; icon: React.FC<{ className?: string }> }> =
+    [
+      { id: 'profiles', label: 'Profiles', icon: Users },
+      { id: 'sync', label: 'VTX1: Sync', icon: Share2 },
+      { id: 'epg', label: 'EPG / XMLTV', icon: Tv },
+      { id: 'player', label: 'Player Engine', icon: MonitorPlay },
+      { id: 'integrations', label: 'TMDB & Trakt', icon: Sparkles },
+      { id: 'parental', label: 'Parental Control', icon: Shield },
+      { id: 'appearance', label: 'Appearance', icon: Palette },
+    ];
+
+  return (
+    <dialog
+      ref={dialogRef}
+      aria-labelledby="settings-modal-title"
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
+      onClick={(e) => {
+        if (e.target === dialogRef.current) onClose();
+      }}
+      className="vtx-dialog w-[840px] h-[600px]"
+    >
+      <div className="flex flex-col h-full">
+        {/* Header */}
+        <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between">
+          <h1 id="settings-modal-title" className="text-sm font-bold text-white">
+            VortixTV Settings
+          </h1>
+          <div className="flex items-center gap-3">
+            {statusMsg && <span className="text-xs text-emerald-400">{statusMsg}</span>}
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer"
+              aria-label="Close Settings"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex-1 flex min-h-0 overflow-hidden">
+          {/* Tab Rail */}
+          <nav className="w-48 shrink-0 border-r border-white/10 p-2.5 space-y-1">
+            {tabs.map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium cursor-pointer transition-colors ${
+                    active ? 'text-white' : 'text-slate-300 hover:bg-white/5'
+                  }`}
+                  style={
+                    active
+                      ? {
+                          background: 'var(--accent-surface)',
+                          border: '1px solid var(--accent-border)',
+                        }
+                      : { border: '1px solid transparent' }
+                  }
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Tab Body */}
+          <div className="flex-1 overflow-y-auto vtx-scroll p-5 space-y-5">
+            {activeTab === 'profiles' && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    Saved Portal Profiles ({profiles.length})
+                  </h2>
+                  {activeProfileId && (
+                    <button
+                      type="button"
+                      onClick={() => void onSyncActiveProfile()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-white/10 hover:bg-white/15 text-white cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" /> Sync Active Catalog
+                    </button>
+                  )}
+                </div>
+
+                {profiles.length > 0 && (
+                  <div className="space-y-1.5">
+                    {profiles.map((prof) => {
+                      const active = prof.id === activeProfileId;
+                      return (
+                        <div
+                          key={prof.id}
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-white/10 bg-white/5 text-xs"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onSelectProfile(prof.id)}
+                            className="flex-1 text-left min-w-0 cursor-pointer"
+                          >
+                            <div className="font-semibold text-white truncate">
+                              {prof.name}{' '}
+                              {active && (
+                                <span
+                                  className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded uppercase"
+                                  style={{
+                                    background: 'var(--accent-surface)',
+                                    color: 'var(--accent-bright)',
+                                  }}
+                                >
+                                  Active
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-400 truncate">
+                              {prof.type.toUpperCase()} ·{' '}
+                              {prof.portal || prof.xtreamUrl || prof.m3uUrl || 'Local file'}
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => loadProfileIntoForm(prof)}
+                            className="px-2 py-1 rounded-lg bg-white/5 hover:bg-white/15 text-slate-200 cursor-pointer"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteProfile(prof.id)}
+                            className="p-1.5 rounded-lg hover:bg-red-500/20 text-red-400 cursor-pointer"
+                            aria-label={`Delete ${prof.name}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <form
+                  onSubmit={(e) => void handleSaveProfileSubmit(e)}
+                  className="p-4 rounded-xl border border-white/10 bg-white/5 space-y-3"
+                >
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-semibold text-white">
+                      {editingId ? 'Edit Portal Profile' : 'Add New Portal Profile'}
+                    </h3>
+                    {editingId && (
+                      <button
+                        type="button"
+                        onClick={resetProfileForm}
+                        className="text-[11px] text-slate-400 hover:text-white cursor-pointer"
+                      >
+                        Cancel Edit
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <input
+                      type="text"
+                      value={profName}
+                      onChange={(e) => setProfName(e.target.value)}
+                      placeholder="Profile Name (e.g. Living Room)"
+                      className="px-3 py-1.5 rounded-lg text-xs bg-black/30 border border-white/15 text-white"
+                    />
+                    <select
+                      value={profType}
+                      onChange={(e) => setProfType(e.target.value as ProviderType)}
+                      className="px-3 py-1.5 rounded-lg text-xs bg-black/30 border border-white/15 text-white"
+                    >
+                      <option value="m3u" className="bg-slate-900">
+                        M3U / M3U8 / DRM Playlist
+                      </option>
+                      <option value="xtream" className="bg-slate-900">
+                        Xtream Codes API
+                      </option>
+                      <option value="stalker" className="bg-slate-900">
+                        Stalker / Ministra (MAG)
+                      </option>
+                    </select>
+                  </div>
+
+                  {profType === 'stalker' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <input
+                        type="url"
+                        value={portalUrl}
+                        onChange={(e) => setPortalUrl(e.target.value)}
+                        placeholder="http://portal.example.com/c/"
+                        className="sm:col-span-3 px-3 py-1.5 rounded-lg text-xs bg-black/30 border border-white/15 text-white"
+                      />
+                      <input
+                        type="text"
+                        value={macAddr}
+                        onChange={(e) => setMacAddr(e.target.value)}
+                        placeholder="00:1A:79:XX:XX:XX"
+                        className="sm:col-span-2 px-3 py-1.5 rounded-lg text-xs font-mono bg-black/30 border border-white/15 text-white"
+                      />
+                      <select
+                        value={magModel}
+                        onChange={(e) => setMagModel(e.target.value as MagModel)}
+                        className="px-3 py-1.5 rounded-lg text-xs bg-black/30 border border-white/15 text-white"
+                      >
+                        <option value="MAG250" className="bg-slate-900">
+                          MAG250
+                        </option>
+                        <option value="MAG254" className="bg-slate-900">
+                          MAG254
+                        </option>
+                        <option value="MAG322" className="bg-slate-900">
+                          MAG322
+                        </option>
+                      </select>
+                    </div>
+                  )}
+
+                  {profType === 'xtream' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <input
+                        type="url"
+                        value={xtreamUrl}
+                        onChange={(e) => setXtreamUrl(e.target.value)}
+                        placeholder="http://xtream.example.com:8080"
+                        className="sm:col-span-2 px-3 py-1.5 rounded-lg text-xs bg-black/30 border border-white/15 text-white"
+                      />
+                      <input
+                        type="text"
+                        value={xtreamUser}
+                        onChange={(e) => setXtreamUser(e.target.value)}
+                        placeholder="Username"
+                        className="px-3 py-1.5 rounded-lg text-xs bg-black/30 border border-white/15 text-white"
+                      />
+                      <input
+                        type="password"
+                        value={xtreamPass}
+                        onChange={(e) => setXtreamPass(e.target.value)}
+                        placeholder="Password"
+                        className="px-3 py-1.5 rounded-lg text-xs bg-black/30 border border-white/15 text-white"
+                      />
+                    </div>
+                  )}
+
+                  {profType === 'm3u' && (
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={m3uUrl}
+                        onChange={(e) => setM3uUrl(e.target.value)}
+                        placeholder="https://example.com/playlist.m3u8 or local path"
+                        className="flex-1 px-3 py-1.5 rounded-lg text-xs bg-black/30 border border-white/15 text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleBrowseLocalM3u()}
+                        className="px-3 py-1.5 rounded-lg text-xs bg-white/10 hover:bg-white/15 text-white inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" /> Browse…
+                      </button>
+                    </div>
+                  )}
+
+                  <input
+                    type="url"
+                    value={epgUrlInput}
+                    onChange={(e) => setEpgUrlInput(e.target.value)}
+                    placeholder="Optional XMLTV EPG URL (.xml or .xml.gz)"
+                    className="w-full px-3 py-1.5 rounded-lg text-xs bg-black/30 border border-white/15 text-white"
+                  />
+
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold text-white cursor-pointer"
+                    style={{ background: 'var(--accent-primary)' }}
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    {editingId ? 'Update Profile' : 'Save Profile'}
+                  </button>
+                </form>
+              </div>
+            )}
+
+            {activeTab === 'sync' && (
+              <div className="space-y-4">
+                <div>
+                  <h2 className="text-sm font-semibold text-white">VTX1: Portable Sync Codes</h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    100% compatible with VortixTV on Samsung Tizen TVs. Transfer portal profiles,
+                    favorites, and theme settings in one paste.
+                  </p>
+                </div>
+
+                <div className="p-4 rounded-xl border border-white/10 bg-white/5 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-white">Export VTX1: Code</span>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleExportVtx()}
+                        className="px-3 py-1 rounded-lg text-xs font-medium text-white cursor-pointer"
+                        style={{ background: 'var(--accent-primary)' }}
+                      >
+                        Generate Code
+                      </button>
+                      {exportedCode && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(exportedCode);
+                            setStatusMsg('Copied VTX1: code to clipboard.');
+                          }}
+                          className="px-2.5 py-1 rounded-lg text-xs bg-white/10 hover:bg-white/15 text-white inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Copy className="w-3 h-3" /> Copy
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <textarea
+                    readOnly
+                    rows={4}
+                    value={exportedCode}
+                    placeholder="Click Generate Code to produce a VTX1: string…"
+                    className="w-full p-2.5 rounded-lg text-[11px] font-mono bg-black/40 border border-white/10 text-slate-300"
+                  />
+                </div>
+
+                <div className="p-4 rounded-xl border border-white/10 bg-white/5 space-y-2.5">
+                  <span className="text-xs font-semibold text-white block">Import VTX1: Code</span>
+                  <textarea
+                    rows={4}
+                    value={importCode}
+                    onChange={(e) => setImportCode(e.target.value)}
+                    placeholder="Paste a VTX1:... sync code from VortixTV Tizen or another PC"
+                    className="w-full p-2.5 rounded-lg text-[11px] font-mono bg-black/40 border border-white/15 text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleImportVtx()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold text-white cursor-pointer"
+                    style={{ background: 'var(--accent-primary)' }}
+                  >
+                    <Check className="w-3.5 h-3.5" /> Apply VTX1: Sync Code
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'epg' && (
+              <div className="space-y-4">
+                <div>
+                  <h2 className="text-sm font-semibold text-white">
+                    XMLTV EPG Sources (.xml &amp; .xml.gz)
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Enter one URL per line (up to 5 feeds). Gzipped <code>.xml.gz</code> feeds are
+                    stream-decompressed automatically.
+                  </p>
+                </div>
+
+                <textarea
+                  rows={4}
+                  value={xmltvUrlsText}
+                  onChange={(e) => setXmltvUrlsText(e.target.value)}
+                  placeholder="https://example.com/guide.xml.gz"
+                  className="w-full p-2.5 rounded-lg text-xs font-mono bg-black/35 border border-white/15 text-white"
+                />
+
+                <div className="flex items-center justify-between gap-3">
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={settings.epgFuzzyEnabled}
+                      onChange={(e) =>
+                        void onUpdateSettings({ epgFuzzyEnabled: e.target.checked })
+                      }
+                    />
+                    <span>Enable trigram fuzzy channel matching</span>
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleApplyXmltv()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold text-white cursor-pointer"
+                    style={{ background: 'var(--accent-primary)' }}
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" /> Save &amp; Reload EPG
+                  </button>
+                </div>
+
+                {/* Persisted Manual Channel-to-EPG Mappings */}
+                <div className="pt-2 border-t border-white/10 space-y-2">
+                  <h3 className="text-xs font-semibold text-slate-300">
+                    Manual Channel-to-EPG Overrides ({epgMappings.length})
+                  </h3>
+                  {epgMappings.length === 0 ? (
+                    <p className="text-xs text-slate-500">
+                      No manual overrides yet. Right-click any channel in Live TV → Map EPG channel.
+                    </p>
+                  ) : (
+                    <div className="space-y-1 max-h-40 overflow-y-auto vtx-scroll">
+                      {epgMappings.map((m) => (
+                        <div
+                          key={`${m.profileId || 'g'}:${m.channelKey}`}
+                          className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-white/5 text-xs"
+                        >
+                          <span className="font-mono text-slate-300 truncate">
+                            {m.channelKey} → <strong className="text-white">{m.epgChannelId}</strong>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteEpgMapping(m.channelKey)}
+                            className="p-1 text-red-400 hover:bg-red-500/20 rounded cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'player' && (
+              <div className="space-y-4">
+                <div>
+                  <h2 className="text-sm font-semibold text-white">Default Player Engine</h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Use the built-in Chromium Web Player (hls.js / mpegts.js / Shaka DRM) or launch
+                    external MPV / VLC for native HEVC / AC3 / EAC3 / DTS decoding.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2.5">
+                  {(['web', 'mpv', 'vlc'] as const).map((eng) => (
+                    <button
+                      key={eng}
+                      type="button"
+                      onClick={() => onChangePreferredPlayer(eng)}
+                      className={`p-3 rounded-xl border text-left cursor-pointer transition-colors ${
+                        preferredPlayer === eng
+                          ? 'text-white'
+                          : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
+                      }`}
+                      style={
+                        preferredPlayer === eng
+                          ? {
+                              background: 'var(--accent-surface)',
+                              borderColor: 'var(--accent-border)',
+                            }
+                          : undefined
+                      }
+                    >
+                      <div className="text-xs font-bold uppercase">{eng}</div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        {eng === 'web'
+                          ? 'hls.js · mpegts · Shaka'
+                          : eng === 'mpv'
+                            ? 'Named Pipe IPC'
+                            : 'HTTP Status Sync'}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+
+                {/* External Exe Detection & Picker */}
+                <div className="space-y-2.5">
+                  {(['mpv', 'vlc'] as const).map((p) => {
+                    const info = detectedPlayers?.[p];
+                    return (
+                      <div
+                        key={p}
+                        className="p-3 rounded-xl border border-white/10 bg-white/5 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-bold uppercase text-white">
+                              {p}.exe
+                            </span>
+                            <span
+                              className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${
+                                info?.found
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : 'bg-amber-500/20 text-amber-300'
+                              }`}
+                            >
+                              {info?.found ? `Detected (${info.source})` : 'Not Detected'}
+                            </span>
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-400 truncate mt-0.5">
+                            {info?.exePath || 'Click Locate .exe to select manually'}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleBrowsePlayer(p)}
+                          className="px-3 py-1.5 rounded-lg text-xs font-medium bg-white/10 hover:bg-white/20 text-white inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                        >
+                          <FolderOpen className="w-3.5 h-3.5" /> Locate .exe
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Live Stream Format */}
+                <div className="flex items-center justify-between p-3 rounded-xl border border-white/10 bg-white/5">
+                  <div>
+                    <div className="text-xs font-semibold text-white">Live Stream Format</div>
+                    <div className="text-[11px] text-slate-400">
+                      Preferred Xtream / Stalker transport format
+                    </div>
+                  </div>
+                  <select
+                    value={settings.streamFormat}
+                    onChange={(e) =>
+                      void onUpdateSettings({
+                        streamFormat: e.target.value as AppSettings['streamFormat'],
+                      })
+                    }
+                    className="px-3 py-1.5 rounded-lg text-xs bg-black/40 border border-white/15 text-white"
+                  >
+                    <option value="auto" className="bg-slate-900">
+                      Auto
+                    </option>
+                    <option value="hls" className="bg-slate-900">
+                      HLS (.m3u8)
+                    </option>
+                    <option value="ts" className="bg-slate-900">
+                      MPEG-TS (.ts)
+                    </option>
+                  </select>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'integrations' && (
+              <div className="space-y-5">
+                {/* TMDB Rich Metadata Section */}
+                <div className="p-4 rounded-xl border border-white/10 bg-white/5 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h2 className="text-sm font-semibold text-white">
+                        TMDB Rich Metadata &amp; Trailers
+                      </h2>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Enrich Movies &amp; Series with HD backdrops, cast photos, ratings,
+                        taglines, and official YouTube trailers. Supports both TMDB v3 API keys and
+                        v4 Read Access Tokens.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void getDesktopBridge()?.app.openExternal(
+                          'https://www.themoviedb.org/settings/api'
+                        )
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] bg-white/10 hover:bg-white/15 text-slate-200 shrink-0 cursor-pointer"
+                    >
+                      <ExternalLink className="w-3 h-3" /> Get Free Key
+                    </button>
+                  </div>
+
+                  <input
+                    type="password"
+                    value={tmdbKeyInput}
+                    onChange={(e) => setTmdbKeyInput(e.target.value)}
+                    placeholder="TMDB v3 API Key or v4 Bearer Token"
+                    className="w-full px-3 py-1.5 rounded-lg text-xs font-mono bg-black/35 border border-white/15 text-white"
+                  />
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveTmdbKey()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white cursor-pointer"
+                      style={{ background: 'var(--accent-primary)' }}
+                    >
+                      <Check className="w-3.5 h-3.5" /> Save TMDB Key
+                    </button>
+                    <button
+                      type="button"
+                      disabled={tmdbTesting}
+                      onClick={() => void handleTestTmdbKey()}
+                      className="px-3 py-1.5 rounded-xl text-xs font-medium bg-white/10 hover:bg-white/15 text-slate-200 disabled:opacity-50 cursor-pointer"
+                    >
+                      {tmdbTesting ? 'Testing…' : 'Test Key'}
+                    </button>
+                    {tmdbStatus && (
+                      <span className="text-xs text-slate-300">{tmdbStatus}</span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Trakt.tv Scrobbling Section */}
+                <div className="p-4 rounded-xl border border-white/10 bg-white/5 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h2 className="text-sm font-semibold text-white">
+                        Trakt.tv Scrobbling &amp; Watchlist
+                      </h2>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Automatically scrobble movies and episodes as you watch, mark titles
+                        watched, and sync to your Trakt Watchlist via Device Auth.
+                      </p>
+                    </div>
+                    <span
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-semibold shrink-0 ${
+                        settings.traktToken
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-white/10 text-slate-400'
+                      }`}
+                    >
+                      {settings.traktToken
+                        ? `Connected (@${settings.traktUser || 'user'})`
+                        : 'Not Connected'}
+                    </span>
+                  </div>
+
+                  {settings.traktToken ? (
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                      <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(settings.traktScrobbleEnabled)}
+                          onChange={(e) =>
+                            void onUpdateSettings({ traktScrobbleEnabled: e.target.checked })
+                          }
+                        />
+                        <span>Auto-scrobble Movies &amp; Series playback</span>
+                      </label>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleDisconnectTrakt()}
+                        className="px-3 py-1.5 rounded-xl text-xs font-medium bg-red-500/15 hover:bg-red-500/25 text-red-300 cursor-pointer"
+                      >
+                        Disconnect Trakt
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <input
+                          type="text"
+                          value={traktClientIdInput}
+                          onChange={(e) => setTraktClientIdInput(e.target.value)}
+                          placeholder="Trakt Client ID"
+                          className="px-3 py-1.5 rounded-lg text-xs font-mono bg-black/35 border border-white/15 text-white"
+                        />
+                        <input
+                          type="password"
+                          value={traktClientSecretInput}
+                          onChange={(e) => setTraktClientSecretInput(e.target.value)}
+                          placeholder="Trakt Client Secret"
+                          className="px-3 py-1.5 rounded-lg text-xs font-mono bg-black/35 border border-white/15 text-white"
+                        />
+                      </div>
+
+                      {traktAuthCode ? (
+                        <div className="p-3 rounded-xl bg-black/40 border border-white/15 flex flex-wrap items-center justify-between gap-3">
+                          <div>
+                            <div className="text-[11px] text-slate-400">
+                              Enter this activation code at {traktAuthCode.verificationUrl}:
+                            </div>
+                            <div className="text-lg font-mono font-bold tracking-widest text-white mt-0.5">
+                              {traktAuthCode.userCode}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void getDesktopBridge()?.app.openExternal(
+                                traktAuthCode.verificationUrl
+                              )
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer"
+                            style={{ background: 'var(--accent-primary)' }}
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" /> Open trakt.tv/activate
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void handleStartTraktAuth()}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold text-white cursor-pointer"
+                          style={{ background: 'var(--accent-primary)' }}
+                        >
+                          <Sparkles className="w-3.5 h-3.5" /> Connect Trakt Account
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {traktStatus && <p className="text-xs text-slate-300">{traktStatus}</p>}
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'parental' && (
+              <div className="space-y-5">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-semibold text-white">Parental Control &amp; PIN Lock</h2>
+                    <p className="text-xs text-slate-400 mt-1">
+                      Protect adult / 18+ channels, movies, and categories with a 4–8 digit PIN
+                      stored locally as a salted scrypt hash.
+                    </p>
+                  </div>
+                  <span
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold shrink-0 ${
+                      settings.parentalEnabled
+                        ? parentalUnlocked
+                          ? 'bg-amber-500/20 text-amber-300'
+                          : 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-white/10 text-slate-400'
+                    }`}
+                  >
+                    {settings.parentalEnabled
+                      ? parentalUnlocked
+                        ? 'Session Unlocked'
+                        : 'Active · Locked'
+                      : 'Disabled'}
+                  </span>
+                </div>
+
+                {settings.parentalEnabled && (
+                  <div className="p-3.5 rounded-xl border border-white/10 bg-white/5 flex flex-wrap items-center justify-between gap-3">
+                    <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(settings.parentalHideLocked)}
+                        onChange={(e) =>
+                          void onUpdateSettings({ parentalHideLocked: e.target.checked })
+                        }
+                      />
+                      <span>Hide locked adult categories &amp; items completely</span>
+                    </label>
+
+                    {parentalUnlocked ? (
+                      <button
+                        type="button"
+                        onClick={() => onLockParentalNow?.()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 cursor-pointer"
+                      >
+                        <Lock className="w-3.5 h-3.5" /> Lock Now
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onRequestParentalUnlock?.()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                      >
+                        <Unlock className="w-3.5 h-3.5" /> Unlock for Session
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                <form
+                  onSubmit={(e) => void handleSaveParentalPin(e)}
+                  className="p-4 rounded-xl border border-white/10 bg-white/5 space-y-3"
+                >
+                  <h3 className="text-xs font-semibold text-white">
+                    {settings.parentalPinSet ? 'Change or Disable Parental PIN' : 'Enable Parental PIN'}
+                  </h3>
+
+                  {settings.parentalPinSet && (
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={8}
+                      value={currentPinInput}
+                      onChange={(e) => setCurrentPinInput(e.target.value.replace(/\D+/g, ''))}
+                      placeholder="Current PIN (required to change or disable)"
+                      className="w-full px-3 py-1.5 rounded-lg text-xs font-mono bg-black/35 border border-white/15 text-white"
+                    />
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={8}
+                      value={newPinInput}
+                      onChange={(e) => setNewPinInput(e.target.value.replace(/\D+/g, ''))}
+                      placeholder="New PIN (4–8 digits)"
+                      className="px-3 py-1.5 rounded-lg text-xs font-mono bg-black/35 border border-white/15 text-white"
+                    />
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={8}
+                      value={confirmPinInput}
+                      onChange={(e) => setConfirmPinInput(e.target.value.replace(/\D+/g, ''))}
+                      placeholder="Confirm New PIN"
+                      className="px-3 py-1.5 rounded-lg text-xs font-mono bg-black/35 border border-white/15 text-white"
+                    />
+                  </div>
+
+                  {parentalError && <p className="text-xs text-red-400">{parentalError}</p>}
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="submit"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold text-white cursor-pointer"
+                      style={{ background: 'var(--accent-primary)' }}
+                    >
+                      <Lock className="w-3.5 h-3.5" />
+                      {settings.parentalPinSet ? 'Update PIN' : 'Set & Enable PIN'}
+                    </button>
+
+                    {settings.parentalPinSet && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDisableParental()}
+                        className="px-3.5 py-2 rounded-xl text-xs font-medium bg-red-500/15 hover:bg-red-500/25 text-red-300 cursor-pointer"
+                      >
+                        Disable Parental Lock
+                      </button>
+                    )}
+                  </div>
+                </form>
+              </div>
+            )}
+
+            {activeTab === 'appearance' && (
+              <div className="space-y-5">
+                {/* Surface Theme Switcher: Liquid Glass vs Classic Dark */}
+                <div className="space-y-2">
+                  <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    Surface Theme
+                  </h2>
+                  <div className="grid grid-cols-2 gap-3">
+                    {(
+                      [
+                        {
+                          id: 'liquid-glass' as SurfaceTheme,
+                          name: 'Liquid Glass',
+                          desc: 'Translucent frosted depth & ambient backdrop glow',
+                        },
+                        {
+                          id: 'classic-dark' as SurfaceTheme,
+                          name: 'Classic Dark',
+                          desc: 'High-contrast opaque VortixTV #060913 surfaces',
+                        },
+                      ] as const
+                    ).map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => void onUpdateSettings({ surfaceTheme: s.id })}
+                        className={`p-3.5 rounded-xl border text-left cursor-pointer transition-colors ${
+                          settings.surfaceTheme === s.id
+                            ? 'text-white'
+                            : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
+                        }`}
+                        style={
+                          settings.surfaceTheme === s.id
+                            ? {
+                                background: 'var(--accent-surface)',
+                                borderColor: 'var(--accent-border)',
+                              }
+                            : undefined
+                        }
+                      >
+                        <div className="text-xs font-bold">{s.name}</div>
+                        <div className="text-[11px] text-slate-400 mt-1">{s.desc}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 7 VortixTV Accent Color Themes */}
+                <div className="space-y-2">
+                  <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    VortixTV Accent Palette
+                  </h2>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {ACCENT_PALETTES.map((pal) => {
+                      const active = settings.theme === pal.id;
+                      return (
+                        <button
+                          key={pal.id}
+                          type="button"
+                          onClick={() => void onUpdateSettings({ theme: pal.id })}
+                          className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-xs cursor-pointer ${
+                            active
+                              ? 'border-white/40 bg-white/15 text-white font-semibold'
+                              : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
+                          }`}
+                        >
+                          <span
+                            className="w-3.5 h-3.5 rounded-full shrink-0"
+                            style={{ background: pal.swatch }}
+                          />
+                          <span className="truncate">{pal.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 43-Language Localization Picker */}
+                <div className="space-y-2">
+                  <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    Display Language ({LANGUAGES.length} Locales · Auto RTL)
+                  </h2>
+                  <select
+                    value={settings.language}
+                    onChange={(e) => void onUpdateSettings({ language: e.target.value })}
+                    aria-label="Display Language"
+                    className="w-full px-3 py-2 rounded-xl text-xs bg-black/40 border border-white/15 text-white"
+                  >
+                    {LANGUAGES.map((lang) => (
+                      <option key={lang.code} value={lang.code} className="bg-slate-900">
+                        {lang.nativeName} — {lang.englishName}
+                        {lang.rtl ? ' (RTL)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </dialog>
+  );
+};

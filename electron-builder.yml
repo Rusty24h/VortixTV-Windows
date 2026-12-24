@@ -1,0 +1,64 @@
+appId: com.vortixtv.desktop
+productName: VortixTV
+copyright: Copyright © 2026 VortixTV
+artifactName: ${productName}-${version}-win-${arch}.${ext}
+
+directories:
+  buildResources: build
+  output: release
+
+files:
+  - dist/**/*
+  - build/icon.png
+  - package.json
+  - "!**/*.map"
+
+asar: true
+asarUnpack:
+  - dist/electron/services/catalogWorker.js
+
+extraResources:
+  - from: resources/mpv
+    to: mpv
+    filter:
+      - "**/*"
+
+fileAssociations:
+  - ext: m3u
+    name: M3U Playlist
+    description: VortixTV IPTV Playlist
+    mimeType: audio/x-mpegurl
+    role: Viewer
+  - ext: m3u8
+    name: M3U8 Playlist
+    description: VortixTV IPTV Playlist
+    mimeType: application/vnd.apple.mpegurl
+    role: Viewer
+
+publish:
+  - provider: github
+    owner: Rusty24h
+    repo: Windows-port-VortixTV
+    releaseType: draft
+
+win:
+  icon: build/icon.ico
+  compression: maximum
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  artifactName: ${productName}-${version}-win-${arch}-setup.${ext}
+
+portable:
+  artifactName: ${productName}-${version}-win-${arch}-portable.${ext}

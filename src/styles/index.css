@@ -1,0 +1,223 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --accent-primary: #3b82f6;
+  --accent-strong: #2563eb;
+  --accent-deep: #1d4ed8;
+  --accent-light: #60a5fa;
+  --accent-bright: #93c5fd;
+  --accent-soft: #dbeafe;
+  --accent-surface: rgba(59, 130, 246, 0.22);
+  --accent-border: rgba(96, 165, 250, 0.55);
+  --accent-glow: rgba(59, 130, 246, 0.72);
+  --accent-input-bg: #172554;
+
+  /* Liquid Glass default surface tokens */
+  --bg-canvas: radial-gradient(circle at 14% 0%, rgba(30, 64, 175, 0.24), transparent 46%),
+    radial-gradient(circle at 86% 12%, rgba(14, 116, 144, 0.18), transparent 42%),
+    #060913;
+  --bg-surface: rgba(15, 23, 42, 0.62);
+  --bg-surface-elevated: rgba(18, 28, 50, 0.76);
+  --bg-surface-strong: rgba(9, 14, 28, 0.88);
+  --bg-hover: rgba(255, 255, 255, 0.06);
+  --border-subtle: rgba(255, 255, 255, 0.10);
+  --border-strong: rgba(255, 255, 255, 0.18);
+  --glass-blur: blur(22px) saturate(145%);
+  --text-primary: #f8fafc;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+
+  --scrollbar-thumb: rgba(148, 163, 184, 0.35);
+  --scrollbar-track: transparent;
+
+  accent-color: var(--accent-primary);
+}
+
+/* Classic Dark surface mode (ported from VortixTV opaque #060913 / #090d18 surfaces) */
+body.surface-classic-dark {
+  --bg-canvas: #060913;
+  --bg-surface: #0b1120;
+  --bg-surface-elevated: #111827;
+  --bg-surface-strong: #090d18;
+  --bg-hover: rgba(255, 255, 255, 0.05);
+  --border-subtle: rgba(148, 163, 184, 0.16);
+  --border-strong: rgba(148, 163, 184, 0.28);
+  --glass-blur: none;
+}
+
+/* 7 VortixTV Accent Palettes (exact color tokens ported from VortixTV) */
+body.theme-blue {
+  --accent-primary: #3b82f6;
+  --accent-strong: #2563eb;
+  --accent-deep: #1d4ed8;
+  --accent-light: #60a5fa;
+  --accent-bright: #93c5fd;
+  --accent-soft: #dbeafe;
+  --accent-surface: rgba(59, 130, 246, 0.22);
+  --accent-border: rgba(96, 165, 250, 0.55);
+  --accent-glow: rgba(59, 130, 246, 0.72);
+  --accent-input-bg: #172554;
+}
+
+body.theme-green {
+  --accent-primary: #10b981;
+  --accent-strong: #059669;
+  --accent-deep: #047857;
+  --accent-light: #34d399;
+  --accent-bright: #a7f3d0;
+  --accent-soft: #d1fae5;
+  --accent-surface: rgba(16, 185, 129, 0.22);
+  --accent-border: rgba(52, 211, 153, 0.55);
+  --accent-glow: rgba(16, 185, 129, 0.72);
+  --accent-input-bg: #064e3b;
+}
+
+body.theme-red {
+  --accent-primary: #ef4444;
+  --accent-strong: #dc2626;
+  --accent-deep: #b91c1c;
+  --accent-light: #f87171;
+  --accent-bright: #fecaca;
+  --accent-soft: #fee2e2;
+  --accent-surface: rgba(239, 68, 68, 0.22);
+  --accent-border: rgba(248, 113, 113, 0.55);
+  --accent-glow: rgba(239, 68, 68, 0.72);
+  --accent-input-bg: #450a0a;
+}
+
+body.theme-amber {
+  --accent-primary: #f59e0b;
+  --accent-strong: #d97706;
+  --accent-deep: #b45309;
+  --accent-light: #fbbf24;
+  --accent-bright: #fde68a;
+  --accent-soft: #fef3c7;
+  --accent-surface: rgba(245, 158, 11, 0.22);
+  --accent-border: rgba(251, 191, 36, 0.55);
+  --accent-glow: rgba(245, 158, 11, 0.72);
+  --accent-input-bg: #451a03;
+}
+
+body.theme-purple {
+  --accent-primary: #a855f7;
+  --accent-strong: #7c3aed;
+  --accent-deep: #6d28d9;
+  --accent-light: #c084fc;
+  --accent-bright: #e9d5ff;
+  --accent-soft: #f3e8ff;
+  --accent-surface: rgba(168, 85, 247, 0.22);
+  --accent-border: rgba(192, 132, 252, 0.55);
+  --accent-glow: rgba(168, 85, 247, 0.72);
+  --accent-input-bg: #2e1065;
+}
+
+body.theme-cyan {
+  --accent-primary: #06b6d4;
+  --accent-strong: #0891b2;
+  --accent-deep: #0e7490;
+  --accent-light: #22d3ee;
+  --accent-bright: #a5f3fc;
+  --accent-soft: #cffafe;
+  --accent-surface: rgba(6, 182, 212, 0.22);
+  --accent-border: rgba(34, 211, 238, 0.55);
+  --accent-glow: rgba(6, 182, 212, 0.72);
+  --accent-input-bg: #083344;
+}
+
+body.theme-rose {
+  --accent-primary: #f43f5e;
+  --accent-strong: #e11d48;
+  --accent-deep: #be123c;
+  --accent-light: #fb7185;
+  --accent-bright: #fecdd3;
+  --accent-soft: #ffe4e6;
+  --accent-surface: rgba(244, 63, 94, 0.22);
+  --accent-border: rgba(251, 113, 133, 0.55);
+  --accent-glow: rgba(244, 63, 94, 0.72);
+  --accent-input-bg: #4c0519;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+input,
+textarea,
+select {
+  user-select: text;
+}
+
+/* Standard CSS scrollbar theming */
+.vtx-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+/* Liquid Glass / Classic Dark panel helpers */
+.vtx-panel {
+  background: var(--bg-surface);
+  backdrop-filter: var(--glass-blur);
+  border-color: var(--border-subtle);
+}
+
+.vtx-panel-elevated {
+  background: var(--bg-surface-elevated);
+  backdrop-filter: var(--glass-blur);
+  border-color: var(--border-strong);
+}
+
+.vtx-panel-strong {
+  background: var(--bg-surface-strong);
+  backdrop-filter: var(--glass-blur);
+  border-color: var(--border-subtle);
+}
+
+/* Frameless Windows drag regions */
+.app-drag-region {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Native <dialog> modal scroll containment & backdrop */
+dialog.vtx-dialog {
+  padding: 0;
+  margin: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  background: var(--bg-surface-strong);
+  backdrop-filter: var(--glass-blur);
+  color: var(--text-primary);
+  box-shadow: 0 24px 72px rgba(0, 0, 0, 0.72);
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 48px);
+}
+
+dialog.vtx-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.vtx-dialog::backdrop {
+  background: rgba(2, 6, 18, 0.72);
+  backdrop-filter: blur(6px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
