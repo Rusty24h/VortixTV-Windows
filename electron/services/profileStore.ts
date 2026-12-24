@@ -83,6 +83,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   timeshiftEnabled: true,
   playlistAutoUpdate: 'manual',
   epgRefreshHours: 12,
+  startupMode: 'live',
+  clockFormat: '24h',
+  backupReminderDays: 30,
 };
 
 const VALID_THEMES = new Set<ThemeAccent>(['blue', 'purple', 'cyan', 'green', 'red', 'amber', 'rose']);
@@ -422,5 +425,108 @@ export class ProfileStore {
     }
     await this.persist();
     return { restoredKeys, restoredProfiles };
+  }
+
+  public async exportFullJsonBackup(
+    rendererExtras?: Record<string, string>
+  ): Promise<string> {
+    await this.ensureLoaded();
+    this.state.settings.lastBackupAt = Date.now();
+    await this.persist();
+    const doc = {
+      format: 'vortixtv-windows-backup-v1',
+      exportedAt: new Date().toISOString(),
+      profiles: this.state.profiles,
+      activeProfileId: this.state.activeProfileId,
+      settings: this.state.settings,
+      favorites: this.state.favorites,
+      history: this.state.history,
+      storage: this.state.storage,
+      rendererExtras: rendererExtras && typeof rendererExtras === 'object' ? rendererExtras : {},
+    };
+    return JSON.stringify(doc, null, 2);
+  }
+
+  public async importFullJsonBackup(rawJson: string): Promise<{
+    ok: boolean;
+    restoredProfiles: number;
+    restoredFavorites: number;
+    rendererExtras: Record<string, string>;
+    error?: string;
+  }> {
+    await this.ensureLoaded();
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(rawJson) as Record<string, unknown>;
+    } catch {
+      return {
+        ok: false,
+        restoredProfiles: 0,
+        restoredFavorites: 0,
+        rendererExtras: {},
+        error: 'Invalid JSON backup file.',
+      };
+    }
+
+    if (!parsed || typeof parsed !== 'object' || parsed.format !== 'vortixtv-windows-backup-v1') {
+      return {
+        ok: false,
+        restoredProfiles: 0,
+        restoredFavorites: 0,
+        rendererExtras: {},
+        error: 'Unrecognized VortixTV backup format.',
+      };
+    }
+
+    let restoredProfiles = 0;
+    if (Array.isArray(parsed.profiles)) {
+      this.state.profiles = parsed.profiles as PortalProfile[];
+      restoredProfiles = this.state.profiles.length;
+    }
+    if (typeof parsed.activeProfileId === 'string') {
+      this.state.activeProfileId = parsed.activeProfileId;
+    } else if (this.state.profiles.length > 0 && !this.state.activeProfileId) {
+      this.state.activeProfileId = this.state.profiles[0].id;
+    }
+    if (parsed.settings && typeof parsed.settings === 'object') {
+      const incoming = parsed.settings as Partial<AppSettings>;
+      delete incoming.parentalPinSet;
+      this.state.settings = { ...DEFAULT_SETTINGS, ...this.state.settings, ...incoming };
+      this.state.settings.parentalEnabled = Boolean(
+        this.state.parentalPinHash && this.state.settings.parentalEnabled
+      );
+    }
+    let restoredFavorites = 0;
+    if (Array.isArray(parsed.favorites)) {
+      this.state.favorites = parsed.favorites as FavoriteEntry[];
+      restoredFavorites = this.state.favorites.length;
+    }
+    if (Array.isArray(parsed.history)) {
+      this.state.history = (parsed.history as WatchHistoryEntry[]).slice(0, MAX_HISTORY_ENTRIES);
+    }
+    if (parsed.storage && typeof parsed.storage === 'object') {
+      for (const [k, v] of Object.entries(parsed.storage as Record<string, unknown>)) {
+        if (isAllowedVtxStorageKey(k)) {
+          this.state.storage[k] = String(v);
+        }
+      }
+    }
+
+    const rendererExtras: Record<string, string> = {};
+    if (parsed.rendererExtras && typeof parsed.rendererExtras === 'object') {
+      for (const [k, v] of Object.entries(parsed.rendererExtras as Record<string, unknown>)) {
+        if (k.startsWith('vtx_') && typeof v === 'string') {
+          rendererExtras[k] = v;
+        }
+      }
+    }
+
+    await this.persist();
+    return {
+      ok: true,
+      restoredProfiles,
+      restoredFavorites,
+      rendererExtras,
+    };
   }
 }

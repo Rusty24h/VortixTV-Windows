@@ -11,6 +11,7 @@ import type {
 } from '../../src/shared/types/media';
 import type {
   AppSettings,
+  AutoUpdateStatus,
   FavoriteEntry,
   PortalProfile,
   VortixBackupPayload,
@@ -33,6 +34,11 @@ import type {
 } from '../../src/shared/types/playback';
 import { IPC_CHANNELS } from './channels';
 import type { CatalogIndexClient } from '../services/catalogIndexClient';
+import {
+  buildFavoritesM3u,
+  probeChannelsBatch,
+  runNetworkSpeedTest,
+} from '../services/diagnosticsService';
 import type { DvrRecorderService } from '../services/dvrRecorder';
 import type { EpgMappingStore } from '../services/epgMappingStore';
 import type { LocalProxyService } from '../services/localProxy';
@@ -67,6 +73,12 @@ export interface BackendServices {
   dvrRecorder: DvrRecorderService;
   vodDownloader: VodDownloaderService;
   openSubtitles: OpenSubtitlesService;
+  updater: {
+    getStatus: () => AutoUpdateStatus;
+    check: () => Promise<AutoUpdateStatus>;
+    download: () => Promise<{ ok: boolean; error?: string }>;
+    install: () => boolean;
+  };
   setKeepAwake: (webContentsId: number, active: boolean) => boolean;
 }
 
@@ -990,4 +1002,90 @@ export function registerIpcHandlers(services: BackendServices): void {
       fileId,
     });
   });
+
+  // In-App GitHub Auto-Updater
+  ipcMain.handle(IPC_CHANNELS.UPDATER_GET_STATUS, () => services.updater.getStatus());
+  ipcMain.handle(IPC_CHANNELS.UPDATER_CHECK, () => services.updater.check());
+  ipcMain.handle(IPC_CHANNELS.UPDATER_DOWNLOAD, () => services.updater.download());
+  ipcMain.handle(IPC_CHANNELS.UPDATER_INSTALL, () => services.updater.install());
+
+  // Full JSON Backup & Favorites .m3u Export
+  ipcMain.handle(
+    IPC_CHANNELS.BACKUP_EXPORT_JSON,
+    async (event, rendererExtras?: Record<string, string>) => {
+      const win = getSenderWindow(event);
+      const stamp = new Date().toISOString().slice(0, 10);
+      const res = await dialog.showSaveDialog(win ?? undefined!, {
+        title: 'Export Full VortixTV Backup (.json)',
+        defaultPath: `vortixtv-backup-${stamp}.json`,
+        filters: [{ name: 'JSON Backup', extensions: ['json'] }],
+      });
+      if (res.canceled || !res.filePath) {
+        return { ok: false, canceled: true };
+      }
+      try {
+        const jsonText = await services.profileStore.exportFullJsonBackup(rendererExtras);
+        await fs.writeFile(res.filePath, jsonText, 'utf8');
+        return { ok: true, filePath: res.filePath };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+  );
+
+  ipcMain.handle(IPC_CHANNELS.BACKUP_IMPORT_JSON, async (event) => {
+    const win = getSenderWindow(event);
+    const res = await dialog.showOpenDialog(win ?? undefined!, {
+      title: 'Restore VortixTV Backup (.json)',
+      properties: ['openFile'],
+      filters: [{ name: 'JSON Backup', extensions: ['json'] }],
+    });
+    if (res.canceled || !res.filePaths[0]) {
+      return { ok: false, canceled: true };
+    }
+    try {
+      const raw = await fs.readFile(res.filePaths[0], 'utf8');
+      return await services.profileStore.importFullJsonBackup(raw);
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.BACKUP_EXPORT_FAVORITES_M3U,
+    async (event, profileId?: string) => {
+      const win = getSenderWindow(event);
+      const favs = await services.profileStore.listFavorites(profileId);
+      const res = await dialog.showSaveDialog(win ?? undefined!, {
+        title: 'Export Favorites Playlist (.m3u)',
+        defaultPath: 'vortixtv-favorites.m3u',
+        filters: [{ name: 'M3U Playlist', extensions: ['m3u', 'm3u8'] }],
+      });
+      if (res.canceled || !res.filePath) {
+        return { ok: false, canceled: true };
+      }
+      try {
+        const m3uText = buildFavoritesM3u(favs);
+        await fs.writeFile(res.filePath, m3uText, 'utf8');
+        return { ok: true, filePath: res.filePath, count: favs.length };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+  );
+
+  // Network Speed Benchmark & Dead Channel Scanner
+  ipcMain.handle(IPC_CHANNELS.DIAGNOSTICS_SPEED_TEST, (_e, targetUrl?: string) =>
+    runNetworkSpeedTest(targetUrl)
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.DIAGNOSTICS_PROBE_CHANNELS,
+    (
+      _e,
+      req: {
+        channels: Array<{ id: string; url: string; userAgent?: string; referer?: string }>;
+        timeoutMs?: number;
+      }
+    ) => probeChannelsBatch(req.channels || [], { timeoutMs: req.timeoutMs })
+  );
 }

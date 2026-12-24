@@ -21,6 +21,7 @@ import type {
 } from './shared/types/playback';
 import type {
   AppSettings,
+  AutoUpdateStatus,
   FavoriteEntry,
   PortalAccountStatus,
   PortalProfile,
@@ -58,6 +59,11 @@ import {
   type ScheduledDvrJob,
 } from './core/epgScheduler';
 import { PlayerController } from './core/playerController';
+import {
+  isBackupOverdue,
+  resolveKeymap,
+  setPreferredClockFormat,
+} from './core/systemTools';
 import { applyDocumentLanguage, loadLocale, translate } from './i18n';
 import { CommandPalette } from './components/CommandPalette';
 import { DownloadsDvrView } from './components/DownloadsDvrView';
@@ -66,6 +72,7 @@ import { LibraryView } from './components/LibraryView';
 import { LiveTvWorkspace } from './components/LiveTvWorkspace';
 import { MultiViewWorkspace } from './components/MultiViewWorkspace';
 import { PinLockDialog } from './components/PinLockDialog';
+import { ProfilePickerModal } from './components/ProfilePickerModal';
 import { QuickCleanModal } from './components/QuickCleanModal';
 import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
@@ -222,6 +229,9 @@ export const App: React.FC = () => {
   const [playbackEndedNonce, setPlaybackEndedNonce] = useState(0);
   const [quickCleanKind, setQuickCleanKind] = useState<'live' | 'vod' | 'series' | null>(null);
   const [catalogPrefsRev, setCatalogPrefsRev] = useState(0);
+  const [profilePickerOpen, setProfilePickerOpen] = useState(false);
+  const [updaterStatus, setUpdaterStatus] = useState<AutoUpdateStatus | null>(null);
+  const startupModeHandledRef = useRef(false);
   const [epgReminders, setEpgReminders] = useState<EpgReminder[]>(() => listEpgReminders());
   const [scheduledDvrJobs, setScheduledDvrJobs] = useState<ScheduledDvrJob[]>(() =>
     listScheduledDvrJobs()
@@ -374,13 +384,14 @@ export const App: React.FC = () => {
     };
   }, [controller]);
 
-  // Apply Liquid Glass / Classic Dark surface + 7 VortixTV accent themes
+  // Apply Liquid Glass / Classic Dark surface + 7 VortixTV accent themes + 12h/24h Clock format
   useEffect(() => {
     const body = document.body;
     body.className = `theme-${settings.theme} surface-${settings.surfaceTheme}`;
+    setPreferredClockFormat(settings.clockFormat || '24h');
     applyDocumentLanguage(settings.language);
     void loadLocale(settings.language).then(() => setLocaleReadyRev((r) => r + 1));
-  }, [settings.theme, settings.surfaceTheme, settings.language]);
+  }, [settings.theme, settings.surfaceTheme, settings.language, settings.clockFormat]);
 
   const t = useCallback(
     (key: string, fallback?: string) => {
@@ -871,8 +882,40 @@ export const App: React.FC = () => {
           markAutoRefreshed(`epg_${active.id}`);
         });
       }
+
+      if (!startupModeHandledRef.current) {
+        startupModeHandledRef.current = true;
+        if (savedSettings.startupMode === 'favorites') {
+          setActiveTab('favorites');
+        } else if (savedSettings.startupMode === 'profile-picker' && profData.profiles.length > 0) {
+          setProfilePickerOpen(true);
+        } else if (savedSettings.startupMode === 'resume-last') {
+          const lastLive = histList.find((h) => h.kind === 'live' && h.item);
+          if (lastLive?.item) {
+            setPendingMediaSelection({ item: lastLive.item, autoPlay: true, nonce: Date.now() });
+          }
+        }
+        if (isBackupOverdue(savedSettings)) {
+          showToast('Backup reminder: export a fresh JSON backup in Settings → System & Tools.');
+        }
+      }
     }
-  }, [loadCachedCatalogFromWorker, refreshDetectedPlayers, refreshProgress, syncProfileCatalog]);
+  }, [loadCachedCatalogFromWorker, refreshDetectedPlayers, refreshProgress, showToast, syncProfileCatalog]);
+
+  // Subscribe to In-App Auto-Updater status stream
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    void bridge.updater.getStatus().then(setUpdaterStatus).catch(() => undefined);
+    return bridge.updater.onStatusChanged((st) => {
+      setUpdaterStatus(st);
+      if (st.state === 'available' && st.availableVersion) {
+        showToast(`Update v${st.availableVersion} is available in Settings → System & Tools.`);
+      } else if (st.state === 'downloaded' && st.availableVersion) {
+        showToast(`v${st.availableVersion} ready to install! Restart from Settings → System & Tools.`);
+      }
+    });
+  }, [showToast]);
 
   useEffect(() => {
     void loadAppState();
@@ -926,20 +969,22 @@ export const App: React.FC = () => {
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
           target.isContentEditable);
-      if (inInput || settingsOpen || commandPaletteOpen) return;
+      if (inInput || settingsOpen || commandPaletteOpen || profilePickerOpen) return;
 
-      if (e.key.toLowerCase() === 'g' && !e.ctrlKey && !e.altKey) {
+      const km = resolveKeymap(settingsRef.current.keymap);
+      const key = e.key.toLowerCase();
+      if (key === km.epg && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         setEpgGridOpen((v) => !v);
-      } else if (e.key.toLowerCase() === 'c' && !e.ctrlKey && !e.altKey) {
+      } else if (key === km.channels && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         setChannelDrawerOpen((v) => !v);
-      } else if (e.key.toLowerCase() === 'e' && !e.ctrlKey && !e.altKey) {
+      } else if (key === km.episodes && !e.ctrlKey && !e.altKey) {
         if (activeMediaRef.current?.kind === 'series') {
           e.preventDefault();
           setEpisodesDrawerOpen((v) => !v);
         }
-      } else if (e.key.toLowerCase() === 'm' && !e.ctrlKey && !e.altKey) {
+      } else if (key === km.multiview && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         setEpgGridOpen(false);
         setActiveTab((t) => (t === 'multiview' ? 'live' : 'multiview'));
@@ -947,7 +992,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [settingsOpen, commandPaletteOpen]);
+  }, [settingsOpen, commandPaletteOpen, profilePickerOpen]);
 
   const startPlayback = useCallback(
     async (
@@ -1477,6 +1522,16 @@ export const App: React.FC = () => {
     localStorage.setItem('vtx_preferred_player', p);
   }, []);
 
+  // Auto-play live channel when startupMode === 'resume-last' sets a live pendingMediaSelection
+  useEffect(() => {
+    if (pendingMediaSelection?.item.kind === 'live' && pendingMediaSelection.autoPlay) {
+      const ch = pendingMediaSelection.item;
+      setPendingMediaSelection(null);
+      setActiveTab('live');
+      void handlePlayChannel(ch);
+    }
+  }, [pendingMediaSelection, handlePlayChannel]);
+
   // Group 4: EPG Reminders, Scheduled DVR Jobs, Keyword Watchlist Rules & Live Restart
   const reminderSlotIdSet = useMemo(
     () => new Set(epgReminders.map((r) => r.id)),
@@ -1766,7 +1821,9 @@ export const App: React.FC = () => {
         profiles={profiles}
         activeProfileId={activeProfileId}
         accountStatus={activeAccountStatus}
+        updaterStatus={updaterStatus}
         onSelectProfile={(id) => void handleSelectProfile(id)}
+        onOpenProfilePicker={() => setProfilePickerOpen(true)}
         onOpenCommandPalette={() => setCommandPaletteOpen(true)}
         onOpenEpgGrid={() => setEpgGridOpen(true)}
         onOpenSettings={(tab) => {
@@ -2288,6 +2345,27 @@ export const App: React.FC = () => {
           setSettingsOpen(false);
           requestParentalUnlock();
         }}
+        updaterStatus={updaterStatus}
+        onOpenProfilePicker={() => setProfilePickerOpen(true)}
+        liveCategories={categories.live}
+        liveChannels={liveChannels}
+        onDeadChannelsHidden={(count) => {
+          setCatalogPrefsRev((r) => r + 1);
+          showToast(`Hidden ${count} dead channel(s) from Live TV.`);
+        }}
+      />
+
+      {/* Who's Watching? Profile Picker Modal (Group 5) */}
+      <ProfilePickerModal
+        open={profilePickerOpen}
+        profiles={profiles}
+        activeProfileId={activeProfileId}
+        onSelectProfile={(id) => void handleSelectProfile(id)}
+        onManageProfiles={() => {
+          setSettingsTab('profiles');
+          setSettingsOpen(true);
+        }}
+        onClose={() => setProfilePickerOpen(false)}
       />
 
       {/* Quick Clean & Category Manager Modal (Group 3) */}

@@ -1,14 +1,22 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Activity,
+  ArrowDownToLine,
   Check,
+  Clock,
   Copy,
+  Download,
   ExternalLink,
+  FileDown,
   FolderOpen,
+  Gauge,
+  Keyboard,
   Lock,
   MonitorPlay,
   Palette,
   Plus,
   RefreshCw,
+  RotateCcw,
   Share2,
   Shield,
   Sparkles,
@@ -16,10 +24,14 @@ import {
   Trash2,
   Tv,
   Unlock,
+  Upload,
   Users,
+  Wrench,
   X,
 } from 'lucide-react';
 import type {
+  CatalogCategory,
+  CatalogItem,
   EpgChannelMapping,
   MagModel,
   ProviderType,
@@ -27,10 +39,16 @@ import type {
 } from '../shared/types/media';
 import type { DetectedPlayersResult, ExternalPlayerKind } from '../shared/types/playback';
 import type {
+  AppKeymap,
   AppSettings,
   AspectRatioMode,
+  AutoUpdateStatus,
+  ChannelProbeResult,
+  ClockFormatKind,
   PlaylistAutoUpdateMode,
   PortalProfile,
+  SpeedTestResult,
+  StartupMode,
   SubtitleEdgeKind,
   SubtitleFontKind,
   SubtitlePositionKind,
@@ -38,8 +56,16 @@ import type {
   SurfaceTheme,
   ThemeAccent,
 } from '../shared/types/profile';
-import { getDesktopBridge, type SettingsTabId } from '../core/desktopBridge';
+import { getChannelOverrides, saveChannelOverride } from '../core/catalogManager';
+import { formatRelativeTime, getDesktopBridge, type SettingsTabId } from '../core/desktopBridge';
 import { buildSubtitleCueStyle } from '../core/subtitleEngine';
+import {
+  applyRendererBackupExtras,
+  collectRendererBackupExtras,
+  DEFAULT_KEYMAP,
+  KEYMAP_ACTIONS,
+  resolveKeymap,
+} from '../core/systemTools';
 import { LANGUAGES } from '../i18n';
 
 interface SettingsModalProps {
@@ -67,6 +93,11 @@ interface SettingsModalProps {
   onRefreshSettings?: () => Promise<void>;
   onLockParentalNow?: () => void;
   onRequestParentalUnlock?: () => void;
+  updaterStatus?: AutoUpdateStatus | null;
+  onOpenProfilePicker?: () => void;
+  liveCategories?: CatalogCategory[];
+  liveChannels?: CatalogItem[];
+  onDeadChannelsHidden?: (count: number) => void;
 }
 
 const ACCENT_PALETTES: Array<{ id: ThemeAccent; label: string; swatch: string }> = [
@@ -104,6 +135,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onRefreshSettings,
   onLockParentalNow,
   onRequestParentalUnlock,
+  updaterStatus,
+  onOpenProfilePicker,
+  liveCategories = [],
+  liveChannels = [],
+  onDeadChannelsHidden,
 }) => {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
@@ -146,6 +182,43 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [traktAuthCode, setTraktAuthCode] = useState<TraktDeviceAuthStart | null>(null);
   const [traktStatus, setTraktStatus] = useState('');
   const traktPollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // Group 5 System & Tools State
+  const [recordingKeyAction, setRecordingKeyAction] = useState<keyof AppKeymap | null>(null);
+  const [speedRunning, setSpeedRunning] = useState(false);
+  const [speedResult, setSpeedResult] = useState<SpeedTestResult | null>(null);
+  const [scanCategoryId, setScanCategoryId] = useState<string>('*');
+  const [scanRunning, setScanRunning] = useState(false);
+  const [scanResults, setScanResults] = useState<
+    Array<ChannelProbeResult & { name: string }>
+  >([]);
+  const [localUpdaterStatus, setLocalUpdaterStatus] = useState<AutoUpdateStatus | null>(null);
+  const effectiveUpdaterStatus = localUpdaterStatus || updaterStatus || null;
+
+  useEffect(() => {
+    if (updaterStatus) setLocalUpdaterStatus(updaterStatus);
+  }, [updaterStatus]);
+
+  useEffect(() => {
+    if (!recordingKeyAction) return;
+    const onCapture = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        setRecordingKeyAction(null);
+        return;
+      }
+      const k = e.key.toLowerCase();
+      if (/^[a-z0-9]$/.test(k)) {
+        const nextMap = { ...resolveKeymap(settings.keymap), [recordingKeyAction]: k };
+        void onUpdateSettings({ keymap: nextMap });
+        setStatusMsg(`Bound "${recordingKeyAction}" shortcut to "${k.toUpperCase()}".`);
+        setRecordingKeyAction(null);
+      }
+    };
+    window.addEventListener('keydown', onCapture, true);
+    return () => window.removeEventListener('keydown', onCapture, true);
+  }, [recordingKeyAction, settings.keymap, onUpdateSettings]);
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -425,6 +498,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       { id: 'integrations', label: 'TMDB & Trakt', icon: Sparkles },
       { id: 'parental', label: 'Parental Control', icon: Shield },
       { id: 'appearance', label: 'Appearance', icon: Palette },
+      { id: 'system', label: 'System & Tools', icon: Wrench },
     ];
 
   return (
@@ -1855,6 +1929,515 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </option>
                     ))}
                   </select>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'system' && (
+              <div className="space-y-5">
+                {/* 1. In-App Auto-Updater */}
+                <div className="p-4 rounded-xl border border-white/10 bg-white/5 space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+                        <ArrowDownToLine className="w-4 h-4" style={{ color: 'var(--accent-light)' }} />
+                        VortixTV Software Updates
+                      </h2>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        {effectiveUpdaterStatus?.message ||
+                          'Check GitHub Releases for new Windows builds and install automatically.'}
+                      </p>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-full text-[11px] font-mono bg-white/10 text-slate-200 shrink-0">
+                      v{effectiveUpdaterStatus?.currentVersion || '1.0.0'}
+                    </span>
+                  </div>
+
+                  {effectiveUpdaterStatus?.state === 'downloading' && (
+                    <div className="space-y-1">
+                      <progress
+                        value={effectiveUpdaterStatus.progressPct ?? 0}
+                        max={100}
+                        className="w-full h-2 rounded overflow-hidden accent-blue-500"
+                      />
+                      <div className="text-[11px] font-mono text-slate-400">
+                        {Math.round(effectiveUpdaterStatus.progressPct ?? 0)}%
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={effectiveUpdaterStatus?.state === 'checking'}
+                      onClick={async () => {
+                        const bridge = getDesktopBridge();
+                        if (!bridge) return;
+                        const st = await bridge.updater.check();
+                        setLocalUpdaterStatus(st);
+                        setStatusMsg(st.message || 'Checked for updates.');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+                      style={{ background: 'var(--accent-primary)' }}
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${
+                          effectiveUpdaterStatus?.state === 'checking' ? 'animate-spin' : ''
+                        }`}
+                      />
+                      Check for Updates
+                    </button>
+
+                    {effectiveUpdaterStatus?.state === 'available' && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const res = await getDesktopBridge()?.updater.download();
+                          if (res && !res.ok && res.error) setStatusMsg(res.error);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" /> Download v
+                        {effectiveUpdaterStatus.availableVersion}
+                      </button>
+                    )}
+
+                    {effectiveUpdaterStatus?.state === 'downloaded' && (
+                      <button
+                        type="button"
+                        onClick={() => void getDesktopBridge()?.updater.install()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5" /> Restart &amp; Install
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* 2. Full JSON Backup & Favorites .m3u Export */}
+                <div className="p-4 rounded-xl border border-white/10 bg-white/5 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h2 className="text-sm font-semibold text-white">
+                        Full JSON Backups &amp; Favorites Export
+                      </h2>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Save or restore all profiles, settings, favorites, history, category
+                        curation, channel edits, and DVR watchlist rules in one portable file.
+                      </p>
+                    </div>
+                    {settings.lastBackupAt && (
+                      <span className="text-[11px] text-slate-400 shrink-0">
+                        Last backup: {formatRelativeTime(settings.lastBackupAt)}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const bridge = getDesktopBridge();
+                        if (!bridge) return;
+                        const res = await bridge.backup.exportJson(collectRendererBackupExtras());
+                        if (res.ok) {
+                          await onRefreshSettings?.();
+                          setStatusMsg(`Exported full backup to ${res.filePath}`);
+                        } else if (!res.canceled) {
+                          setStatusMsg(res.error || 'Backup export failed.');
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-white cursor-pointer"
+                      style={{ background: 'var(--accent-primary)' }}
+                    >
+                      <Download className="w-3.5 h-3.5" /> Export Full Backup (.json)
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const bridge = getDesktopBridge();
+                        if (!bridge) return;
+                        const res = await bridge.backup.importJson();
+                        if (res.ok) {
+                          applyRendererBackupExtras(res.rendererExtras);
+                          await onVtxImported();
+                          setStatusMsg(
+                            `Restored ${res.restoredProfiles ?? 0} profiles & ${res.restoredFavorites ?? 0} favorites.`
+                          );
+                        } else if (!res.canceled) {
+                          setStatusMsg(res.error || 'Backup restore failed.');
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-white/10 hover:bg-white/15 text-white cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5" /> Restore Backup (.json)
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const bridge = getDesktopBridge();
+                        if (!bridge) return;
+                        const res = await bridge.backup.exportFavoritesM3u(
+                          activeProfileId || undefined
+                        );
+                        if (res.ok) {
+                          setStatusMsg(`Exported ${res.count ?? 0} favorites to .m3u`);
+                        } else if (!res.canceled) {
+                          setStatusMsg(res.error || 'M3U export failed.');
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-white/10 hover:bg-white/15 text-slate-200 cursor-pointer"
+                    >
+                      <FileDown className="w-3.5 h-3.5" /> Export Favorites (.m3u)
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-2 border-t border-white/10">
+                    <span className="text-xs text-slate-300">Backup Reminder Frequency</span>
+                    <select
+                      value={settings.backupReminderDays ?? 30}
+                      onChange={(e) =>
+                        void onUpdateSettings({ backupReminderDays: Number(e.target.value) })
+                      }
+                      aria-label="Backup Reminder Frequency"
+                      className="px-2.5 py-1 rounded-lg text-xs bg-black/40 border border-white/15 text-white"
+                    >
+                      <option value={0} className="bg-slate-900">Off</option>
+                      <option value={7} className="bg-slate-900">Every 7 days</option>
+                      <option value={30} className="bg-slate-900">Every 30 days</option>
+                      <option value={90} className="bg-slate-900">Every 90 days</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* 3. Startup Mode & 12h/24h Clock Format */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="p-3.5 rounded-xl border border-white/10 bg-white/5 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-semibold text-white">Startup Screen</label>
+                      {onOpenProfilePicker && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            onOpenProfilePicker();
+                          }}
+                          className="text-[11px] text-blue-300 hover:text-blue-200 cursor-pointer"
+                        >
+                          Open Picker
+                        </button>
+                      )}
+                    </div>
+                    <select
+                      value={settings.startupMode || 'live'}
+                      onChange={(e) =>
+                        void onUpdateSettings({ startupMode: e.target.value as StartupMode })
+                      }
+                      aria-label="Startup Screen"
+                      className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-black/40 border border-white/15 text-white"
+                    >
+                      <option value="live" className="bg-slate-900">Live TV Guide</option>
+                      <option value="resume-last" className="bg-slate-900">Resume Last Watched Channel</option>
+                      <option value="favorites" className="bg-slate-900">Favorites Library</option>
+                      <option value="profile-picker" className="bg-slate-900">
+                        Who&apos;s Watching? Profile Picker
+                      </option>
+                    </select>
+                  </div>
+
+                  <div className="p-3.5 rounded-xl border border-white/10 bg-white/5 space-y-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                      <Clock className="w-3.5 h-3.5 text-slate-300" />
+                      Clock Display Format
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {(['24h', '12h'] as ClockFormatKind[]).map((fmt) => {
+                        const active = (settings.clockFormat || '24h') === fmt;
+                        return (
+                          <button
+                            key={fmt}
+                            type="button"
+                            onClick={() => void onUpdateSettings({ clockFormat: fmt })}
+                            className={`py-1.5 rounded-lg text-xs font-medium border cursor-pointer transition-colors ${
+                              active
+                                ? 'text-white'
+                                : 'bg-black/30 border-white/10 text-slate-300 hover:bg-white/10'
+                            }`}
+                            style={
+                              active
+                                ? {
+                                    background: 'var(--accent-surface)',
+                                    borderColor: 'var(--accent-border)',
+                                  }
+                                : undefined
+                            }
+                          >
+                            {fmt === '24h' ? '24-Hour (14:30)' : '12-Hour (2:30 PM)'}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 4. Customizable Keyboard Shortcuts */}
+                <div className="p-4 rounded-xl border border-white/10 bg-white/5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+                        <Keyboard className="w-4 h-4" style={{ color: 'var(--accent-light)' }} />
+                        Keyboard Shortcuts
+                      </h2>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Click any shortcut key and press a new letter or digit (Esc cancels).
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRecordingKeyAction(null);
+                        void onUpdateSettings({ keymap: { ...DEFAULT_KEYMAP } });
+                        setStatusMsg('Keyboard shortcuts reset to defaults.');
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] bg-white/10 hover:bg-white/15 text-slate-200 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" /> Reset Defaults
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {KEYMAP_ACTIONS.map((item) => {
+                      const activeKey = resolveKeymap(settings.keymap)[item.action];
+                      const isListening = recordingKeyAction === item.action;
+                      return (
+                        <div
+                          key={item.action}
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-black/30 border border-white/10"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-white truncate">
+                              {item.label}
+                            </div>
+                            <div className="text-[10px] text-slate-400 truncate">
+                              {item.description}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRecordingKeyAction(isListening ? null : item.action)
+                            }
+                            aria-label={`Rebind ${item.label}`}
+                            className={`px-2.5 py-1 rounded-md text-xs font-mono uppercase cursor-pointer shrink-0 border ${
+                              isListening
+                                ? 'bg-amber-500/25 border-amber-400 text-amber-200 animate-pulse'
+                                : 'bg-white/10 hover:bg-white/20 border-white/15 text-white'
+                            }`}
+                          >
+                            {isListening ? 'Press key…' : activeKey}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 5. Network Speed Benchmark & Dead Channel Scanner */}
+                <div className="p-4 rounded-xl border border-white/10 bg-white/5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+                        <Gauge className="w-4 h-4" style={{ color: 'var(--accent-light)' }} />
+                        Network Speed Benchmark
+                      </h2>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Measure download bandwidth &amp; latency to check 4K / FHD streaming readiness.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={speedRunning}
+                      onClick={async () => {
+                        const bridge = getDesktopBridge();
+                        if (!bridge) return;
+                        setSpeedRunning(true);
+                        try {
+                          const res = await bridge.diagnostics.runSpeedTest();
+                          setSpeedResult(res);
+                        } finally {
+                          setSpeedRunning(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+                      style={{ background: 'var(--accent-primary)' }}
+                    >
+                      <Activity className={`w-3.5 h-3.5 ${speedRunning ? 'animate-pulse' : ''}`} />
+                      {speedRunning ? 'Testing…' : 'Run Speed Test'}
+                    </button>
+                  </div>
+
+                  {speedResult && (
+                    <div className="p-3 rounded-xl bg-black/35 border border-white/10 grid grid-cols-3 gap-3 text-center">
+                      <div>
+                        <div className="text-[10px] uppercase text-slate-400">Download</div>
+                        <div className="text-base font-bold font-mono text-white">
+                          {speedResult.mbps.toFixed(1)} Mbps
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] uppercase text-slate-400">Latency</div>
+                        <div className="text-base font-bold font-mono text-white">
+                          {speedResult.latencyMs} ms
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] uppercase text-slate-400">Readiness</div>
+                        <div className="text-xs font-bold text-emerald-300 mt-1">
+                          {speedResult.tier}
+                        </div>
+                      </div>
+                      <div className="col-span-3 text-[11px] text-slate-300 border-t border-white/10 pt-2 text-left">
+                        {speedResult.error
+                          ? `Error: ${speedResult.error}`
+                          : speedResult.recommendedBuffer}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Dead Channel Scanner */}
+                  <div className="pt-3 border-t border-white/10 space-y-2.5">
+                    <div>
+                      <h3 className="text-xs font-semibold text-white">
+                        Dead Channel Scanner (HTTP Probe)
+                      </h3>
+                      <p className="text-[11px] text-slate-400">
+                        Probes up to 25 live channels in parallel to flag offline streams and hide
+                        them in one click.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={scanCategoryId}
+                        onChange={(e) => setScanCategoryId(e.target.value)}
+                        aria-label="Category to scan"
+                        className="flex-1 min-w-[180px] px-2.5 py-1.5 rounded-lg text-xs bg-black/40 border border-white/15 text-white"
+                      >
+                        <option value="*" className="bg-slate-900">
+                          Visible Live Channels ({liveChannels.length})
+                        </option>
+                        {liveCategories.slice(0, 120).map((cat) => (
+                          <option key={cat.id} value={cat.id} className="bg-slate-900">
+                            {cat.name}
+                          </option>
+                        ))}
+                      </select>
+
+                      <button
+                        type="button"
+                        disabled={scanRunning}
+                        onClick={async () => {
+                          const bridge = getDesktopBridge();
+                          if (!bridge) return;
+                          setScanRunning(true);
+                          setScanResults([]);
+                          try {
+                            let candidates =
+                              scanCategoryId === '*'
+                                ? liveChannels
+                                : liveChannels.filter((c) => c.categoryId === scanCategoryId);
+                            if (candidates.length === 0 && scanCategoryId !== '*' && activeProfileId) {
+                              const pg = await bridge.catalog
+                                .queryPage({
+                                  profileId: activeProfileId,
+                                  kind: 'live',
+                                  categoryId: scanCategoryId,
+                                  offset: 0,
+                                  limit: 25,
+                                })
+                                .catch(() => ({ items: [] as CatalogItem[] }));
+                              candidates = pg.items;
+                            }
+                            const sample = candidates.slice(0, 25);
+                            const nameById = new Map(sample.map((c) => [c.id, c.name]));
+                            const probed = await bridge.diagnostics.probeChannels({
+                              channels: sample.map((c) => ({
+                                id: c.id,
+                                url: c.cmd,
+                                userAgent: c.drmMeta?.userAgent,
+                              })),
+                              timeoutMs: 4000,
+                            });
+                            setScanResults(
+                              probed.map((r) => ({
+                                ...r,
+                                name: nameById.get(r.channelId) || r.channelId,
+                              }))
+                            );
+                          } finally {
+                            setScanRunning(false);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-white/10 hover:bg-white/20 text-white cursor-pointer disabled:opacity-50"
+                      >
+                        {scanRunning ? 'Scanning…' : 'Scan Up to 25 Channels'}
+                      </button>
+                    </div>
+
+                    {scanResults.length > 0 && (() => {
+                      const dead = scanResults.filter((r) => !r.ok);
+                      const alive = scanResults.length - dead.length;
+                      return (
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-slate-300">
+                              Scanned {scanResults.length}:{' '}
+                              <strong className="text-emerald-300">{alive} online</strong> ·{' '}
+                              <strong className="text-red-300">{dead.length} dead</strong>
+                            </span>
+                            {dead.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const pid = activeProfileId || 'default';
+                                  const existing = getChannelOverrides(pid);
+                                  for (const d of dead) {
+                                    saveChannelOverride(pid, {
+                                      ...(existing[d.channelId] || {}),
+                                      channelId: d.channelId,
+                                      hidden: true,
+                                    });
+                                  }
+                                  onDeadChannelsHidden?.(dead.length);
+                                  setStatusMsg(`Hidden ${dead.length} dead channel(s).`);
+                                }}
+                                className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-red-600/80 hover:bg-red-500 text-white cursor-pointer"
+                              >
+                                Hide All {dead.length} Dead Channels
+                              </button>
+                            )}
+                          </div>
+                          {dead.length > 0 && (
+                            <div className="max-h-32 overflow-y-auto vtx-scroll space-y-1">
+                              {dead.map((d) => (
+                                <div
+                                  key={d.channelId}
+                                  className="flex items-center justify-between px-2.5 py-1 rounded bg-red-500/10 border border-red-500/20 text-[11px]"
+                                >
+                                  <span className="text-slate-200 truncate">{d.name}</span>
+                                  <span className="font-mono text-red-300 shrink-0 ml-2">
+                                    {d.error || `HTTP ${d.status}`}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
                 </div>
               </div>
             )}

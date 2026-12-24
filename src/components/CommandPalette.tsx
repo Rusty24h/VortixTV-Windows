@@ -91,6 +91,20 @@ const SETTING_COMMANDS: CommandPaletteResult[] = [
     subtitle: 'Settings → Appearance',
     settingsTab: 'appearance',
   },
+  {
+    id: 'set_system_updater',
+    group: 'setting',
+    title: 'Check for App Updates, JSON Backup & Favorites .m3u Export',
+    subtitle: 'Settings → System & Tools',
+    settingsTab: 'system',
+  },
+  {
+    id: 'set_system_keymap',
+    group: 'setting',
+    title: 'Keyboard Shortcuts, Startup Mode, 12h/24h Clock & Speed Diagnostics',
+    subtitle: 'Settings → System & Tools',
+    settingsTab: 'system',
+  },
 ];
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({

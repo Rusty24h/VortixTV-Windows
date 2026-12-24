@@ -3,7 +3,7 @@ import type { IpcRendererEvent } from 'electron';
 import type { VortixDesktopApi } from '../src/shared/types/ipc';
 import type { DvrRecordingRecord, VodDownloadRecord } from '../src/shared/types/media';
 import type { ExternalPlaybackStateEvent } from '../src/shared/types/playback';
-import type { WindowStateSnapshot } from '../src/shared/types/profile';
+import type { AutoUpdateStatus, WindowStateSnapshot } from '../src/shared/types/profile';
 import type { IPC_CHANNELS as MainIpcChannels } from './ipc/channels';
 
 // Sandboxed Electron preloads (sandbox: true) cannot call relative require().
@@ -127,6 +127,19 @@ const CHANNELS: typeof MainIpcChannels = {
   SUBTITLES_OPEN_LOCAL_FILE: 'subtitles:open-local-file',
   SUBTITLES_SEARCH_ONLINE: 'subtitles:search-online',
   SUBTITLES_DOWNLOAD_ONLINE: 'subtitles:download-online',
+
+  UPDATER_GET_STATUS: 'updater:get-status',
+  UPDATER_CHECK: 'updater:check',
+  UPDATER_DOWNLOAD: 'updater:download',
+  UPDATER_INSTALL: 'updater:install',
+  UPDATER_STATUS_CHANGED: 'updater:status-changed',
+
+  BACKUP_EXPORT_JSON: 'backup:export-json',
+  BACKUP_IMPORT_JSON: 'backup:import-json',
+  BACKUP_EXPORT_FAVORITES_M3U: 'backup:export-favorites-m3u',
+
+  DIAGNOSTICS_SPEED_TEST: 'diagnostics:speed-test',
+  DIAGNOSTICS_PROBE_CHANNELS: 'diagnostics:probe-channels',
 };
 
 function createPushSubscriber<T>(channel: string) {
@@ -297,6 +310,23 @@ const vortixDesktopApi: VortixDesktopApi = {
     openLocalFile: () => ipcRenderer.invoke(CHANNELS.SUBTITLES_OPEN_LOCAL_FILE),
     searchOnline: (req) => ipcRenderer.invoke(CHANNELS.SUBTITLES_SEARCH_ONLINE, req),
     downloadOnline: (fileId) => ipcRenderer.invoke(CHANNELS.SUBTITLES_DOWNLOAD_ONLINE, fileId),
+  },
+  updater: {
+    getStatus: () => ipcRenderer.invoke(CHANNELS.UPDATER_GET_STATUS),
+    check: () => ipcRenderer.invoke(CHANNELS.UPDATER_CHECK),
+    download: () => ipcRenderer.invoke(CHANNELS.UPDATER_DOWNLOAD),
+    install: () => ipcRenderer.invoke(CHANNELS.UPDATER_INSTALL),
+    onStatusChanged: createPushSubscriber<AutoUpdateStatus>(CHANNELS.UPDATER_STATUS_CHANGED),
+  },
+  backup: {
+    exportJson: (rendererExtras) => ipcRenderer.invoke(CHANNELS.BACKUP_EXPORT_JSON, rendererExtras),
+    importJson: () => ipcRenderer.invoke(CHANNELS.BACKUP_IMPORT_JSON),
+    exportFavoritesM3u: (profileId) =>
+      ipcRenderer.invoke(CHANNELS.BACKUP_EXPORT_FAVORITES_M3U, profileId),
+  },
+  diagnostics: {
+    runSpeedTest: (targetUrl) => ipcRenderer.invoke(CHANNELS.DIAGNOSTICS_SPEED_TEST, targetUrl),
+    probeChannels: (req) => ipcRenderer.invoke(CHANNELS.DIAGNOSTICS_PROBE_CHANNELS, req),
   },
 };
 

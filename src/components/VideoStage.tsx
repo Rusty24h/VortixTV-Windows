@@ -60,6 +60,7 @@ import {
   saveChannelAspectRatio,
   type LoadedExternalSubtitle,
 } from '../core/subtitleEngine';
+import { resolveKeymap } from '../core/systemTools';
 import type { PlayerController } from '../core/playerController';
 
 interface VideoStageProps {
@@ -513,16 +514,18 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       }
       if (document.querySelector('dialog[open]')) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const km = resolveKeymap(settings?.keymap);
+      const key = e.key.toLowerCase();
 
-      // A cycles Aspect Ratio (Fit / 16:9 / Zoom / Stretch)
-      if (e.key.toLowerCase() === 'a') {
+      // Cycle Aspect Ratio (default A)
+      if (key === km.aspect) {
         e.preventDefault();
         cycleAspectRatio();
         return;
       }
 
-      // L recalls Last Watched Live Channel
-      if (e.key.toLowerCase() === 'l' && isLive && previousLiveChannel && onRecallPreviousChannel) {
+      // Recall Last Watched Live Channel (default L)
+      if (key === km.recall && isLive && previousLiveChannel && onRecallPreviousChannel) {
         e.preventDefault();
         onRecallPreviousChannel();
         showQuickFeedback(`Recalled: ${previousLiveChannel.name}`);
@@ -576,8 +579,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         return;
       }
 
-      // B adds a bookmark at the current timestamp
-      if (e.key.toLowerCase() === 'b' && telemetry.positionSec >= 1) {
+      // Add a bookmark at the current timestamp (default B)
+      if (key === km.bookmark && telemetry.positionSec >= 1) {
         e.preventDefault();
         const updated = addVodBookmark(
           media.id,
@@ -603,6 +606,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     telemetry.durationSec,
     telemetry.playbackRate,
     telemetry.positionSec,
+    settings?.keymap,
     controller,
   ]);
 

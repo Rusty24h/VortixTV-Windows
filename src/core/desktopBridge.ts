@@ -7,7 +7,8 @@ import type {
   SeriesEpisode,
   SeriesSeason,
 } from '../shared/types/media';
-import type { AppSettings } from '../shared/types/profile';
+import type { AppSettings, ClockFormatKind } from '../shared/types/profile';
+import { getPreferredClockFormat } from './systemTools';
 
 export function getDesktopBridge(): VortixDesktopApi | null {
   if (typeof window !== 'undefined' && window.vortixDesktop) {
@@ -33,7 +34,8 @@ export type SettingsTabId =
   | 'subtitles'
   | 'integrations'
   | 'parental'
-  | 'appearance';
+  | 'appearance'
+  | 'system';
 
 export interface ActivePlaybackMedia {
   id: string;
@@ -177,10 +179,15 @@ export function formatTimeSec(sec: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
-export function formatClockTime(epochSec: number): string {
+export function formatClockTime(epochSec: number, formatOverride?: ClockFormatKind): string {
   if (!epochSec) return '';
   const d = new Date(epochSec * 1000);
-  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const fmt = formatOverride || getPreferredClockFormat();
+  return d.toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: fmt === '12h',
+  });
 }
 
 export function formatRelativeTime(epochMs: number): string {

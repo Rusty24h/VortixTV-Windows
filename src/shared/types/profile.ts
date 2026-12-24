@@ -27,6 +27,55 @@ export type SubtitleSizeKind = 'small' | 'medium' | 'large' | 'xlarge';
 export type SubtitleEdgeKind = 'none' | 'shadow' | 'outline' | 'raised';
 export type SubtitlePositionKind = 'bottom' | 'raised' | 'top';
 export type PlaylistAutoUpdateMode = 'manual' | 'startup' | '6h' | '12h' | '24h';
+export type StartupMode = 'live' | 'resume-last' | 'favorites' | 'profile-picker';
+export type ClockFormatKind = '24h' | '12h';
+
+export interface AppKeymap {
+  epg: string;
+  channels: string;
+  episodes: string;
+  multiview: string;
+  aspect: string;
+  recall: string;
+  bookmark: string;
+}
+
+export interface AutoUpdateStatus {
+  state:
+    | 'idle'
+    | 'checking'
+    | 'available'
+    | 'not-available'
+    | 'downloading'
+    | 'downloaded'
+    | 'error'
+    | 'dev-mode';
+  currentVersion: string;
+  availableVersion?: string;
+  releaseNotes?: string;
+  progressPct?: number;
+  bytesPerSecond?: number;
+  message?: string;
+}
+
+export interface SpeedTestResult {
+  mbps: number;
+  latencyMs: number;
+  bytesDownloaded: number;
+  elapsedMs: number;
+  tier: '4K UHD Ready' | '1080p HD Ready' | '720p SD Ready' | 'Slow Connection';
+  recommendedBuffer: string;
+  testedUrl: string;
+  error?: string;
+}
+
+export interface ChannelProbeResult {
+  channelId: string;
+  ok: boolean;
+  status: number;
+  latencyMs: number;
+  error?: string;
+}
 
 export interface AppSettings {
   theme: ThemeAccent;
@@ -81,6 +130,11 @@ export interface AppSettings {
   timeshiftEnabled?: boolean;
   playlistAutoUpdate?: PlaylistAutoUpdateMode;
   epgRefreshHours?: number;
+  startupMode?: StartupMode;
+  clockFormat?: ClockFormatKind;
+  backupReminderDays?: number;
+  lastBackupAt?: number;
+  keymap?: Partial<AppKeymap>;
 }
 
 export interface PortalAccountStatus {

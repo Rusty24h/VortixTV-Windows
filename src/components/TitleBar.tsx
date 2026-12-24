@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowDownToLine,
   ChevronDown,
   Lock,
   Maximize2,
@@ -10,9 +11,15 @@ import {
   Tv,
   Unlock,
   UserCheck,
+  Users,
   X,
 } from 'lucide-react';
-import type { PortalAccountStatus, PortalProfile, WindowStateSnapshot } from '../shared/types/profile';
+import type {
+  AutoUpdateStatus,
+  PortalAccountStatus,
+  PortalProfile,
+  WindowStateSnapshot,
+} from '../shared/types/profile';
 import { formatAccountExpiryBadge } from '../core/catalogManager';
 import { getDesktopBridge, type SettingsTabId } from '../core/desktopBridge';
 import { BrandMark } from './BrandMark';
@@ -21,7 +28,9 @@ interface TitleBarProps {
   profiles: PortalProfile[];
   activeProfileId: string;
   accountStatus?: PortalAccountStatus | null;
+  updaterStatus?: AutoUpdateStatus | null;
   onSelectProfile: (profileId: string) => void;
+  onOpenProfilePicker?: () => void;
   onOpenCommandPalette: () => void;
   onOpenEpgGrid: () => void;
   onOpenSettings: (tab?: SettingsTabId) => void;
@@ -35,7 +44,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   profiles,
   activeProfileId,
   accountStatus,
+  updaterStatus,
   onSelectProfile,
+  onOpenProfilePicker,
   onOpenCommandPalette,
   onOpenEpgGrid,
   onOpenSettings,
@@ -145,7 +156,19 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                   })}
                 </div>
               )}
-              <div className="mt-1.5 pt-1.5 border-t border-white/10">
+              <div className="mt-1.5 pt-1.5 border-t border-white/10 space-y-0.5">
+                {onOpenProfilePicker && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      onOpenProfilePicker();
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-lg text-xs font-medium text-left text-slate-200 hover:bg-white/10 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Users className="w-3.5 h-3.5" /> Who&apos;s Watching? Picker…
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -250,8 +273,24 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         )}
       </div>
 
-      {/* Right: Settings + Frameless Windows Controls */}
+      {/* Right: Update Pill + Settings + Frameless Windows Controls */}
       <div className="flex items-center gap-1 app-no-drag">
+        {(updaterStatus?.state === 'available' || updaterStatus?.state === 'downloaded') && (
+          <button
+            type="button"
+            onClick={() => onOpenSettings('system')}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-emerald-200 transition-colors cursor-pointer mr-1"
+            title={updaterStatus.message || 'Update available'}
+          >
+            <ArrowDownToLine className="w-3.5 h-3.5" />
+            <span>
+              {updaterStatus.state === 'downloaded'
+                ? `Install v${updaterStatus.availableVersion || ''}`
+                : `Update v${updaterStatus.availableVersion || ''}`}
+            </span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => onOpenSettings('profiles')}

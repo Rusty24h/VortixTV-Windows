@@ -19,8 +19,11 @@ import type {
 } from './media';
 import type {
   AppSettings,
+  AutoUpdateStatus,
+  ChannelProbeResult,
   FavoriteEntry,
   PortalProfile,
+  SpeedTestResult,
   VortixBackupPayload,
   VtxSyncImportResult,
   WatchHistoryEntry,
@@ -411,6 +414,43 @@ export interface VortixDesktopApi {
       episodeNum?: number;
     }): Promise<OpenSubtitleSearchResult[]>;
     downloadOnline(fileId: number): Promise<{ fileName: string; text: string; encoding: string }>;
+  };
+  updater: {
+    getStatus(): Promise<AutoUpdateStatus>;
+    check(): Promise<AutoUpdateStatus>;
+    download(): Promise<{ ok: boolean; error?: string }>;
+    install(): Promise<boolean>;
+    onStatusChanged(callback: (status: AutoUpdateStatus) => void): () => void;
+  };
+  backup: {
+    exportJson(rendererExtras?: Record<string, string>): Promise<{
+      ok: boolean;
+      canceled?: boolean;
+      filePath?: string;
+      error?: string;
+    }>;
+    importJson(): Promise<{
+      ok: boolean;
+      canceled?: boolean;
+      restoredProfiles?: number;
+      restoredFavorites?: number;
+      rendererExtras?: Record<string, string>;
+      error?: string;
+    }>;
+    exportFavoritesM3u(profileId?: string): Promise<{
+      ok: boolean;
+      canceled?: boolean;
+      filePath?: string;
+      count?: number;
+      error?: string;
+    }>;
+  };
+  diagnostics: {
+    runSpeedTest(targetUrl?: string): Promise<SpeedTestResult>;
+    probeChannels(req: {
+      channels: Array<{ id: string; url: string; userAgent?: string; referer?: string }>;
+      timeoutMs?: number;
+    }): Promise<ChannelProbeResult[]>;
   };
 }
 
