@@ -38,7 +38,7 @@ fileAssociations:
 publish:
   - provider: github
     owner: Rusty24h
-    repo: Windows-port-VortixTV
+    repo: VortixTV-Windows
     releaseType: draft
 
 win:
