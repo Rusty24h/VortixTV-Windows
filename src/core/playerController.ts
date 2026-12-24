@@ -1,6 +1,12 @@
 import type HlsType from 'hls.js';
 import type MpegtsType from 'mpegts.js';
 import type ShakaType from 'shaka-player';
+import {
+  installDolbyAudioBridge,
+  isDolbyAudioBridgeActive,
+  registerDolbyVideoElement,
+  unregisterDolbyVideoElement,
+} from './dolbyAudioBridge';
 import type { VortixDesktopApi } from '../shared/types/ipc';
 import type {
   ActivePlayerEngine,
@@ -16,7 +22,8 @@ import type {
   WebPlayerEngine,
 } from '../shared/types/playback';
 
-const UNSUPPORTED_AUDIO_RE = /\b(?:ac-?3|ec-?3|eac-?3|dolby|dts[ce+]?|truehd|mlp)\b/i;
+const DOLBY_AC3_EAC3_RE = /\b(?:ac-?3|ec-?3|eac-?3|dolby)\b/i;
+const UNSUPPORTED_SURROUND_RE = /\b(?:dts[ce+]?|truehd|mlp)\b/i;
 const HEVC_CODEC_RE = /\b(?:hev1|hvc1|hevc|h\.?265|x265)\b/i;
 const UNSUPPORTED_CONTAINER_RE = /\.(?:mkv|avi|wmv|flv)(?:$|[?#])/i;
 
@@ -54,6 +61,7 @@ export interface CodecInspectionInput {
   errorMessage?: string;
   mediaErrorCode?: number;
   isTypeSupported?: (mime: string) => boolean;
+  dolbySoftwareDecodeAvailable?: boolean;
 }
 
 /**
@@ -78,13 +86,21 @@ export function detectUnsupportedCodecs(input: CodecInspectionInput): {
     reasons.push('HEVC/H.265 video codec is not supported by this Chromium runtime');
   }
 
-  if (UNSUPPORTED_AUDIO_RE.test(combinedText)) {
+  const dolbySupported =
+    input.dolbySoftwareDecodeAvailable ??
+    (input.isTypeSupported ? false : isDolbyAudioBridgeActive());
+
+  if (UNSUPPORTED_SURROUND_RE.test(combinedText)) {
+    if (/dts/i.test(combinedText)) detected.add('DTS');
+    else detected.add('TrueHD');
+    reasons.push('DTS/TrueHD surround audio is unsupported in built-in Chromium playback');
+  }
+
+  if (DOLBY_AC3_EAC3_RE.test(combinedText) && !dolbySupported) {
     if (/ec-?3|eac-?3/i.test(combinedText)) detected.add('EAC3');
     else if (/ac-?3/i.test(combinedText)) detected.add('AC3');
-    else if (/dts/i.test(combinedText)) detected.add('DTS');
-    else if (/truehd|mlp/i.test(combinedText)) detected.add('TrueHD');
     else detected.add('Dolby Audio');
-    reasons.push('Dolby/DTS surround audio is unsupported in built-in Chromium playback');
+    reasons.push('Dolby surround audio is unsupported in built-in Chromium playback');
   }
 
   const checkUrl = String(input.url || '');
@@ -225,6 +241,7 @@ export class PlayerController {
   private videoListeners: Array<{ event: string; fn: EventListener }> = [];
 
   constructor(opts: PlayerControllerOptions = {}) {
+    installDolbyAudioBridge();
     this.bridge =
       opts.desktopBridge ??
       (typeof window !== 'undefined' ? window.vortixDesktop : undefined);
@@ -252,8 +269,14 @@ export class PlayerController {
 
   public attachVideoElement(video: HTMLVideoElement | null): void {
     if (this.videoEl === video) return;
+    if (this.videoEl) {
+      unregisterDolbyVideoElement(this.videoEl);
+    }
     this.detachVideoListeners();
     this.videoEl = video;
+    if (video) {
+      registerDolbyVideoElement(video);
+    }
   }
 
   public async detectExternalPlayers(forceRefresh = false): Promise<DetectedPlayersResult> {

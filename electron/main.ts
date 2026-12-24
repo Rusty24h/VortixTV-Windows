@@ -24,6 +24,8 @@ import { XtreamService } from './services/xtreamService';
 
 // Prevent Chromium from auto-upgrading http:// IPTV streams behind Cloudflare to https:// (HTTP 521)
 app.commandLine.appendSwitch('disable-features', 'UseDnsHttpsSvcb');
+// Ensure WebAudio (built-in Dolby AC-3/E-AC-3 WASM audio bridge) starts unmuted without gesture suspension
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 const DEV_SERVER_URL = process.env.VORTIX_DEV_URL || 'http://127.0.0.1:5173';
 
