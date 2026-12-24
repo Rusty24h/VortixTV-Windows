@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CircleDot,
   Columns2,
   Expand,
@@ -14,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import type { CatalogItem, DvrRecordingRecord } from '../shared/types/media';
-import type { PortalProfile } from '../shared/types/profile';
+import type { PortalAccountStatus, PortalProfile } from '../shared/types/profile';
 import { getDesktopBridge } from '../core/desktopBridge';
 import { PlayerController } from '../core/playerController';
 
@@ -263,6 +264,7 @@ const MultiViewTile: React.FC<MultiViewTileProps> = ({
 
 interface MultiViewWorkspaceProps {
   profile: PortalProfile | null;
+  accountStatus?: PortalAccountStatus | null;
   channels: CatalogItem[];
   favoriteLiveItems: CatalogItem[];
   initialChannel?: CatalogItem | null;
@@ -276,6 +278,7 @@ interface MultiViewWorkspaceProps {
 
 export const MultiViewWorkspace: React.FC<MultiViewWorkspaceProps> = ({
   profile,
+  accountStatus,
   channels,
   favoriteLiveItems,
   initialChannel,
@@ -350,18 +353,37 @@ export const MultiViewWorkspace: React.FC<MultiViewWorkspaceProps> = ({
 
   const visibleCount = layout === '2x2' ? 4 : 2;
   const activeTileCount = slots.slice(0, visibleCount).filter(Boolean).length;
+  const maxConnections =
+    typeof accountStatus?.maxConnections === 'number' && accountStatus.maxConnections > 0
+      ? accountStatus.maxConnections
+      : null;
+  const [connWarning, setConnWarning] = useState<string>('');
 
-  const assignChannel = useCallback((slotIdx: number, ch: CatalogItem) => {
-    setSlots((prev) => {
-      const next = prev.slice();
-      next[slotIdx] = ch;
-      return next;
-    });
-    setAudioSlot(slotIdx);
-    setMutedAll(false);
-    setPickerSlot(null);
-    setPickerQuery('');
-  }, []);
+  const assignChannel = useCallback(
+    (slotIdx: number, ch: CatalogItem) => {
+      const currentAssigned = slots.slice(0, visibleCount).filter(Boolean).length;
+      const isNewSlot = !slots[slotIdx];
+      if (maxConnections !== null && isNewSlot && currentAssigned + 1 > maxConnections) {
+        setConnWarning(
+          `Portal connection limit warning: your account allows ${maxConnections} simultaneous connection${
+            maxConnections === 1 ? '' : 's'
+          } (${currentAssigned + 1} requested). Extra streams may disconnect on single-connection plans.`
+        );
+      } else {
+        setConnWarning('');
+      }
+      setSlots((prev) => {
+        const next = prev.slice();
+        next[slotIdx] = ch;
+        return next;
+      });
+      setAudioSlot(slotIdx);
+      setMutedAll(false);
+      setPickerSlot(null);
+      setPickerQuery('');
+    },
+    [slots, visibleCount, maxConnections]
+  );
 
   const toggleFullscreen = async () => {
     if (!containerRef.current) return;
@@ -379,8 +401,19 @@ export const MultiViewWorkspace: React.FC<MultiViewWorkspaceProps> = ({
         <div className="flex items-center gap-2.5">
           <LayoutGrid className="w-4 h-4" style={{ color: 'var(--accent-light)' }} />
           <div>
-            <h1 className="text-xs font-bold text-white">
-              Multi-View Live Grid ({activeTileCount}/{visibleCount} active)
+            <h1 className="text-xs font-bold text-white flex items-center gap-2">
+              <span>Multi-View Live Grid ({activeTileCount}/{visibleCount} active)</span>
+              {maxConnections !== null && (
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                    activeTileCount > maxConnections
+                      ? 'bg-amber-500/25 border border-amber-400/50 text-amber-200'
+                      : 'bg-white/10 text-slate-300'
+                  }`}
+                >
+                  Plan Max: {maxConnections} conn
+                </span>
+              )}
             </h1>
             <p className="text-[10px] text-slate-400">
               Click any tile to focus its audio · Concurrent tiles from one portal require a multi-connection plan
@@ -446,6 +479,23 @@ export const MultiViewWorkspace: React.FC<MultiViewWorkspaceProps> = ({
           </button>
         </div>
       </div>
+
+      {connWarning && (
+        <div className="px-4 py-2 bg-amber-950/75 border-b border-amber-400/35 text-xs text-amber-200 flex items-center justify-between gap-2 shrink-0">
+          <span className="inline-flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            {connWarning}
+          </span>
+          <button
+            type="button"
+            onClick={() => setConnWarning('')}
+            className="p-1 rounded hover:bg-white/10 text-amber-200 cursor-pointer"
+            aria-label="Dismiss connection warning"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Grid Canvas + Slide-over Channel Picker */}
       <div className="flex-1 flex min-h-0 relative overflow-hidden p-2.5">

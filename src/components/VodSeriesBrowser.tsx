@@ -10,6 +10,7 @@ import {
   Download,
   ExternalLink,
   Film,
+  Filter,
   Lock,
   Play,
   PlayCircle,
@@ -36,6 +37,10 @@ import {
   isItemLocked,
   type ActivePlaybackMedia,
 } from '../core/desktopBridge';
+import {
+  applyCategoryCuration,
+  getCategoryPrefs,
+} from '../core/catalogManager';
 import {
   findSimilarCatalogItems,
   getSeasonProgressSummary,
@@ -95,6 +100,8 @@ interface VodSeriesBrowserProps {
   onShowToast?: (msg: string) => void;
   onDownloadVod?: (item: CatalogItem) => void;
   onDownloadEpisode?: (series: CatalogItem, ep: SeriesEpisode) => void;
+  catalogPrefsRev?: number;
+  onOpenQuickClean?: () => void;
 }
 
 export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
@@ -129,6 +136,8 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
   onShowToast,
   onDownloadVod,
   onDownloadEpisode,
+  catalogPrefsRev = 0,
+  onOpenQuickClean,
 }) => {
   // Three-state Full-Screen Poster Grid <-> Full-Screen Cinema Details <-> Watch Theater
   const [viewState, setViewState] = useState<'browse' | 'details' | 'watch'>('browse');
@@ -459,10 +468,31 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
     return s;
   }, [categories, settings, parentalUnlocked]);
 
+  const catPrefs = useMemo(
+    () => getCategoryPrefs(profile?.id || 'default', mode),
+    [profile?.id, mode, catalogPrefsRev]
+  );
+
+  const pinnedCatIdSet = useMemo(
+    () => new Set(catPrefs.pinnedCategoryIds),
+    [catPrefs.pinnedCategoryIds]
+  );
+
   const visibleCategories = useMemo(() => {
-    if (!settings.parentalHideLocked) return categories;
-    return categories.filter((c) => !lockedCatIdSet.has(c.id));
-  }, [categories, settings.parentalHideLocked, lockedCatIdSet]);
+    const curated = applyCategoryCuration(categories, catPrefs, {
+      hideEmpty: Boolean(settings.hideEmptyCategories),
+      hideAdult: Boolean(settings.hideAdultCategories),
+    });
+    if (!settings.parentalHideLocked) return curated;
+    return curated.filter((c) => !lockedCatIdSet.has(c.id));
+  }, [
+    categories,
+    catPrefs,
+    settings.hideEmptyCategories,
+    settings.hideAdultCategories,
+    settings.parentalHideLocked,
+    lockedCatIdSet,
+  ]);
 
   const totalPages =
     favoritesOnly || discoveryFilter ? 1 : Math.max(1, Math.ceil(totalItemCount / pageSize));
@@ -1341,10 +1371,24 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
             </option>
             {visibleCategories.map((cat) => (
               <option key={cat.id} value={cat.id} className="bg-slate-900">
+                {pinnedCatIdSet.has(cat.id) ? '📌 ' : ''}
                 {lockedCatIdSet.has(cat.id) ? `🔒 ${cat.name}` : cat.name}
               </option>
             ))}
           </select>
+
+          {onOpenQuickClean && (
+            <button
+              type="button"
+              onClick={onOpenQuickClean}
+              title="Quick Clean & Manage Categories"
+              aria-label="Quick clean categories"
+              className="px-2.5 py-1.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white text-xs inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+            >
+              <Filter className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Quick Clean</span>
+            </button>
+          )}
 
           <button
             type="button"

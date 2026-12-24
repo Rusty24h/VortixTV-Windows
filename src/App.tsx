@@ -22,6 +22,7 @@ import type {
 import type {
   AppSettings,
   FavoriteEntry,
+  PortalAccountStatus,
   PortalProfile,
   WatchHistoryEntry,
 } from './shared/types/profile';
@@ -42,6 +43,7 @@ import { LibraryView } from './components/LibraryView';
 import { LiveTvWorkspace } from './components/LiveTvWorkspace';
 import { MultiViewWorkspace } from './components/MultiViewWorkspace';
 import { PinLockDialog } from './components/PinLockDialog';
+import { QuickCleanModal } from './components/QuickCleanModal';
 import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
 import { TitleBar } from './components/TitleBar';
@@ -195,6 +197,12 @@ export const App: React.FC = () => {
   const [channelDrawerOpen, setChannelDrawerOpen] = useState(false);
   const [episodesDrawerOpen, setEpisodesDrawerOpen] = useState(false);
   const [playbackEndedNonce, setPlaybackEndedNonce] = useState(0);
+  const [quickCleanKind, setQuickCleanKind] = useState<'live' | 'vod' | 'series' | null>(null);
+  const [catalogPrefsRev, setCatalogPrefsRev] = useState(0);
+  const [accountStatusByProfile, setAccountStatusByProfile] = useState<
+    Record<string, PortalAccountStatus>
+  >({});
+  const [mergedLiveChannels, setMergedLiveChannels] = useState<CatalogItem[] | null>(null);
   const [pendingMediaSelection, setPendingMediaSelection] = useState<{
     item: CatalogItem;
     autoPlay: boolean;
@@ -351,6 +359,96 @@ export const App: React.FC = () => {
     () => profiles.find((p) => p.id === activeProfileId) || null,
     [profiles, activeProfileId]
   );
+
+  const activeAccountStatus = activeProfileId ? accountStatusByProfile[activeProfileId] || null : null;
+
+  // Fetch Portal Account Status (expiry date, active/max connections) on profile activation
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge || !activeProfile || activeProfile.type === 'm3u') return;
+    const existing = accountStatusByProfile[activeProfile.id];
+    if (existing && Date.now() - existing.checkedAt < 10 * 60_000) return;
+
+    let cancelled = false;
+    const run = async () => {
+      try {
+        if (activeProfile.type === 'xtream') {
+          const auth = await bridge.xtream.authenticate(activeProfile);
+          if (cancelled) return;
+          setAccountStatusByProfile((prev) => ({
+            ...prev,
+            [activeProfile.id]: {
+              profileId: activeProfile.id,
+              provider: 'xtream',
+              status: auth.status,
+              expDate: auth.expDate,
+              activeCons: auth.activeCons,
+              maxConnections: auth.maxConnections,
+              checkedAt: Date.now(),
+            },
+          }));
+        } else if (activeProfile.type === 'stalker') {
+          const auth = await bridge.stalker.authenticate(activeProfile);
+          if (cancelled) return;
+          setAccountStatusByProfile((prev) => ({
+            ...prev,
+            [activeProfile.id]: {
+              profileId: activeProfile.id,
+              provider: 'stalker',
+              status: 'Active',
+              expDate: auth.expiry,
+              maxConnections: 1,
+              checkedAt: Date.now(),
+            },
+          }));
+        }
+      } catch {
+        // non-fatal status check
+      }
+    };
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeProfile, accountStatusByProfile]);
+
+  // Merged Multi-Playlist Live View: combines indexed Live channels across all profiles when toggled ON
+  useEffect(() => {
+    if (!settings.mergedLivePlaylists || profiles.length < 2) {
+      setMergedLiveChannels(null);
+      return;
+    }
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    let cancelled = false;
+    const loadMerged = async () => {
+      const combined: CatalogItem[] = [];
+      for (const prof of profiles) {
+        const page = await bridge.catalog
+          .queryPage({
+            profileId: prof.id,
+            kind: 'live',
+            offset: 0,
+            limit: 1200,
+          })
+          .catch(() => ({ items: [] as CatalogItem[] }));
+        for (const ch of page.items || []) {
+          combined.push({
+            ...ch,
+            sourceProfileId: prof.id,
+            sourceProfileName: prof.name,
+          });
+        }
+      }
+      if (!cancelled) {
+        setMergedLiveChannels(combined);
+      }
+    };
+    void loadMerged();
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.mergedLivePlaylists, profiles]);
 
   const refreshDetectedPlayers = useCallback(async () => {
     const bridge = getDesktopBridge();
@@ -842,12 +940,14 @@ export const App: React.FC = () => {
         streamType?: 'itv' | 'vod' | 'series';
         seriesNum?: number;
         multiView?: boolean;
+        profileOverride?: PortalProfile;
       }
     ) => {
       const bridge = getDesktopBridge();
+      const targetProfile = item.profileOverride || activeProfile;
       let finalUrl = rawUrl;
-      if (bridge && activeProfile?.type === 'stalker' && item.cmd) {
-        const created = await bridge.stalker.createLink(activeProfile, {
+      if (bridge && targetProfile?.type === 'stalker' && item.cmd) {
+        const created = await bridge.stalker.createLink(targetProfile, {
           cmd: item.cmd,
           streamType: item.streamType || (item.isLive ? 'itv' : 'vod'),
           seriesNum: item.seriesNum,
@@ -860,12 +960,12 @@ export const App: React.FC = () => {
         url: finalUrl,
         kind: item.drmMeta?.manifestType === 'mpd' ? 'dash' : 'stream',
         headers: item.drmMeta?.streamHeaders,
-        userAgent: item.drmMeta?.userAgent || activeProfile?.userAgent,
-        referer: activeProfile?.httpReferer,
-        magModel: activeProfile?.magModel,
-        profileId: activeProfile?.id,
-        portal: activeProfile?.portal,
-        mac: activeProfile?.mac,
+        userAgent: item.drmMeta?.userAgent || targetProfile?.userAgent,
+        referer: targetProfile?.httpReferer,
+        magModel: targetProfile?.magModel,
+        profileId: targetProfile?.id,
+        portal: targetProfile?.portal,
+        mac: targetProfile?.mac,
         cmd: item.cmd,
         streamType: item.streamType,
         live: item.isLive,
@@ -1062,11 +1162,15 @@ export const App: React.FC = () => {
       if (prevCh && prevCh.id !== channel.id) {
         setPreviousLiveChannel(prevCh);
       }
+      const ownerProfile = channel.sourceProfileId
+        ? profiles.find((p) => p.id === channel.sourceProfileId) || undefined
+        : undefined;
       const { proxyUrl, originalUrl } = await resolveStreamToProxy(channel.cmd, {
         drmMeta: channel.drmMeta,
         isLive: true,
         cmd: channel.cmd,
         streamType: 'itv',
+        profileOverride: ownerProfile,
       });
       const nowProg = nowNextByChannel[channel.id]?.now;
       recordWatchHistoryEntry({
@@ -1390,6 +1494,7 @@ export const App: React.FC = () => {
       <TitleBar
         profiles={profiles}
         activeProfileId={activeProfileId}
+        accountStatus={activeAccountStatus}
         onSelectProfile={(id) => void handleSelectProfile(id)}
         onOpenCommandPalette={() => setCommandPaletteOpen(true)}
         onOpenEpgGrid={() => setEpgGridOpen(true)}
@@ -1455,8 +1560,19 @@ export const App: React.FC = () => {
               favoriteLiveItems={favoriteLiveItems}
               onToggleFavorite={(item) => void handleToggleFavorite(item)}
               categories={categories.live}
-              channels={liveChannels}
-              totalChannelCount={liveTotalCount || catalogCounts.live}
+              channels={
+                settings.mergedLivePlaylists && mergedLiveChannels
+                  ? mergedLiveChannels.filter((c) => {
+                      const q = liveFilter.query.trim().toLowerCase();
+                      return !q || c.name.toLowerCase().includes(q);
+                    })
+                  : liveChannels
+              }
+              totalChannelCount={
+                settings.mergedLivePlaylists && mergedLiveChannels
+                  ? mergedLiveChannels.length
+                  : liveTotalCount || catalogCounts.live
+              }
               selectedCategoryId={liveFilter.categoryId}
               searchQuery={liveFilter.query}
               onFilterChange={(next) => {
@@ -1488,6 +1604,22 @@ export const App: React.FC = () => {
                 )
               }
               epgOffsetHours={activeProfile?.epgOffsetHours || 0}
+              profileCount={profiles.length}
+              catalogPrefsRev={catalogPrefsRev}
+              onOpenQuickClean={() => setQuickCleanKind('live')}
+              onToggleMergedPlaylists={() => {
+                const nextVal = !settings.mergedLivePlaylists;
+                const bridge = getDesktopBridge();
+                setSettings((s) => ({ ...s, mergedLivePlaylists: nextVal }));
+                if (bridge) {
+                  void bridge.profiles.updateSettings({ mergedLivePlaylists: nextVal });
+                }
+                showToast(
+                  nextVal
+                    ? `Merged Live View enabled across ${profiles.length} profiles.`
+                    : 'Switched back to active profile Live TV.'
+                );
+              }}
             />
           )}
 
@@ -1551,12 +1683,15 @@ export const App: React.FC = () => {
               onShowToast={showToast}
               onDownloadVod={(item) => void handleDownloadVod(item)}
               onDownloadEpisode={(s, ep) => void handleDownloadEpisode(s, ep)}
+              catalogPrefsRev={catalogPrefsRev}
+              onOpenQuickClean={() => setQuickCleanKind(activeTab)}
             />
           )}
 
           {activeTab === 'multiview' && (
             <MultiViewWorkspace
               profile={activeProfile}
+              accountStatus={activeAccountStatus}
               channels={liveChannels}
               favoriteLiveItems={favoriteLiveItems}
               initialChannel={activeMedia?.sourceChannel || null}
@@ -1861,6 +1996,24 @@ export const App: React.FC = () => {
           setSettingsOpen(false);
           requestParentalUnlock();
         }}
+      />
+
+      {/* Quick Clean & Category Manager Modal (Group 3) */}
+      <QuickCleanModal
+        open={quickCleanKind !== null}
+        onClose={() => setQuickCleanKind(null)}
+        profileId={activeProfileId || 'default'}
+        initialKind={quickCleanKind || 'live'}
+        categoriesByKind={categories}
+        settings={settings}
+        onUpdateSettings={(patch) => {
+          const bridge = getDesktopBridge();
+          setSettings((s) => ({ ...s, ...patch }));
+          if (bridge) {
+            void bridge.profiles.updateSettings(patch).then((saved) => setSettings(saved));
+          }
+        }}
+        onPrefsChanged={() => setCatalogPrefsRev((r) => r + 1)}
       />
 
       {/* Parental Control PIN Prompt Dialog */}

@@ -6,9 +6,12 @@ import {
   Clock,
   Copy,
   ExternalLink,
+  Filter,
   GanttChart,
+  Layers,
   Link2,
   Lock,
+  Pencil,
   Play,
   RotateCcw,
   Search,
@@ -27,12 +30,21 @@ import type { EpgNowNextEntry } from '../shared/types/ipc';
 import type { ExternalPlayerKind } from '../shared/types/playback';
 import type { AppSettings, PortalProfile } from '../shared/types/profile';
 import {
+  applyCategoryCuration,
+  applyChannelOverridesToList,
+  deduplicateQualityChannels,
+  getCategoryPrefs,
+  getChannelOverrides,
+  listCustomGroups,
+} from '../core/catalogManager';
+import {
   formatClockTime,
   getDesktopBridge,
   isCategoryLocked,
   isItemLocked,
   type ActivePlaybackMedia,
 } from '../core/desktopBridge';
+import { ChannelEditorModal } from './ChannelEditorModal';
 
 interface LiveTvWorkspaceProps {
   profile: PortalProfile | null;
@@ -59,6 +71,10 @@ interface LiveTvWorkspaceProps {
   recordingChannelIds?: Set<string>;
   onMappingsChanged: () => void;
   epgOffsetHours: number;
+  profileCount?: number;
+  catalogPrefsRev?: number;
+  onOpenQuickClean?: () => void;
+  onToggleMergedPlaylists?: () => void;
 }
 
 const ROW_HEIGHT = 56;
@@ -89,8 +105,15 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
   recordingChannelIds,
   onMappingsChanged,
   epgOffsetHours,
+  profileCount = 1,
+  catalogPrefsRev = 0,
+  onOpenQuickClean,
+  onToggleMergedPlaylists,
 }) => {
   const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [channelEditRev, setChannelEditRev] = useState(0);
+  const [editingChannel, setEditingChannel] = useState<CatalogItem | null>(null);
+  const [channelEditorOpen, setChannelEditorOpen] = useState(false);
   // Independent channel sidebar width (separate from main app Sidebar)
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     const saved = Number(localStorage.getItem('vtx_live_sidebar_w') || 310);
@@ -196,12 +219,17 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
       }
 
       if (epgId) {
+        const chOverride = getChannelOverrides(profileId)[chKey];
+        const effectiveOffset =
+          typeof chOverride?.epgOffsetHours === 'number'
+            ? chOverride.epgOffsetHours
+            : epgOffsetHours;
         const xmlProgs = await bridge.epg
           .getPrograms({
             epgChannelId: epgId,
             fromSec: nowSec - 24 * 3600,
             toSec: nowSec + 10 * 3600,
-            offsetHours: epgOffsetHours,
+            offsetHours: effectiveOffset,
           })
           .catch(() => []);
         if (!cancelled && xmlProgs.length > 0) {
@@ -246,25 +274,80 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
     return s;
   }, [categories, settings, parentalUnlocked]);
 
+  const catPrefs = useMemo(
+    () => getCategoryPrefs(profileId, 'live'),
+    [profileId, catalogPrefsRev]
+  );
+
+  const pinnedCatIdSet = useMemo(
+    () => new Set(catPrefs.pinnedCategoryIds),
+    [catPrefs.pinnedCategoryIds]
+  );
+
+  const customGroups = useMemo(
+    () => listCustomGroups(profileId),
+    [profileId, channelEditRev, catalogPrefsRev]
+  );
+
+  const channelOverrides = useMemo(
+    () => getChannelOverrides(profileId),
+    [profileId, channelEditRev]
+  );
+
   const visibleCategories = useMemo(() => {
-    if (!settings.parentalHideLocked) return categories;
-    return categories.filter((c) => !lockedCatIdSet.has(c.id));
-  }, [categories, settings.parentalHideLocked, lockedCatIdSet]);
+    const curated = applyCategoryCuration(categories, catPrefs, {
+      hideEmpty: Boolean(settings.hideEmptyCategories),
+      hideAdult: Boolean(settings.hideAdultCategories),
+    });
+    if (!settings.parentalHideLocked) return curated;
+    return curated.filter((c) => !lockedCatIdSet.has(c.id));
+  }, [
+    categories,
+    catPrefs,
+    settings.hideEmptyCategories,
+    settings.hideAdultCategories,
+    settings.parentalHideLocked,
+    lockedCatIdSet,
+  ]);
 
   const filteredChannels = useMemo(() => {
-    const base = favoritesOnly
-      ? favoriteLiveItems.filter((c) => {
-          const q = searchQuery.trim().toLowerCase();
-          return !q || c.name.toLowerCase().includes(q);
-        })
-      : channels;
+    let base: CatalogItem[];
+    if (selectedCategoryId.startsWith('__cg_')) {
+      const grpId = selectedCategoryId.slice(5);
+      const grp = customGroups.find((g) => g.id === grpId);
+      const idSet = new Set(grp?.channelIds || []);
+      const q = searchQuery.trim().toLowerCase();
+      base = channels.filter(
+        (c) => idSet.has(c.id) && (!q || c.name.toLowerCase().includes(q))
+      );
+    } else if (favoritesOnly) {
+      base = favoriteLiveItems.filter((c) => {
+        const q = searchQuery.trim().toLowerCase();
+        return !q || c.name.toLowerCase().includes(q);
+      });
+    } else {
+      const hiddenCatSet = new Set(catPrefs.hiddenCategoryIds);
+      base =
+        selectedCategoryId === '*' && hiddenCatSet.size > 0
+          ? channels.filter((c) => !hiddenCatSet.has(c.categoryId))
+          : channels;
+    }
+
+    base = applyChannelOverridesToList(base, channelOverrides);
+    if (settings.dedupChannelsEnabled) {
+      base = deduplicateQualityChannels(base);
+    }
     if (!settings.parentalHideLocked) return base;
     return base.filter((c) => !isItemLocked(c, settings, parentalUnlocked, lockedCatIdSet));
   }, [
+    selectedCategoryId,
+    customGroups,
     favoritesOnly,
     favoriteLiveItems,
     searchQuery,
     channels,
+    catPrefs.hiddenCategoryIds,
+    channelOverrides,
     settings,
     parentalUnlocked,
     lockedCatIdSet,
@@ -381,14 +464,53 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
               className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg text-xs bg-white/5 border border-white/10 text-slate-100 focus:outline-none focus:border-blue-400"
             >
               <option value="*" className="bg-slate-900">
-                All Categories ({totalChannelCount.toLocaleString()})
+                {settings.mergedLivePlaylists
+                  ? `All Portals (${channels.length.toLocaleString()})`
+                  : `All Categories (${totalChannelCount.toLocaleString()})`}
               </option>
+              {customGroups.map((grp) => (
+                <option key={`cg_${grp.id}`} value={`__cg_${grp.id}`} className="bg-slate-900">
+                  ★ {grp.name} ({grp.channelIds.length})
+                </option>
+              ))}
               {visibleCategories.map((cat) => (
                 <option key={cat.id} value={cat.id} className="bg-slate-900">
+                  {pinnedCatIdSet.has(cat.id) ? '📌 ' : ''}
                   {lockedCatIdSet.has(cat.id) ? `🔒 ${cat.name}` : cat.name}
                 </option>
               ))}
             </select>
+            {onOpenQuickClean && (
+              <button
+                type="button"
+                onClick={onOpenQuickClean}
+                title="Quick Clean & Manage Categories"
+                aria-label="Quick clean categories"
+                className="p-1.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white shrink-0 cursor-pointer"
+              >
+                <Filter className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {profileCount > 1 && onToggleMergedPlaylists && (
+              <button
+                type="button"
+                onClick={onToggleMergedPlaylists}
+                title={
+                  settings.mergedLivePlaylists
+                    ? 'Merged Multi-Playlist Live View: ON (Click for active profile only)'
+                    : 'Merge Live TV channels across all profiles'
+                }
+                aria-label="Toggle merged playlists"
+                aria-pressed={Boolean(settings.mergedLivePlaylists)}
+                className={`p-1.5 rounded-lg border shrink-0 cursor-pointer transition-colors ${
+                  settings.mergedLivePlaylists
+                    ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+                    : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -518,6 +640,19 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
                               />
                             )}
                             <span className="text-xs font-medium truncate">{ch.name}</span>
+                            {ch.cmds && ch.cmds.length > 1 && (
+                              <span
+                                title={`${ch.cmds.length} merged quality backup streams (right-click to switch)`}
+                                className="px-1 rounded text-[9px] font-mono bg-blue-500/20 text-blue-200 shrink-0"
+                              >
+                                {ch.cmds.length}x
+                              </span>
+                            )}
+                            {ch.sourceProfileName && settings.mergedLivePlaylists && (
+                              <span className="px-1 rounded text-[9px] bg-cyan-500/20 text-cyan-200 truncate max-w-[60px] shrink-0">
+                                {ch.sourceProfileName}
+                              </span>
+                            )}
                             {hasCatchup && (
                               <span
                                 title={`TV Archive / Catch-Up${ch.catchupDays ? ` (${ch.catchupDays}d)` : ''}`}
@@ -825,6 +960,44 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
           <button
             type="button"
             onClick={() => {
+              setEditingChannel(ctxMenu.channel);
+              setChannelEditorOpen(true);
+              setCtxMenu(null);
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-slate-200 hover:bg-white/10 cursor-pointer"
+          >
+            <Pencil className="w-3.5 h-3.5" /> Edit Channel / Custom Groups…
+          </button>
+          {ctxMenu.channel.cmds && ctxMenu.channel.cmds.length > 1 && (
+            <div className="pt-1 mt-1 border-t border-white/10 space-y-0.5">
+              <div className="px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-400">
+                Quality / Backup Links ({ctxMenu.channel.cmds.length})
+              </div>
+              {ctxMenu.channel.cmds.slice(0, 4).map((lnk, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => {
+                    attemptPlayChannel(
+                      {
+                        ...ctxMenu.channel,
+                        cmd: lnk.cmd,
+                        drmMeta: lnk.drmMeta || ctxMenu.channel.drmMeta,
+                      },
+                      'web'
+                    );
+                    setCtxMenu(null);
+                  }}
+                  className="w-full text-left px-2.5 py-1 rounded-lg text-[11px] text-cyan-200 hover:bg-white/10 truncate cursor-pointer"
+                >
+                  {lnk.label || `Stream #${idx + 1}`}
+                </button>
+              ))}
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => {
               const existing = mappingByKey.get(ctxMenu.channel.id);
               setManualEpgInput(existing?.epgChannelId || ctxMenu.channel.epgChannelId || '');
               setMapTargetChannel(ctxMenu.channel);
@@ -918,6 +1091,13 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
           </div>
         </div>
       )}
+      <ChannelEditorModal
+        open={channelEditorOpen}
+        onClose={() => setChannelEditorOpen(false)}
+        profileId={profileId}
+        channel={editingChannel}
+        onChanged={() => setChannelEditRev((r) => r + 1)}
+      />
     </div>
   );
 };

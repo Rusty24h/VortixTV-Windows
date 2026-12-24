@@ -76,6 +76,10 @@ const DEFAULT_SETTINGS: AppSettings = {
   subtitleOffsetSec: 0,
   dualSubtitlesEnabled: false,
   openSubtitlesAutoFetch: false,
+  hideEmptyCategories: false,
+  hideAdultCategories: false,
+  dedupChannelsEnabled: false,
+  mergedLivePlaylists: false,
 };
 
 const VALID_THEMES = new Set<ThemeAccent>(['blue', 'purple', 'cyan', 'green', 'red', 'amber', 'rose']);

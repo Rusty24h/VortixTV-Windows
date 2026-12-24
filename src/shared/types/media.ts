@@ -85,6 +85,8 @@ export interface CatalogItem {
   catchupSource?: string;
   drmMeta?: DrmMeta;
   seasons?: SeriesSeason[];
+  sourceProfileId?: string;
+  sourceProfileName?: string;
 }
 
 export interface CatalogCategory {

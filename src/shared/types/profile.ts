@@ -73,6 +73,20 @@ export interface AppSettings {
   dualSubtitlesEnabled?: boolean;
   openSubtitlesApiKey?: string;
   openSubtitlesAutoFetch?: boolean;
+  hideEmptyCategories?: boolean;
+  hideAdultCategories?: boolean;
+  dedupChannelsEnabled?: boolean;
+  mergedLivePlaylists?: boolean;
+}
+
+export interface PortalAccountStatus {
+  profileId: string;
+  provider: 'xtream' | 'stalker' | 'm3u';
+  status?: string;
+  expDate?: string;
+  activeCons?: number;
+  maxConnections?: number;
+  checkedAt: number;
 }
 
 export interface FavoriteEntry {
