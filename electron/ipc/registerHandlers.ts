@@ -83,6 +83,7 @@ export interface BackendServices {
 }
 
 const ALLOWED_EXTERNAL_HOSTS = new Set([
+  'github.com',
   'youtube.com',
   'www.youtube.com',
   'youtu.be',

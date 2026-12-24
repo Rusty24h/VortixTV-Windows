@@ -64,7 +64,12 @@ import {
 } from '../assets/profileAvatars';
 import { getChannelOverrides, saveChannelOverride } from '../core/catalogManager';
 import { AvatarPickerModal } from './AvatarPickerModal';
-import { formatRelativeTime, getDesktopBridge, type SettingsTabId } from '../core/desktopBridge';
+import {
+  formatBytes,
+  formatRelativeTime,
+  getDesktopBridge,
+  type SettingsTabId,
+} from '../core/desktopBridge';
 import { buildSubtitleCueStyle } from '../core/subtitleEngine';
 import {
   applyRendererBackupExtras,
@@ -543,16 +548,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       {open && (
       <div className="flex flex-col h-full">
         {/* Header */}
-        <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between">
-          <h1 id="settings-modal-title" className="text-sm font-bold text-white">
+        <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between gap-4 min-w-0">
+          <h1 id="settings-modal-title" className="text-sm font-bold text-white shrink-0">
             VortixTV Settings
           </h1>
-          <div className="flex items-center gap-3">
-            {statusMsg && <span className="text-xs text-emerald-400">{statusMsg}</span>}
+          <div className="flex items-center gap-3 min-w-0">
+            {statusMsg && (
+              <span
+                className="text-xs text-emerald-400 truncate max-w-[360px]"
+                title={statusMsg}
+              >
+                {statusMsg}
+              </span>
+            )}
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer"
+              className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer shrink-0"
               aria-label="Close Settings"
             >
               <X className="w-4 h-4" />
@@ -591,7 +603,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </nav>
 
           {/* Tab Body */}
-          <div className="flex-1 overflow-y-auto vtx-scroll p-5 space-y-5">
+          <div className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden vtx-scroll p-5 space-y-5">
             {activeTab === 'profiles' && (
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
@@ -2030,22 +2042,50 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
 
             {activeTab === 'system' && (
-              <div className="space-y-5">
-                {/* 1. In-App Auto-Updater */}
-                <div className="p-4 rounded-xl border border-white/10 bg-white/5 space-y-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <h2 className="text-sm font-semibold text-white flex items-center gap-2">
-                        <ArrowDownToLine className="w-4 h-4" style={{ color: 'var(--accent-light)' }} />
-                        VortixTV Software Updates
-                      </h2>
-                      <p className="text-xs text-slate-400 mt-0.5">
+              <div className="space-y-5 min-w-0">
+                {/* 1. In-App Auto-Updater (IPTVnator-style GitHub Releases + NSIS Self-Update) */}
+                <div className="p-4 rounded-xl border border-white/10 bg-white/5 space-y-3 min-w-0 overflow-hidden">
+                  <div className="flex items-start justify-between gap-3 min-w-0">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+                          <ArrowDownToLine className="w-4 h-4 shrink-0" style={{ color: 'var(--accent-light)' }} />
+                          VortixTV Software Updates
+                        </h2>
+                        {effectiveUpdaterStatus?.state === 'not-available' && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/20 text-emerald-300">
+                            Up to Date
+                          </span>
+                        )}
+                        {effectiveUpdaterStatus?.state === 'available' && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-500/25 text-blue-200">
+                            v{effectiveUpdaterStatus.availableVersion} Available
+                          </span>
+                        )}
+                        {effectiveUpdaterStatus?.state === 'downloaded' && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/25 text-emerald-200">
+                            Ready to Install
+                          </span>
+                        )}
+                        {effectiveUpdaterStatus?.state === 'error' && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/20 text-amber-300">
+                            Check Failed
+                          </span>
+                        )}
+                      </div>
+                      <p
+                        className={`text-xs mt-1 break-words leading-relaxed ${
+                          effectiveUpdaterStatus?.state === 'error'
+                            ? 'text-amber-200/90'
+                            : 'text-slate-400'
+                        }`}
+                      >
                         {effectiveUpdaterStatus?.message ||
                           'Check GitHub Releases for new Windows builds and install automatically.'}
                       </p>
                     </div>
                     <span className="px-2.5 py-1 rounded-full text-[11px] font-mono bg-white/10 text-slate-200 shrink-0">
-                      v{effectiveUpdaterStatus?.currentVersion || '1.0.0'}
+                      v{effectiveUpdaterStatus?.currentVersion || '1.1.0'}
                     </span>
                   </div>
 
@@ -2056,11 +2096,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         max={100}
                         className="w-full h-2 rounded overflow-hidden accent-blue-500"
                       />
-                      <div className="text-[11px] font-mono text-slate-400">
-                        {Math.round(effectiveUpdaterStatus.progressPct ?? 0)}%
+                      <div className="flex items-center justify-between text-[11px] font-mono text-slate-400">
+                        <span>{Math.round(effectiveUpdaterStatus.progressPct ?? 0)}%</span>
+                        {effectiveUpdaterStatus.transferredBytes &&
+                        effectiveUpdaterStatus.totalBytes ? (
+                          <span>
+                            {formatBytes(effectiveUpdaterStatus.transferredBytes)} /{' '}
+                            {formatBytes(effectiveUpdaterStatus.totalBytes)}
+                            {effectiveUpdaterStatus.bytesPerSecond
+                              ? ` · ${formatBytes(effectiveUpdaterStatus.bytesPerSecond)}/s`
+                              : ''}
+                          </span>
+                        ) : null}
                       </div>
                     </div>
                   )}
+
+                  {effectiveUpdaterStatus?.releaseNotes &&
+                    (effectiveUpdaterStatus.state === 'available' ||
+                      effectiveUpdaterStatus.state === 'downloaded') && (
+                      <div className="p-2.5 rounded-lg bg-black/35 border border-white/10 max-h-28 overflow-y-auto vtx-scroll text-[11px] text-slate-300 whitespace-pre-wrap break-words">
+                        {effectiveUpdaterStatus.releaseNotes}
+                      </div>
+                    )}
 
                   <div className="flex flex-wrap items-center gap-2">
                     <button
@@ -2071,7 +2129,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         if (!bridge) return;
                         const st = await bridge.updater.check();
                         setLocalUpdaterStatus(st);
-                        setStatusMsg(st.message || 'Checked for updates.');
+                        setStatusMsg(
+                          st.state === 'error'
+                            ? 'Update check failed — see details below.'
+                            : st.message || 'Checked for updates.'
+                        );
                       }}
                       className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
                       style={{ background: 'var(--accent-primary)' }}
@@ -2084,19 +2146,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       Check for Updates
                     </button>
 
-                    {effectiveUpdaterStatus?.state === 'available' && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const res = await getDesktopBridge()?.updater.download();
-                          if (res && !res.ok && res.error) setStatusMsg(res.error);
-                        }}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
-                      >
-                        <Download className="w-3.5 h-3.5" /> Download v
-                        {effectiveUpdaterStatus.availableVersion}
-                      </button>
-                    )}
+                    {effectiveUpdaterStatus?.state === 'available' &&
+                      effectiveUpdaterStatus.supportedSelfUpdate && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await getDesktopBridge()?.updater.download();
+                            if (res && !res.ok && res.error) setStatusMsg(res.error);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" /> Download v
+                          {effectiveUpdaterStatus.availableVersion}
+                        </button>
+                      )}
 
                     {effectiveUpdaterStatus?.state === 'downloaded' && (
                       <button
@@ -2107,6 +2170,50 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <Check className="w-3.5 h-3.5" /> Restart &amp; Install
                       </button>
                     )}
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void getDesktopBridge()?.app.openExternal(
+                          effectiveUpdaterStatus?.releaseUrl ||
+                            'https://github.com/Rusty24h/VortixTV-Windows/releases'
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-white/10 hover:bg-white/15 text-slate-200 cursor-pointer"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" /> Open Releases Page
+                    </button>
+                  </div>
+
+                  <div className="pt-2.5 border-t border-white/10 space-y-2.5">
+                    <label className="flex items-center justify-between gap-2 text-xs text-slate-200 cursor-pointer">
+                      <span>Check for updates automatically on startup</span>
+                      <input
+                        type="checkbox"
+                        checked={settings.checkUpdatesOnStartup !== false}
+                        onChange={(e) =>
+                          void onUpdateSettings({ checkUpdatesOnStartup: e.target.checked })
+                        }
+                        className="w-4 h-4 accent-blue-500 cursor-pointer"
+                      />
+                    </label>
+
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-medium text-slate-300 block">
+                        GitHub Token (Optional — only needed while repo is Private)
+                      </label>
+                      <input
+                        type="password"
+                        value={settings.githubUpdateToken || ''}
+                        onChange={(e) =>
+                          void onUpdateSettings({
+                            githubUpdateToken: e.target.value.trim() || undefined,
+                          })
+                        }
+                        placeholder="github_pat_... (leave empty for public repositories)"
+                        className="w-full px-3 py-1.5 rounded-lg text-xs font-mono bg-black/40 border border-white/15 text-white placeholder:text-slate-500"
+                      />
+                    </div>
                   </div>
                 </div>
 

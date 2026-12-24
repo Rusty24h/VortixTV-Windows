@@ -254,6 +254,7 @@ export const App: React.FC = () => {
   const [profilePickerOpen, setProfilePickerOpen] = useState(false);
   const [settingsEditProfile, setSettingsEditProfile] = useState<PortalProfile | null>(null);
   const [updaterStatus, setUpdaterStatus] = useState<AutoUpdateStatus | null>(null);
+  const [updateBannerDismissedVer, setUpdateBannerDismissedVer] = useState<string>('');
   const startupModeHandledRef = useRef(false);
   const [epgReminders, setEpgReminders] = useState<EpgReminder[]>(() => listEpgReminders());
   const [scheduledDvrJobs, setScheduledDvrJobs] = useState<ScheduledDvrJob[]>(() =>
@@ -2499,6 +2500,74 @@ export const App: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* IPTVnator-style Floating Update Notification Card */}
+      {updaterStatus &&
+        (updaterStatus.state === 'available' || updaterStatus.state === 'downloaded') &&
+        updaterStatus.availableVersion &&
+        updateBannerDismissedVer !== `${updaterStatus.state}:${updaterStatus.availableVersion}` && (
+          <div
+            role="status"
+            className="fixed bottom-14 right-4 z-50 w-80 rounded-2xl border border-emerald-400/45 bg-[#0b1022]/95 backdrop-blur-xl shadow-2xl p-3.5 space-y-2.5"
+          >
+            <div className="space-y-0.5">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                {updaterStatus.state === 'downloaded'
+                  ? `Update Ready · v${updaterStatus.availableVersion}`
+                  : `New Update Available · v${updaterStatus.availableVersion}`}
+              </div>
+              <div className="text-xs text-slate-200 leading-snug">
+                {updaterStatus.message ||
+                  `VortixTV v${updaterStatus.availableVersion} is available.`}
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              {updaterStatus.state === 'downloaded' ? (
+                <button
+                  type="button"
+                  onClick={() => void getDesktopBridge()?.updater.install()}
+                  className="flex-1 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+                >
+                  Restart &amp; Install
+                </button>
+              ) : updaterStatus.supportedSelfUpdate ? (
+                <button
+                  type="button"
+                  onClick={() => void getDesktopBridge()?.updater.download()}
+                  className="flex-1 py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer"
+                  style={{ background: 'var(--accent-primary)' }}
+                >
+                  Download Now
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void getDesktopBridge()?.app.openExternal(
+                      updaterStatus.releaseUrl ||
+                        'https://github.com/Rusty24h/VortixTV-Windows/releases'
+                    )
+                  }
+                  className="flex-1 py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer"
+                  style={{ background: 'var(--accent-primary)' }}
+                >
+                  Download Release
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() =>
+                  setUpdateBannerDismissedVer(
+                    `${updaterStatus.state}:${updaterStatus.availableVersion || ''}`
+                  )
+                }
+                className="px-3 py-1.5 rounded-lg text-xs text-slate-300 bg-white/10 hover:bg-white/20 cursor-pointer"
+              >
+                Later
+              </button>
+            </div>
+          </div>
+        )}
 
       {/* Toast Notification */}
       {toast && (

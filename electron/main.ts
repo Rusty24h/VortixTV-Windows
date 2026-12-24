@@ -4,9 +4,9 @@ import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, powerSaveBlocker, screen, session, shell } from 'electron';
 import { autoUpdater } from 'electron-updater';
 import type { ExternalPlaybackStateEvent } from '../src/shared/types/playback';
-import type { AutoUpdateStatus } from '../src/shared/types/profile';
 import { IPC_CHANNELS } from './ipc/channels';
 import { getWindowStateSnapshot, registerIpcHandlers } from './ipc/registerHandlers';
+import { AppUpdateService, type ElectronUpdaterLike } from './services/appUpdateService';
 import { CatalogIndexClient } from './services/catalogIndexClient';
 import { DvrRecorderService } from './services/dvrRecorder';
 import { EpgMappingStore } from './services/epgMappingStore';
@@ -335,106 +335,26 @@ if (!singleInstanceLock) {
     });
     await localProxy.start();
 
-    let updaterStatus: AutoUpdateStatus = {
-      state: app.isPackaged ? 'idle' : 'dev-mode',
+    const appUpdateService = new AppUpdateService({
       currentVersion: app.getVersion(),
-      message: app.isPackaged
-        ? 'Ready to check GitHub Releases for updates.'
-        : 'Running unpacked dev build — auto-updater activates in packaged installers.',
-    };
-
-    const publishUpdaterStatus = (patch: Partial<AutoUpdateStatus>) => {
-      updaterStatus = {
-        ...updaterStatus,
-        ...patch,
-        currentVersion: app.getVersion(),
-      };
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send(IPC_CHANNELS.UPDATER_STATUS_CHANGED, updaterStatus);
-      }
-    };
-
-    autoUpdater.autoDownload = false;
-    autoUpdater.autoInstallOnAppQuit = false;
-    autoUpdater.on('checking-for-update', () => {
-      publishUpdaterStatus({ state: 'checking', message: 'Checking GitHub Releases…' });
-    });
-    autoUpdater.on('update-available', (info) => {
-      publishUpdaterStatus({
-        state: 'available',
-        availableVersion: info.version,
-        releaseNotes: typeof info.releaseNotes === 'string' ? info.releaseNotes : undefined,
-        message: `Update v${info.version} is available.`,
-      });
-    });
-    autoUpdater.on('update-not-available', () => {
-      publishUpdaterStatus({
-        state: 'not-available',
-        message: `VortixTV v${app.getVersion()} is up to date.`,
-      });
-    });
-    autoUpdater.on('download-progress', (p) => {
-      publishUpdaterStatus({
-        state: 'downloading',
-        progressPct: Math.round(p.percent * 10) / 10,
-        bytesPerSecond: p.bytesPerSecond,
-        message: `Downloading update (${Math.round(p.percent)}%)…`,
-      });
-    });
-    autoUpdater.on('update-downloaded', (info) => {
-      publishUpdaterStatus({
-        state: 'downloaded',
-        availableVersion: info.version,
-        progressPct: 100,
-        message: `v${info.version} downloaded — restart VortixTV to install.`,
-      });
-    });
-    autoUpdater.on('error', (err) => {
-      publishUpdaterStatus({
-        state: 'error',
-        message: err?.message || 'Unable to check for updates.',
-      });
+      isPackaged: app.isPackaged,
+      resourcesPath: process.resourcesPath,
+      updater: autoUpdater as unknown as ElectronUpdaterLike,
+      getToken: async () => (await profileStore.getSettings()).githubUpdateToken,
+      getCheckOnStartup: async () =>
+        (await profileStore.getSettings()).checkUpdatesOnStartup !== false,
+      onStatusChange: (status) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send(IPC_CHANNELS.UPDATER_STATUS_CHANGED, status);
+        }
+      },
     });
 
     const updaterController = {
-      getStatus: () => updaterStatus,
-      check: async (): Promise<AutoUpdateStatus> => {
-        if (!app.isPackaged) {
-          publishUpdaterStatus({
-            state: 'dev-mode',
-            message: 'Auto-updater runs in packaged installer builds (v' + app.getVersion() + ').',
-          });
-          return updaterStatus;
-        }
-        try {
-          publishUpdaterStatus({ state: 'checking', message: 'Checking GitHub Releases…' });
-          await autoUpdater.checkForUpdates();
-        } catch (err) {
-          publishUpdaterStatus({
-            state: 'error',
-            message: err instanceof Error ? err.message : String(err),
-          });
-        }
-        return updaterStatus;
-      },
-      download: async (): Promise<{ ok: boolean; error?: string }> => {
-        if (!app.isPackaged) {
-          return { ok: false, error: 'Download is available only in packaged builds.' };
-        }
-        try {
-          await autoUpdater.downloadUpdate();
-          return { ok: true };
-        } catch (err) {
-          return { ok: false, error: err instanceof Error ? err.message : String(err) };
-        }
-      },
-      install: (): boolean => {
-        if (!app.isPackaged || updaterStatus.state !== 'downloaded') {
-          return false;
-        }
-        autoUpdater.quitAndInstall(false, true);
-        return true;
-      },
+      getStatus: () => appUpdateService.getStatus(),
+      check: () => appUpdateService.checkForUpdates(),
+      download: () => appUpdateService.downloadUpdate(),
+      install: () => appUpdateService.installUpdate(),
     };
 
     registerIpcHandlers({
@@ -460,9 +380,9 @@ if (!singleInstanceLock) {
 
     mainWindow = createMainWindow();
 
-    // Optional forward-only update check on packaged builds (disabled during --smoke-test)
+    // Forward-only startup update check matching IPTVnator (honors checkUpdatesOnStartup setting)
     if (app.isPackaged && !process.argv.includes('--smoke-test')) {
-      void autoUpdater.checkForUpdates().catch(() => undefined);
+      void appUpdateService.checkOnStartup().catch(() => undefined);
     }
 
     // Smoke-test mode verifies renderer load, zero console errors, localProxy, and unpacked catalogWorker

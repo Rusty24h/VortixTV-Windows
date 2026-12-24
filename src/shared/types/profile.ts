@@ -53,9 +53,15 @@ export interface AutoUpdateStatus {
     | 'dev-mode';
   currentVersion: string;
   availableVersion?: string;
+  releaseName?: string;
   releaseNotes?: string;
+  releaseUrl?: string;
+  supportedSelfUpdate?: boolean;
   progressPct?: number;
   bytesPerSecond?: number;
+  transferredBytes?: number;
+  totalBytes?: number;
+  checkedAt?: number;
   message?: string;
 }
 
@@ -136,6 +142,8 @@ export interface AppSettings {
   backupReminderDays?: number;
   lastBackupAt?: number;
   keymap?: Partial<AppKeymap>;
+  checkUpdatesOnStartup?: boolean;
+  githubUpdateToken?: string;
 }
 
 export interface PortalAccountStatus {

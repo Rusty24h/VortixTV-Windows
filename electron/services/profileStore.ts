@@ -86,6 +86,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   startupMode: 'live',
   clockFormat: '24h',
   backupReminderDays: 30,
+  checkUpdatesOnStartup: true,
 };
 
 const VALID_THEMES = new Set<ThemeAccent>(['blue', 'purple', 'cyan', 'green', 'red', 'amber', 'rose']);
