@@ -182,29 +182,41 @@ export function rewriteHlsManifest(manifestText: string, opts: RewriteHlsOptions
     }
 
     if (trimmed.startsWith('#')) {
-      const rewrittenLine = line.replace(/URI="([^"]+)"/gi, (fullMatch, rawUri: string) => {
-        const cleanUri = String(rawUri || '').trim();
-        if (!cleanUri || /^(?:data:|skd:|blob:)/i.test(cleanUri)) {
-          return fullMatch;
+      const isPlaylistTag = /^#(?:EXT-X-MEDIA|EXT-X-I-FRAME-STREAM-INF|EXT-X-RENDITION-REPORT)\b/i.test(
+        trimmed
+      );
+      const rewrittenLine = line.replace(
+        /\bURI=(?:"([^"]+)"|'([^']+)'|([^,\s]+))/gi,
+        (
+          fullMatch,
+          dqUri: string | undefined,
+          sqUri: string | undefined,
+          bareUri: string | undefined
+        ) => {
+          const cleanUri = String(dqUri ?? sqUri ?? bareUri ?? '').trim();
+          if (!cleanUri || /^(?:data:|skd:|blob:)/i.test(cleanUri)) {
+            return fullMatch;
+          }
+          let absUri: string;
+          try {
+            absUri = new URL(cleanUri, opts.baseStreamUrl).toString();
+          } catch {
+            return fullMatch;
+          }
+          if (inheritedAuth && !/^https?:\/\//i.test(cleanUri)) {
+            absUri = appendMissingAuthQuery(absUri, inheritedAuth);
+          }
+          const looksLikePlaylist = isPlaylistTag || /\.m3u8?(?:$|[?#])/i.test(absUri);
+          const proxied = buildRewrittenProxyStreamUrl(
+            opts.proxyBaseUrl,
+            opts.authToken,
+            absUri,
+            opts.forwardQueryParams,
+            !looksLikePlaylist
+          );
+          return `URI="${proxied}"`;
         }
-        let absUri: string;
-        try {
-          absUri = new URL(cleanUri, opts.baseStreamUrl).toString();
-        } catch {
-          return fullMatch;
-        }
-        if (inheritedAuth && !/^https?:\/\//i.test(cleanUri)) {
-          absUri = appendMissingAuthQuery(absUri, inheritedAuth);
-        }
-        const proxied = buildRewrittenProxyStreamUrl(
-          opts.proxyBaseUrl,
-          opts.authToken,
-          absUri,
-          opts.forwardQueryParams,
-          true
-        );
-        return `URI="${proxied}"`;
-      });
+      );
       out.push(rewrittenLine);
       continue;
     }
@@ -219,13 +231,14 @@ export function rewriteHlsManifest(manifestText: string, opts: RewriteHlsOptions
     if (inheritedAuth && !/^https?:\/\//i.test(trimmed)) {
       absSegmentUrl = appendMissingAuthQuery(absSegmentUrl, inheritedAuth);
     }
+    const isChildPlaylist = /\.m3u8?(?:$|[?#])/i.test(absSegmentUrl);
     out.push(
       buildRewrittenProxyStreamUrl(
         opts.proxyBaseUrl,
         opts.authToken,
         absSegmentUrl,
         opts.forwardQueryParams,
-        true
+        !isChildPlaylist
       )
     );
   }
@@ -462,11 +475,11 @@ export class LocalProxyService {
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, HEAD, OPTIONS');
     res.setHeader(
       'Access-Control-Allow-Headers',
-      'Range, If-Range, Content-Type, Authorization, X-Vortix-Token, X-Proxy-UA, X-Proxy-Referer, X-Proxy-Origin, X-Proxy-Cookie'
+      'Range, If-Range, Content-Type, Accept, Authorization, X-Vortix-Token, X-Proxy-UA, X-Proxy-Referer, X-Proxy-Origin, X-Proxy-Cookie'
     );
     res.setHeader(
       'Access-Control-Expose-Headers',
-      'Content-Length, Content-Range, Accept-Ranges, Content-Type, X-Final-Url'
+      'Content-Length, Content-Range, Accept-Ranges, Content-Type, Date, X-Final-Url'
     );
   }
 
@@ -1100,6 +1113,7 @@ export class LocalProxyService {
         'etag',
         'last-modified',
         'cache-control',
+        'date',
       ];
       for (const hName of passHeaderNames) {
         const val = upRes.headers[hName];

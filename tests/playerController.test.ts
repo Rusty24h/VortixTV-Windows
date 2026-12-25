@@ -5,8 +5,12 @@ import {
 } from '../src/core/desktopBridge';
 import {
   detectUnsupportedCodecs,
+  extractLoopbackProxyConfig,
   formatResolutionLabel,
+  formatShakaError,
+  normalizeBrowserClearKeyResponse,
   PlayerController,
+  rewriteShakaUriToProxy,
   selectWebEngine,
 } from '../src/core/playerController';
 import type {
@@ -215,5 +219,58 @@ describe('PlayerController — web engine routing, unsupported codec detection &
     expect(buildAlternateLiveFormatUrl('http://cdn.test/movie/1.mp4', { isVod: true })).toBe('');
     expect(buildAlternateLiveFormatUrl('http://cdn.test/live/1.ts', { hasDrm: true })).toBe('');
     expect(buildAlternateLiveFormatUrl('http://cdn.test/live/1.mpd')).toBe('');
+  });
+
+  it('rewrites Shaka DASH/DRM URIs through /dash-proxy, normalizes ClearKey responses, and formats CDM errors', () => {
+    const proxyUrl =
+      'http://127.0.0.1:43210/dash-proxy?token=tok123&url=https%3A%2F%2Fcdn.test%2Fmanifest.mpd&ua=TizenUA&hdrs=%7B%22Referer%22%3A%22https%3A%2F%2Fdemo.test%2F%22%7D';
+    const cfg = extractLoopbackProxyConfig(proxyUrl);
+    expect(cfg).toBeTruthy();
+    expect(cfg!.origin).toBe('http://127.0.0.1:43210');
+    expect(cfg!.token).toBe('tok123');
+
+    const segProxied = new URL(
+      rewriteShakaUriToProxy('https://cdn.test/video/seg-1.m4s', cfg!)
+    );
+    expect(segProxied.pathname).toBe('/dash-proxy');
+    expect(segProxied.searchParams.get('token')).toBe('tok123');
+    expect(segProxied.searchParams.get('url')).toBe('https://cdn.test/video/seg-1.m4s');
+    expect(segProxied.searchParams.get('ua')).toBe('TizenUA');
+    expect(JSON.parse(segProxied.searchParams.get('hdrs') || '{}')).toEqual({
+      Referer: 'https://demo.test/',
+    });
+
+    const licProxied = new URL(
+      rewriteShakaUriToProxy('https://lic.test/AcquireLicense', cfg!, {
+        isLicense: true,
+        extraHeaders: { 'X-AxDRM-Message': 'jwt-token-value' },
+      })
+    );
+    expect(licProxied.searchParams.get('url')).toBe('https://lic.test/AcquireLicense');
+    expect(JSON.parse(licProxied.searchParams.get('hdrs') || '{}')).toEqual({
+      'X-AxDRM-Message': 'jwt-token-value',
+    });
+
+    // ClearKey response normalizer handles raw hex kid:key map
+    const norm = normalizeBrowserClearKeyResponse(
+      '4060a865887842679cbf91ae5bae1e72:fc35340837310cc0fb53de97e22a69e0'
+    );
+    expect(norm).toBeTruthy();
+    const parsedNorm = JSON.parse(norm!) as { keys: Array<{ kid: string; k: string }> };
+    expect(parsedNorm.keys[0].kid).toBe('QGCoZYh4Qmecv5GuW64ecg');
+    expect(parsedNorm.keys[0].k).toBe('_DU0CDcxDMD7U96X4ipp4A');
+
+    // Widevine & PlayReady 6001 errors are flagged as non-recoverable CDM unavailability
+    const wvErr = formatShakaError({ code: 6001 }, { drmType: 'widevine' });
+    expect(wvErr.isCdmUnavailable).toBe(true);
+    expect(wvErr.message).toContain('Widevine DRM');
+
+    const prErr = formatShakaError({ code: 6001 }, { drmType: 'playready' });
+    expect(prErr.isCdmUnavailable).toBe(true);
+    expect(prErr.message).toContain('PlayReady DRM');
+
+    const netErr = formatShakaError({ code: 1001, data: ['https://dead.test/a.mpd', 502] });
+    expect(netErr.isCdmUnavailable).toBe(false);
+    expect(netErr.message).toContain('502');
   });
 });

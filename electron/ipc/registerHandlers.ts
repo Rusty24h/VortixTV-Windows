@@ -529,7 +529,7 @@ export function registerIpcHandlers(services: BackendServices): void {
     if (result.canceled || result.filePaths.length === 0) {
       return null;
     }
-    const chosen = result.filePaths[0];
+    const chosen = path.resolve(result.filePaths[0]);
     allowedM3uFilePaths.add(chosen);
     return chosen;
   });
@@ -549,10 +549,25 @@ export function registerIpcHandlers(services: BackendServices): void {
     ) => {
       let parsed;
       if (opts.filePath) {
-        if (!allowedM3uFilePaths.has(opts.filePath)) {
+        const resolvedPath = path.resolve(opts.filePath);
+        const ext = path.extname(resolvedPath).toLowerCase();
+        let authorized = allowedM3uFilePaths.has(resolvedPath);
+        if (!authorized && (ext === '.m3u' || ext === '.m3u8')) {
+          const { profiles } = await services.profileStore.listProfiles();
+          authorized = profiles.some((p) => {
+            const candidates = [p.m3uFileName, p.m3uUrl].filter(
+              (v): v is string => typeof v === 'string' && v.length > 0 && !/^https?:\/\//i.test(v)
+            );
+            return candidates.some((c) => path.resolve(c) === resolvedPath);
+          });
+          if (authorized) {
+            allowedM3uFilePaths.add(resolvedPath);
+          }
+        }
+        if (!authorized) {
           throw new Error('Unauthorized local file path (select via openFileDialog first)');
         }
-        parsed = await services.m3u.loadFromFile(opts.filePath);
+        parsed = await services.m3u.loadFromFile(resolvedPath);
       } else if (opts.url) {
         parsed = await services.m3u.fetchFromUrl({
           url: opts.url,

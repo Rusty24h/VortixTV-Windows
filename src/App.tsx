@@ -300,6 +300,7 @@ export const App: React.FC = () => {
   const [localLists, setLocalLists] = useState<LocalMediaList[]>(() => getProfileLists('default'));
   const [history, setHistory] = useState<WatchHistoryEntry[]>([]);
   const triedBackupIdsRef = useRef<Set<string>>(new Set());
+  const triedChannelLinkIdxRef = useRef<Set<number>>(new Set());
   const [offlineTheaterOpen, setOfflineTheaterOpen] = useState(false);
   const [parentalUnlocked, setParentalUnlocked] = useState(false);
   const [pinDialogOpen, setPinDialogOpen] = useState(false);
@@ -388,7 +389,12 @@ export const App: React.FC = () => {
   const activeProfileRef = useRef<PortalProfile | null>(null);
   const detectedPlayersRef = useRef<DetectedPlayersResult | null>(null);
   const handlePlayChannelRef = useRef<
-    ((ch: CatalogItem, playerOverride?: 'web' | ExternalPlayerKind) => Promise<void>) | null
+    | ((
+        ch: CatalogItem,
+        playerOverride?: 'web' | ExternalPlayerKind,
+        opts?: { preserveTriedLinks?: boolean }
+      ) => Promise<void>)
+    | null
   >(null);
   const handlePlayEpisodeRef = useRef<
     | ((
@@ -526,6 +532,41 @@ export const App: React.FC = () => {
           },
           onStatus: (msg) => {
             showToast(msg);
+          },
+          onRequestNextChannelLink: async () => {
+            const media = activeMediaRef.current;
+            const channel = media?.sourceChannel;
+            if (
+              !channel?.cmds ||
+              channel.cmds.length <= 1 ||
+              media?.kind !== 'live' ||
+              media.isArchive ||
+              !handlePlayChannelRef.current
+            ) {
+              return false;
+            }
+            const nextIdx = channel.cmds.findIndex(
+              (_lnk, idx) => !triedChannelLinkIdxRef.current.has(idx)
+            );
+            if (nextIdx === -1) {
+              return false;
+            }
+            const prevCount = triedChannelLinkIdxRef.current.size;
+            triedChannelLinkIdxRef.current.add(nextIdx);
+            const nextLink = channel.cmds[nextIdx];
+            showToast(
+              `Link ${Math.max(1, prevCount)} failed — switching to Link ${nextIdx + 1}/${channel.cmds.length}…`
+            );
+            void handlePlayChannelRef.current(
+              {
+                ...channel,
+                cmd: nextLink.cmd,
+                drmMeta: nextLink.drmMeta,
+              },
+              'web',
+              { preserveTriedLinks: true }
+            );
+            return true;
           },
           onRequestLiveFormatFallback: async ({ failedSource, failedEngine }) => {
             const bridge = getDesktopBridge();
@@ -1443,9 +1484,19 @@ export const App: React.FC = () => {
         });
       }
       if (!bridge) return { proxyUrl: finalUrl, originalUrl: finalUrl };
+      const isDashOrDrm =
+        item.drmMeta?.manifestType === 'mpd' ||
+        /\.mpd(?:$|[?#])/i.test(finalUrl) ||
+        Boolean(
+          item.drmMeta &&
+            (item.drmMeta.drmType ||
+              item.drmMeta.drmLicenseUrl ||
+              item.drmMeta.clearKeyPair ||
+              (item.drmMeta.clearKeys && Object.keys(item.drmMeta.clearKeys).length > 0))
+        );
       const proxyUrl = await bridge.playback.buildProxyUrl({
         url: finalUrl,
-        kind: item.drmMeta?.manifestType === 'mpd' ? 'dash' : 'stream',
+        kind: isDashOrDrm ? 'dash' : 'stream',
         headers: item.drmMeta?.streamHeaders,
         userAgent: item.drmMeta?.userAgent || targetProfile?.userAgent,
         referer: targetProfile?.httpReferer,
@@ -1570,13 +1621,27 @@ export const App: React.FC = () => {
   );
 
   const handlePlayChannel = useCallback(
-    async (channel: CatalogItem, playerOverride?: 'web' | ExternalPlayerKind) => {
+    async (
+      channel: CatalogItem,
+      playerOverride?: 'web' | ExternalPlayerKind,
+      opts?: { preserveTriedLinks?: boolean }
+    ) => {
       const prevCh = activeMediaRef.current?.sourceChannel;
       if (prevCh && prevCh.id !== channel.id) {
         setPreviousLiveChannel(prevCh);
         if (normalizeChannelTitleForBackup(prevCh.name) !== normalizeChannelTitleForBackup(channel.name)) {
           triedBackupIdsRef.current.clear();
         }
+      }
+      if (!opts?.preserveTriedLinks) {
+        const matchedIdx =
+          channel.cmds && channel.cmds.length > 1
+            ? Math.max(
+                0,
+                channel.cmds.findIndex((c) => c.cmd === channel.cmd)
+              )
+            : 0;
+        triedChannelLinkIdxRef.current = new Set([matchedIdx]);
       }
       const ownerProfile = channel.sourceProfileId
         ? profiles.find((p) => p.id === channel.sourceProfileId) || undefined

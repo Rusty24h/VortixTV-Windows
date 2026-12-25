@@ -327,6 +327,27 @@ describe('LocalProxyService — pure pass-through loopback proxy', () => {
       expect(segUrl.searchParams.get('ua')).toBe('TestPlayer/1.0');
     }
 
+    // Unquoted #EXT-X-KEY URI (e.g. Bento4 fMP4 AES-128 `URI=key0.bin`) is rewritten and quoted properly
+    const unquotedHls = [
+      '#EXTM3U',
+      '#EXT-X-MAP:URI="init.mp4"',
+      '#EXT-X-KEY:METHOD=AES-128,URI=key0.bin',
+      '#EXTINF:4.0,',
+      'seg-1.m4s',
+    ].join('\n');
+    const unquotedOut = rewriteHlsManifest(unquotedHls, {
+      proxyBaseUrl: info.baseUrl,
+      authToken: info.token,
+      baseStreamUrl: 'https://cdn.example.com/hls/video/1/media.m3u8',
+    });
+    const unquotedKeyMatch = unquotedOut.match(/#EXT-X-KEY:METHOD=AES-128,URI="([^"]+)"/);
+    expect(unquotedKeyMatch).toBeTruthy();
+    const unquotedKeyUrl = new URL(unquotedKeyMatch![1]);
+    expect(unquotedKeyUrl.searchParams.get('token')).toBe(info.token);
+    expect(unquotedKeyUrl.searchParams.get('url')).toBe(
+      'https://cdn.example.com/hls/video/1/key0.bin'
+    );
+
     // Pure helper preserves data: and skd: URIs untouched
     const sample = '#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://fairplay-key"\nseg.ts';
     const out = rewriteHlsManifest(sample, {

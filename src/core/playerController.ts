@@ -10,6 +10,7 @@ import {
 } from './dolbyAudioBridge';
 import { matchPreferredTrack } from './subtitleEngine';
 import type { VortixDesktopApi } from '../shared/types/ipc';
+import type { DrmMeta } from '../shared/types/media';
 import type {
   ActivePlayerEngine,
   DetectedPlayersResult,
@@ -183,6 +184,215 @@ export function selectWebEngine(
   return 'html5';
 }
 
+export interface LoopbackProxyConfig {
+  origin: string;
+  token: string;
+  forwardParams: Record<string, string>;
+}
+
+const FORWARDED_PROXY_KEYS = new Set([
+  'ua',
+  'referer',
+  'origin',
+  'cookie',
+  'hdrs',
+  'magModel',
+  'profileId',
+  'portal',
+  'mac',
+  'cmd',
+  'streamType',
+]);
+
+export function extractLoopbackProxyConfig(proxyUrl: string): LoopbackProxyConfig | null {
+  try {
+    const parsed = new URL(proxyUrl);
+    if (
+      parsed.protocol !== 'http:' ||
+      (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost')
+    ) {
+      return null;
+    }
+    const token = parsed.searchParams.get('token') || '';
+    if (!token) return null;
+    const forwardParams: Record<string, string> = {};
+    for (const [k, v] of parsed.searchParams.entries()) {
+      if (FORWARDED_PROXY_KEYS.has(k) && v) {
+        forwardParams[k] = v;
+      }
+    }
+    return { origin: parsed.origin, token, forwardParams };
+  } catch {
+    return null;
+  }
+}
+
+export function rewriteShakaUriToProxy(
+  uri: string,
+  proxyCfg: LoopbackProxyConfig,
+  opts: {
+    isLicense?: boolean;
+    extraHeaders?: Record<string, string>;
+    userAgent?: string;
+  } = {}
+): string {
+  const clean = String(uri || '').trim();
+  if (!/^https?:\/\//i.test(clean) || clean.startsWith(`${proxyCfg.origin}/`)) {
+    return clean;
+  }
+  const params = new URLSearchParams();
+  params.set('token', proxyCfg.token);
+  params.set('url', clean);
+
+  const mergedHeaders: Record<string, string> = {};
+  if (!opts.isLicense) {
+    for (const [k, v] of Object.entries(proxyCfg.forwardParams)) {
+      if (k === 'hdrs') {
+        try {
+          const parsed = JSON.parse(v) as Record<string, string>;
+          Object.assign(mergedHeaders, parsed);
+        } catch {
+          // ignore malformed hdrs JSON
+        }
+      } else {
+        params.set(k, v);
+      }
+    }
+  } else if (opts.userAgent || proxyCfg.forwardParams.ua) {
+    params.set('ua', opts.userAgent || proxyCfg.forwardParams.ua);
+  }
+
+  if (opts.extraHeaders) {
+    for (const [k, v] of Object.entries(opts.extraHeaders)) {
+      if (k && v) mergedHeaders[k] = v;
+    }
+  }
+
+  if (Object.keys(mergedHeaders).length > 0) {
+    params.set('hdrs', JSON.stringify(mergedHeaders));
+  }
+
+  return `${proxyCfg.origin}/dash-proxy?${params.toString()}`;
+}
+
+function hexToBase64UrlBrowser(hex: string): string {
+  const clean = hex.replace(/-/g, '').toLowerCase();
+  if (!/^[a-f0-9]+$/.test(clean) || clean.length < 16 || clean.length % 2 !== 0) return '';
+  let bin = '';
+  for (let i = 0; i < clean.length; i += 2) {
+    bin += String.fromCharCode(parseInt(clean.slice(i, i + 2), 16));
+  }
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function coerceBrowserClearKeyTokenToBase64Url(raw: string): string {
+  const clean = String(raw || '').trim().replace(/^["']|["']$/g, '');
+  if (!clean) return '';
+  const noDash = clean.replace(/-/g, '').toLowerCase();
+  if (/^[a-f0-9]+$/.test(noDash) && noDash.length >= 16 && noDash.length % 2 === 0) {
+    return hexToBase64UrlBrowser(noDash);
+  }
+  if (/^[A-Za-z0-9+/_-]{16,44}={0,2}$/.test(clean)) {
+    return clean.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  return '';
+}
+
+export function normalizeBrowserClearKeyResponse(rawText: string): string | null {
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed) return null;
+  if (!trimmed.startsWith('{')) {
+    if (trimmed.includes(':') && !trimmed.includes('<') && trimmed.length <= 4096) {
+      const keys: Array<{ kty: 'oct'; kid: string; k: string }> = [];
+      for (const seg of trimmed.split(/[\r\n,;]+/)) {
+        const col = seg.indexOf(':');
+        if (col <= 0) continue;
+        const kid = coerceBrowserClearKeyTokenToBase64Url(seg.slice(0, col));
+        const k = coerceBrowserClearKeyTokenToBase64Url(seg.slice(col + 1));
+        if (kid && k) keys.push({ kty: 'oct', kid, k });
+      }
+      if (keys.length > 0) return JSON.stringify({ keys, type: 'temporary' });
+    }
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    if (Array.isArray(parsed.keys)) {
+      const normalized = (parsed.keys as Array<Record<string, unknown>>)
+        .map((e) => {
+          const kid = coerceBrowserClearKeyTokenToBase64Url(String(e?.kid ?? ''));
+          const k = coerceBrowserClearKeyTokenToBase64Url(String(e?.k ?? ''));
+          return kid && k ? { kty: 'oct' as const, kid, k } : null;
+        })
+        .filter((e): e is { kty: 'oct'; kid: string; k: string } => Boolean(e));
+      if (normalized.length > 0) {
+        return JSON.stringify({
+          keys: normalized,
+          type: typeof parsed.type === 'string' && parsed.type ? parsed.type : 'temporary',
+        });
+      }
+      return null;
+    }
+    const keys: Array<{ kty: 'oct'; kid: string; k: string }> = [];
+    for (const [rawKid, rawVal] of Object.entries(parsed)) {
+      const kid = coerceBrowserClearKeyTokenToBase64Url(rawKid);
+      const k = coerceBrowserClearKeyTokenToBase64Url(String(rawVal ?? ''));
+      if (kid && k) keys.push({ kty: 'oct', kid, k });
+    }
+    if (keys.length > 0) {
+      return JSON.stringify({ keys, type: 'temporary' });
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function formatShakaError(
+  err: unknown,
+  drm?: DrmMeta
+): { message: string; code: number; isCdmUnavailable: boolean } {
+  const rec = (err && typeof err === 'object' ? err : {}) as {
+    code?: number;
+    message?: string;
+    data?: unknown[];
+  };
+  const code = Number(rec.code) || 0;
+  const isCdmUnavailable = code === 6001 || code === 6002 || code === 6012;
+  if (isCdmUnavailable) {
+    if (drm?.drmType === 'widevine') {
+      return {
+        code,
+        isCdmUnavailable: true,
+        message: `Widevine DRM (com.widevine.alpha) is not supported in stock Windows Electron (Shaka ${code})`,
+      };
+    }
+    if (drm?.drmType === 'playready') {
+      return {
+        code,
+        isCdmUnavailable: true,
+        message: `PlayReady DRM (com.microsoft.playready) is not supported in stock Windows Electron (Shaka ${code})`,
+      };
+    }
+    return {
+      code,
+      isCdmUnavailable: true,
+      message: `DRM key system unavailable in this runtime (Shaka ${code})`,
+    };
+  }
+  if (code === 1001 && Array.isArray(rec.data) && rec.data.length >= 2) {
+    const httpStatus = rec.data[1];
+    return {
+      code,
+      isCdmUnavailable: false,
+      message: `Shaka Error 1001 (HTTP ${String(httpStatus)})`,
+    };
+  }
+  const fallbackMsg =
+    rec.message || (code ? `Shaka Error ${code}` : err instanceof Error ? err.message : String(err));
+  return { code, isCdmUnavailable: false, message: fallbackMsg };
+}
+
 export interface PlayerControllerCallbacks {
   onTelemetry?: (snapshot: StreamTelemetrySnapshot) => void;
   onUnsupportedCodec?: (notice: UnsupportedCodecNotice) => void;
@@ -190,6 +400,10 @@ export interface PlayerControllerCallbacks {
   onEnded?: (info: { eof: boolean; mediaId?: string; engine: ActivePlayerEngine }) => void;
   onError?: (err: { message: string; recoverable: boolean; engine: ActivePlayerEngine }) => void;
   onStatus?: (message: string) => void;
+  onRequestNextChannelLink?: (ctx: {
+    failedSource: PlaybackSourceInput;
+    reason: string;
+  }) => Promise<boolean>;
   onRequestLiveFormatFallback?: (ctx: {
     failedSource: PlaybackSourceInput;
     failedEngine: ActivePlayerEngine;
@@ -274,6 +488,7 @@ export class PlayerController {
   private lastLiveTimePos = -1;
   private lastLiveProgressAt = 0;
   private wasHealthyLive = false;
+  private attemptedNextChannelLink = false;
   private attemptedLiveFormatFallback = false;
   private attemptedSameUrlHlsFallback = false;
   private attemptedBackupChannelFailover = false;
@@ -498,8 +713,35 @@ export class PlayerController {
     }
     this.clearLiveWatchdog();
 
+    // 0. If the channel has explicit multi-link backup streams (cmds[]), try the next link immediately on startup failure
+    if (
+      !this.wasHealthyLive &&
+      !this.attemptedNextChannelLink &&
+      this.callbacks.onRequestNextChannelLink
+    ) {
+      this.attemptedNextChannelLink = true;
+      this.fallbackInFlight = true;
+      try {
+        const switchedLink = await this.callbacks.onRequestNextChannelLink({
+          failedSource: sourceSnapshot,
+          reason,
+        });
+        if (switchedLink) {
+          return true;
+        }
+      } catch {
+        // continue to format fallback / reconnect
+      } finally {
+        this.fallbackInFlight = false;
+      }
+    }
+
     // 1. Try alternate transport format (.ts -> .m3u8 HLS, or .m3u8 -> .ts MPEG-TS)
-    if (!this.attemptedLiveFormatFallback && this.callbacks.onRequestLiveFormatFallback) {
+    if (
+      failedEngine !== 'shaka' &&
+      !this.attemptedLiveFormatFallback &&
+      this.callbacks.onRequestLiveFormatFallback
+    ) {
       this.attemptedLiveFormatFallback = true;
       this.fallbackInFlight = true;
       try {
@@ -662,6 +904,7 @@ export class PlayerController {
       this.reconnectAttempts = 0;
       this.appliedPreferredTracksForId = '';
       this.wasHealthyLive = false;
+      this.attemptedNextChannelLink = false;
       this.attemptedLiveFormatFallback = false;
       this.attemptedSameUrlHlsFallback = false;
       this.attemptedBackupChannelFailover = false;
@@ -719,7 +962,25 @@ export class PlayerController {
         this.armHtml5SilentAudioCheck(this.videoEl, source);
       }
     } catch (err) {
-      // Fallback to native HTML5 <video> if MSE engine fails to initialize
+      // Shaka handles DASH (.mpd) and EME DRM which raw HTML5 <video> cannot decode directly.
+      // Preserve the real Shaka/DRM error and run multi-link failover for non-CDM live failures.
+      if (engine === 'shaka') {
+        await this.teardownMseInstances();
+        const formatted = formatShakaError(err, source.drmMeta);
+        if (source.isLive && !formatted.isCdmUnavailable) {
+          const handled = await this.tryLiveFallbackOrReconnect('shaka', formatted.message);
+          if (handled) {
+            return this.activeEngine;
+          }
+        }
+        this.callbacks.onError?.({
+          message: formatted.message,
+          recoverable: false,
+          engine: 'shaka',
+        });
+        return this.activeEngine;
+      }
+      // Fallback to native HTML5 <video> if HLS/MPEG-TS MSE engine fails to initialize
       if (engine !== 'html5' && this.videoEl) {
         await this.teardownMseInstances();
         this.activeEngine = 'html5';
@@ -756,6 +1017,7 @@ export class PlayerController {
       this.reconnectAttempts = 0;
       this.appliedPreferredTracksForId = '';
       this.wasHealthyLive = false;
+      this.attemptedNextChannelLink = false;
       this.attemptedLiveFormatFallback = false;
       this.attemptedSameUrlHlsFallback = false;
       this.attemptedBackupChannelFailover = false;
@@ -1088,6 +1350,7 @@ export class PlayerController {
     this.clearSilentAudioCheck();
     this.reconnectAttempts = 0;
     this.wasHealthyLive = false;
+    this.attemptedNextChannelLink = false;
     this.attemptedLiveFormatFallback = false;
     this.attemptedSameUrlHlsFallback = false;
     this.attemptedBackupChannelFailover = false;
@@ -1404,7 +1667,84 @@ export class PlayerController {
     });
 
     const netEngine = player.getNetworkingEngine();
-    if (netEngine && drm?.drmHeaders && Object.keys(drm.drmHeaders).length > 0) {
+    const proxyCfg = extractLoopbackProxyConfig(source.proxyUrl);
+    const useOriginalViaProxy = Boolean(
+      proxyCfg && source.originalUrl && /^https?:\/\//i.test(source.originalUrl)
+    );
+
+    if (netEngine && useOriginalViaProxy && proxyCfg) {
+      const SAFE_DIRECT_HEADERS = new Set(['range', 'if-range', 'content-type', 'accept']);
+      netEngine.registerRequestFilter((type, request) => {
+        const isLicense = type === shaka.net.NetworkingEngine.RequestType.LICENSE;
+        const extraHeaders: Record<string, string> = {};
+        if (isLicense && drm?.drmHeaders) {
+          Object.assign(extraHeaders, drm.drmHeaders);
+        }
+        if (request.headers) {
+          for (const [hk, hv] of Object.entries(request.headers)) {
+            if (!SAFE_DIRECT_HEADERS.has(hk.toLowerCase()) && hv) {
+              extraHeaders[hk] = hv;
+              delete request.headers[hk];
+            }
+          }
+        }
+        request.uris = request.uris.map((u) =>
+          rewriteShakaUriToProxy(u, proxyCfg, {
+            isLicense,
+            extraHeaders,
+            userAgent: drm?.userAgent,
+          })
+        );
+      });
+
+      netEngine.registerResponseFilter((type, response) => {
+        // Restore upstream manifest/segment URI so relative <BaseURL> and <SegmentTemplate> paths resolve accurately
+        let finalUpstream = '';
+        if (response.headers) {
+          for (const [hk, hv] of Object.entries(response.headers)) {
+            if (hk.toLowerCase() === 'x-final-url' && hv) {
+              finalUpstream = hv;
+              break;
+            }
+          }
+        }
+        if (!finalUpstream && response.uri.startsWith(`${proxyCfg.origin}/`)) {
+          try {
+            const parsedResUrl = new URL(response.uri);
+            finalUpstream = parsedResUrl.searchParams.get('url') || '';
+          } catch {
+            // ignore
+          }
+        }
+        if (finalUpstream) {
+          response.uri = finalUpstream;
+        }
+
+        // Normalize non-W3C ClearKey remote license payloads into W3C JWK JSON
+        if (
+          type === shaka.net.NetworkingEngine.RequestType.LICENSE &&
+          drm?.drmType === 'clearkey' &&
+          response.data
+        ) {
+          try {
+            const bytes = ArrayBuffer.isView(response.data)
+              ? new Uint8Array(
+                  response.data.buffer,
+                  response.data.byteOffset,
+                  response.data.byteLength
+                )
+              : new Uint8Array(response.data);
+            const rawText = new TextDecoder('utf-8').decode(bytes);
+            const normalized = normalizeBrowserClearKeyResponse(rawText);
+            if (normalized) {
+              response.data = new TextEncoder().encode(normalized).buffer;
+            }
+          } catch {
+            // keep original binary response
+          }
+        }
+      });
+    } else if (netEngine && drm?.drmHeaders && Object.keys(drm.drmHeaders).length > 0) {
       netEngine.registerRequestFilter((type, request) => {
         if (type === shaka.net.NetworkingEngine.RequestType.LICENSE) {
           Object.assign(request.headers, drm.drmHeaders);
@@ -1413,24 +1753,39 @@ export class PlayerController {
     }
 
     player.addEventListener('error', (evt: Event) => {
-      const detail = (evt as CustomEvent<{ code?: number; message?: string }>).detail;
-      const msg = detail?.message || `Shaka error ${detail?.code ?? ''}`;
+      const detail = (
+        evt as CustomEvent<{ code?: number; message?: string; severity?: number; data?: unknown[] }>
+      ).detail;
+      const formatted = formatShakaError(detail, drm);
       const check = detectUnsupportedCodecs({
-        errorMessage: msg,
+        errorMessage: formatted.message,
         videoCodec: this.telemetry.videoCodec,
         audioCodec: this.telemetry.audioCodec,
       });
-      if (check.unsupported || [3015, 3016, 4012, 4032].includes(Number(detail?.code))) {
+      if (check.unsupported || [3015, 3016, 4012, 4032].includes(formatted.code)) {
         void this.emitUnsupportedCodecNotice(
           check.detectedCodecs,
-          check.reason || `Shaka codec/EME error (${detail?.code})`
+          check.reason || `Shaka codec/EME error (${formatted.code})`
         );
       }
-      this.callbacks.onError?.({ message: msg, recoverable: false, engine: 'shaka' });
+      if (source.isLive && !formatted.isCdmUnavailable && detail?.severity === 2) {
+        void this.tryLiveFallbackOrReconnect('shaka', formatted.message).then((handled) => {
+          if (!handled) {
+            this.callbacks.onError?.({
+              message: formatted.message,
+              recoverable: false,
+              engine: 'shaka',
+            });
+          }
+        });
+        return;
+      }
+      this.callbacks.onError?.({ message: formatted.message, recoverable: false, engine: 'shaka' });
     });
 
     const startTime = source.resumeSec && source.resumeSec > 0 ? source.resumeSec : null;
-    await player.load(source.proxyUrl, startTime);
+    const loadUrl = useOriginalViaProxy && source.originalUrl ? source.originalUrl : source.proxyUrl;
+    await player.load(loadUrl, startTime);
     this.syncShakaTracks(player);
     void video.play().catch(() => undefined);
   }
