@@ -105,6 +105,7 @@ export interface PlaybackProgressRecord {
 
 export interface StreamTelemetrySnapshot {
   engine: ActivePlayerEngine;
+  mediaId?: string;
   width: number;
   height: number;
   resolutionLabel: string;
@@ -135,6 +136,7 @@ export interface EmbeddedMpvCutout {
   y: number;
   width: number;
   height: number;
+  radius?: number;
 }
 
 export interface EmbeddedMpvBounds {

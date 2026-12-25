@@ -88,11 +88,13 @@ export function useWindowsMediaControls({
         delta
       );
       if (adjEp && handlePlayEpisodeRef.current) {
+        const epPlayer =
+          controller.getActiveEngine() === 'mpv-embedded' ? 'mpv' : undefined;
         void handlePlayEpisodeRef.current(
           curMedia.sourceSeries,
           adjEp,
           0,
-          undefined,
+          epPlayer,
           null,
           curMedia.seriesSeasons
         );

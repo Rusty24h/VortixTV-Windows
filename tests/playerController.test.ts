@@ -4,6 +4,7 @@ import {
   buildAlternateLiveFormatUrl,
 } from '../src/core/desktopBridge';
 import {
+  classifyTerminalHttpError,
   detectUnsupportedCodecs,
   extractLoopbackProxyConfig,
   formatResolutionLabel,
@@ -272,5 +273,29 @@ describe('PlayerController — web engine routing, unsupported codec detection &
     const netErr = formatShakaError({ code: 1001, data: ['https://dead.test/a.mpd', 502] });
     expect(netErr.isCdmUnavailable).toBe(false);
     expect(netErr.message).toContain('502');
+
+    // Fail-fast classification for geo-blocked (403/451), offline (404/410), and expired (400) streams
+    const geo403 = classifyTerminalHttpError(403);
+    expect(geo403.terminal).toBe(true);
+    expect(geo403.kind).toBe('geo-blocked');
+    expect(geo403.userMessage).toMatch(/region|access denied/i);
+
+    const offline404 = classifyTerminalHttpError(404);
+    expect(offline404.terminal).toBe(true);
+    expect(offline404.kind).toBe('offline');
+    expect(offline404.userMessage).toMatch(/offline/i);
+
+    const expired400 = classifyTerminalHttpError(undefined, 'Shaka Error 1001 (HTTP 400)');
+    expect(expired400.terminal).toBe(true);
+    expect(expired400.kind).toBe('bad-request');
+
+    // 401 (Stalker token refresh) and 502/503 transient errors remain retryable
+    expect(classifyTerminalHttpError(401).terminal).toBe(false);
+    expect(classifyTerminalHttpError(502).terminal).toBe(false);
+    expect(classifyTerminalHttpError(503).terminal).toBe(false);
+
+    const shaka403 = formatShakaError({ code: 1001, data: ['https://geo.test/live.mpd', 403] });
+    expect(shaka403.httpStatus).toBe(403);
+    expect(shaka403.message).toMatch(/region|access denied/i);
   });
 });

@@ -652,6 +652,9 @@ function finalizeDrmMeta(state: PendingDrmState, pipeInfo: ParsedPipeUrl): DrmMe
   };
 }
 
+const MAX_RAW_EPG_URLS_COLLECTED = 200;
+const MAX_SELECTED_EPG_URLS = 16;
+
 function extractEpgUrlsFromExtM3u(line: string, out: Set<string>): void {
   const re = /\b(?:url-tvg|x-tvg-url|tvg-url|epg-url|url-epg|x-epg-url)\s*=\s*(?:"([^"]+)"|'([^']+)'|(\S+))/gi;
   let m: RegExpExecArray | null;
@@ -659,11 +662,82 @@ function extractEpgUrlsFromExtM3u(line: string, out: Set<string>): void {
     const raw = m[1] || m[2] || m[3] || '';
     for (const part of raw.split(/[\s,;]+/)) {
       const trimmed = part.trim();
-      if (/^https?:\/\//i.test(trimmed) && out.size < 6) {
+      if (/^https?:\/\//i.test(trimmed) && out.size < MAX_RAW_EPG_URLS_COLLECTED) {
         out.add(trimmed);
       }
     }
   }
+}
+
+/**
+ * Selects the highest-value XMLTV EPG URLs when a mega-playlist header lists dozens or hundreds
+ * of regional feeds (e.g. Free-TV/IPTV's ~100 epgshare01 feeds). Prioritizes:
+ *   1. All-sources / global feeds (e.g. `ALL_SOURCES`),
+ *   2. Regional feeds matching the playlist's most-populated `tvg-country` / `tvg-id` suffixes,
+ *   3. Remaining feeds up to `maxCount`.
+ */
+export function selectPrioritizedEpgUrls(
+  allUrls: string[],
+  channels: Array<{ epgChannelId?: string; country?: string; categoryName?: string }>,
+  maxCount = MAX_SELECTED_EPG_URLS
+): string[] {
+  const unique = Array.from(new Set(allUrls.map((u) => String(u || '').trim()).filter(Boolean)));
+  if (unique.length <= 1) return unique;
+
+  const countryCounts = new Map<string, number>();
+  const bumpCountry = (code: string) => {
+    const c = code.trim().toUpperCase();
+    if (!/^[A-Z]{2}$/.test(c)) return;
+    countryCounts.set(c, (countryCounts.get(c) || 0) + 1);
+    if (c === 'GB') countryCounts.set('UK', (countryCounts.get('UK') || 0) + 1);
+    if (c === 'UK') countryCounts.set('GB', (countryCounts.get('GB') || 0) + 1);
+  };
+
+  for (const ch of channels) {
+    if (ch.country) {
+      for (const part of ch.country.split(/[\s,;/]+/)) {
+        bumpCountry(part);
+      }
+    }
+    if (ch.epgChannelId) {
+      const suffixMatch = ch.epgChannelId.match(/\.([A-Za-z]{2})(?:$|@)/);
+      if (suffixMatch) bumpCountry(suffixMatch[1]);
+    }
+  }
+
+  const scored = unique.map((url, idx) => {
+    const filePart = url.split('/').pop()?.split('?')[0] || url;
+    const upper = filePart.toUpperCase();
+    let score = 0;
+
+    if (/ALL[_-]?SOURCES|GLOBAL|WORLDWIDE/i.test(upper)) {
+      score += 100_000;
+    }
+
+    // Match regional tokens like `_US1.xml.gz`, `_UK1.xml.gz`, `/us.xml`, `epg_de.xml.gz`, `US_LOCALS`
+    const tokens = upper.match(/(?:^|[^A-Z])([A-Z]{2})(?:[0-9]|[^A-Z]|$)/g) || [];
+    let bestCountryHits = 0;
+    for (const rawTok of tokens) {
+      const m = rawTok.match(/[A-Z]{2}/);
+      if (!m) continue;
+      const cc = m[0];
+      const hits = countryCounts.get(cc) || 0;
+      if (hits > bestCountryHits) bestCountryHits = hits;
+    }
+    score += bestCountryHits * 10;
+
+    // Slight preference for primary country feeds (`US1`, `UK1`, `DE1`) over niche/dummy sub-feeds
+    if (/DUMMY/i.test(upper)) {
+      score -= 50_000;
+    } else if (/_[A-Z]{2}1\.XML/i.test(upper)) {
+      score += 5;
+    }
+
+    return { url, score, idx };
+  });
+
+  scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+  return scored.slice(0, maxCount).map((s) => s.url);
 }
 
 export function detectDirectHlsManifest(rawText: string): boolean {
@@ -704,6 +778,7 @@ export function parseM3uPlaylist(rawText: string, sourceBaseUrl?: string): M3uPa
   const seriesMap = new Map<string, CatalogItem>();
   const liveDedupMap = new Map<string, CatalogItem>();
   const categoryMap = new Map<string, CatalogCategory>();
+  const epgRankHints: Array<{ epgChannelId?: string; country?: string; categoryName?: string }> = [];
 
   let currentExtGrp = '';
   let pendingAttrs: Record<string, string> | null = null;
@@ -741,7 +816,7 @@ export function parseM3uPlaylist(rawText: string, sourceBaseUrl?: string): M3uPa
     if (/^#EXT-X-TVG-URL:/i.test(line)) {
       const val = line.slice(line.indexOf(':') + 1).trim();
       for (const u of val.split(/[\s,;]+/)) {
-        if (/^https?:\/\//i.test(u) && epgUrlSet.size < 6) epgUrlSet.add(u);
+        if (/^https?:\/\//i.test(u) && epgUrlSet.size < MAX_RAW_EPG_URLS_COLLECTED) epgUrlSet.add(u);
       }
       continue;
     }
@@ -1005,6 +1080,11 @@ export function parseM3uPlaylist(rawText: string, sourceBaseUrl?: string): M3uPa
     };
     live.push(liveItem);
     liveDedupMap.set(dedupKey, liveItem);
+    epgRankHints.push({
+      epgChannelId: liveItem.epgChannelId,
+      country: attrs['tvg-country'] || attrs['country'],
+      categoryName: groupName,
+    });
   }
 
   return {
@@ -1012,7 +1092,7 @@ export function parseM3uPlaylist(rawText: string, sourceBaseUrl?: string): M3uPa
     live,
     vod,
     series: Array.from(seriesMap.values()),
-    epgUrls: Array.from(epgUrlSet),
+    epgUrls: selectPrioritizedEpgUrls(Array.from(epgUrlSet), epgRankHints),
     isDirectHlsManifest: false,
   };
 }

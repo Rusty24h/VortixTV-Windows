@@ -12,6 +12,7 @@ import { buildMpvPipePath } from '../electron/services/mpvPlayer';
 import { PlaybackProgressStore } from '../electron/services/progressStore';
 import { VodDownloaderService } from '../electron/services/vodDownloader';
 import {
+  buildRoundedRectRgnData,
   readNativeWindowHandleBuffer,
   type Win32CompositorApi,
   type Win32Rect,
@@ -160,6 +161,28 @@ Dialogue: 0,0:00:06.00,0:00:09.50,Arabic,,0,0,0,,{\\fad(100,100)}مرحبا بك
     buf32.writeUInt32LE(0xabcd, 0);
     expect(readNativeWindowHandleBuffer(buf32)).toBe(0xabcdn);
     expect(readNativeWindowHandleBuffer(Buffer.alloc(8))).toBeNull();
+
+    // Pixel-exact Win32 RGNDATA scanline rounded rectangle (matches analytical circle 0px over/under)
+    expect(buildRoundedRectRgnData(0, 0, 100, 100, 0)).toBeNull();
+    const rgnBuf = buildRoundedRectRgnData(10, 20, 110, 120, 20);
+    expect(rgnBuf).not.toBeNull();
+    if (rgnBuf) {
+      expect(rgnBuf.readUInt32LE(0)).toBe(32); // RGNDATAHEADER dwSize
+      expect(rgnBuf.readUInt32LE(4)).toBe(1); // RDH_RECTANGLES
+      const count = rgnBuf.readUInt32LE(8);
+      expect(count).toBeGreaterThan(20);
+      expect(rgnBuf.length).toBe(32 + count * 16);
+      expect(rgnBuf.readInt32LE(16)).toBe(10); // boundL
+      expect(rgnBuf.readInt32LE(20)).toBe(20); // boundT
+      expect(rgnBuf.readInt32LE(24)).toBe(110); // boundR
+      expect(rgnBuf.readInt32LE(28)).toBe(120); // boundB
+      // Top and bottom scanlines are symmetric and strictly ordered top-to-bottom
+      const firstTopL = rgnBuf.readInt32LE(32);
+      const firstTopR = rgnBuf.readInt32LE(32 + 8);
+      const lastOff = 32 + (count - 1) * 16;
+      expect(rgnBuf.readInt32LE(lastOff)).toBe(firstTopL);
+      expect(rgnBuf.readInt32LE(lastOff + 8)).toBe(firstTopR);
+    }
 
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vortix-win32-mpv-'));
     cleanupFns.push(() => fs.rm(dir, { recursive: true, force: true }).catch(() => undefined));

@@ -639,10 +639,47 @@ export class XmltvService {
     urls: string[],
     opts?: { profileId?: string; userAgent?: string; referer?: string } & StreamingXmltvParseOptions
   ): Promise<XmltvCatalog> {
-    const cleanUrls = urls.map((u) => String(u || '').trim()).filter(Boolean).slice(0, 5);
-    const results = await Promise.all(
-      cleanUrls.map((u) => this.fetchAndParseSingleUrl(u, opts))
+    const cleanUrls = Array.from(
+      new Set(urls.map((u) => String(u || '').trim()).filter(Boolean))
+    ).slice(0, 16);
+    if (cleanUrls.length === 0) {
+      const empty: XmltvCatalog = {
+        channelsById: {},
+        programsByChannel: {},
+        sourceUrls: [],
+        fetchedAt: Date.now(),
+      };
+      this.setCatalog(empty);
+      return empty;
+    }
+
+    // Fetch with bounded concurrency (4) and settle individually so one dead feed never aborts the rest
+    const concurrency = Math.min(4, cleanUrls.length);
+    const settled: Array<{ ok: boolean; catalog?: XmltvCatalog; error?: unknown }> = new Array(
+      cleanUrls.length
     );
+    let cursor = 0;
+    const workers = Array.from({ length: concurrency }, async () => {
+      while (cursor < cleanUrls.length) {
+        const idx = cursor++;
+        try {
+          const catalog = await this.fetchAndParseSingleUrl(cleanUrls[idx], opts);
+          settled[idx] = { ok: true, catalog };
+        } catch (error) {
+          settled[idx] = { ok: false, error };
+        }
+      }
+    });
+    await Promise.all(workers);
+
+    const results = settled
+      .filter((s): s is { ok: true; catalog: XmltvCatalog } => Boolean(s?.ok && s.catalog))
+      .map((s) => s.catalog);
+    if (results.length === 0) {
+      const firstErr = settled.find((s) => !s?.ok)?.error;
+      throw firstErr instanceof Error ? firstErr : new Error('All XMLTV EPG feeds failed to load');
+    }
+
     const merged = results.length === 1 ? results[0] : mergeXmltvCatalogs(results);
     this.setCatalog(merged);
     if (opts?.profileId) {

@@ -610,4 +610,136 @@ describe('v1.2.1 Features — Embedded MPV, Smart Failover, EPG Presets, Mini-Pl
     });
     expect(endedEvents).toHaveLength(1);
   });
+
+  it('blocks stale Episode 1 MPV events during Episode 2 transition and marks >=95% watched episodes completed', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vortix-mpv-ep-barrier-'));
+    cleanupFns.push(() => fs.rm(dir, { recursive: true, force: true }).catch(() => undefined));
+
+    // 1. PlaybackProgressStore marks >=95% watched (or last 15s) as completed so Up Next skips don't stick at EOF
+    const progressStore = new PlaybackProgressStore(dir);
+    const savedNearEnd = await progressStore.save({
+      mediaId: 'ep_1',
+      positionSec: 632,
+      durationSec: 635,
+      completed: false,
+      player: 'mpv-embedded',
+    });
+    expect(savedNearEnd.completed).toBe(true);
+    expect(savedNearEnd.positionSec).toBe(0);
+
+    const savedMid = await progressStore.save({
+      mediaId: 'ep_2',
+      positionSec: 300,
+      durationSec: 600,
+      completed: false,
+      player: 'mpv-embedded',
+    });
+    expect(savedMid.completed).toBe(false);
+    expect(savedMid.positionSec).toBe(300);
+
+    // 2. EmbeddedMpvController drops in-flight Episode 1 time-pos & EOF during Episode 2 load()
+    const fakeMpvExe = path.join(dir, 'mpv.exe');
+    await fs.writeFile(fakeMpvExe, 'fake-mpv', 'utf8');
+    const pipePath = buildMpvPipePath(`epbarrier-${Date.now()}`);
+    let serverSock: net.Socket | null = null;
+    let loadCount = 0;
+
+    const server = net.createServer((sock) => {
+      serverSock = sock;
+      let buf = '';
+      sock.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        let idx = buf.indexOf('\n');
+        while (idx >= 0) {
+          const line = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          if (line) {
+            const msg = JSON.parse(line) as { command?: unknown[]; request_id?: number };
+            if (Array.isArray(msg.command)) {
+              // Simulate stale Episode 1 time-pos=632 & EOF arriving while Episode 2 is setting volume
+              if (loadCount === 1 && msg.command[0] === 'set_property' && msg.command[1] === 'volume') {
+                sock.write(`${JSON.stringify({ event: 'property-change', name: 'time-pos', data: 632 })}\n`);
+                sock.write(`${JSON.stringify({ event: 'property-change', name: 'duration', data: 635 })}\n`);
+                sock.write(`${JSON.stringify({ event: 'end-file', reason: 'eof' })}\n`);
+              }
+              if (typeof msg.request_id === 'number') {
+                sock.write(`${JSON.stringify({ request_id: msg.request_id, data: null, error: 'success' })}\n`);
+              }
+              if (msg.command[0] === 'loadfile') {
+                loadCount += 1;
+                if (loadCount === 1) {
+                  sock.write(`${JSON.stringify({ event: 'property-change', name: 'duration', data: 635 })}\n`);
+                  sock.write(`${JSON.stringify({ event: 'property-change', name: 'time-pos', data: 625 })}\n`);
+                  sock.write(`${JSON.stringify({ event: 'playback-restart' })}\n`);
+                } else {
+                  sock.write(`${JSON.stringify({ event: 'property-change', name: 'duration', data: 600 })}\n`);
+                  sock.write(`${JSON.stringify({ event: 'property-change', name: 'time-pos', data: 1.5 })}\n`);
+                  sock.write(`${JSON.stringify({ event: 'playback-restart' })}\n`);
+                }
+              }
+            }
+          }
+          idx = buf.indexOf('\n');
+        }
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(pipePath, resolve));
+    cleanupFns.push(
+      () =>
+        new Promise<void>((resolve) => {
+          try {
+            serverSock?.destroy();
+          } catch {}
+          server.close(() => resolve());
+        })
+    );
+
+    const fakeParent = Object.assign(new EventEmitter(), {
+      isDestroyed: () => false,
+      isVisible: () => true,
+      isMinimized: () => false,
+      isFocused: () => true,
+      focus: () => undefined,
+      getContentBounds: () => ({ x: 0, y: 0, width: 1280, height: 720 }),
+      webContents: { getZoomFactor: () => 1 },
+    }) as unknown as BrowserWindow;
+
+    const ep2Events: Array<{ state: string; pos: number; dur: number; eof: boolean }> = [];
+    const ctrl = new EmbeddedMpvController({
+      progressStore,
+      onStateChange: (ev) => {
+        if (ev.mediaId === 'ser_ep2') {
+          ep2Events.push({ state: ev.state, pos: ev.positionSec, dur: ev.durationSec, eof: ev.eof });
+        }
+      },
+      dipToScreenRect: (_w, r) => r,
+      spawnFn: () => {
+        const fakeChild = new EventEmitter() as ChildProcess;
+        Object.defineProperty(fakeChild, 'exitCode', { value: null, writable: true });
+        return fakeChild;
+      },
+    });
+    cleanupFns.push(() => ctrl.dispose());
+    ctrl.attachParentWindow(fakeParent);
+    ctrl.setBounds({ x: 0, y: 0, width: 800, height: 450 });
+
+    await ctrl.load(
+      { proxyUrl: 'http://127.0.0.1:9/ep1.mp4', mediaId: 'ser_ep1', title: 'S1E1', volume: 80, customExePath: fakeMpvExe },
+      { pipePathOverride: pipePath }
+    );
+    await new Promise((r) => setTimeout(r, 40));
+
+    await ctrl.load(
+      { proxyUrl: 'http://127.0.0.1:9/ep2.mp4', mediaId: 'ser_ep2', title: 'S1E2', volume: 80, customExePath: fakeMpvExe },
+      { pipePathOverride: pipePath }
+    );
+    await new Promise((r) => setTimeout(r, 60));
+
+    // Zero stale pos=632 or eof=true leaked into ser_ep2!
+    expect(ep2Events.some((e) => e.pos > 100 || e.eof)).toBe(false);
+    expect(ctrl.getState().mediaId).toBe('ser_ep2');
+    expect(ctrl.getState().positionSec).toBe(1.5);
+    expect(ctrl.getState().durationSec).toBe(600);
+  });
 });

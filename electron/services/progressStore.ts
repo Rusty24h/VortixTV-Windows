@@ -71,11 +71,18 @@ export class PlaybackProgressStore {
     if (!mediaId) {
       throw new Error('mediaId is required to persist playback progress');
     }
+    const rawPos = Math.max(0, Number.isFinite(input.positionSec) ? input.positionSec : 0);
+    const durationSec = Math.max(0, Number.isFinite(input.durationSec) ? input.durationSec : 0);
+    // Treat >= 95% watched (or within last 15s of a >= 2 min video) as completed so Up Next skips
+    // don't leave episodes stuck 3s before the end on next open.
+    const reachedEndThreshold =
+      durationSec >= 120 && (rawPos / durationSec >= 0.95 || durationSec - rawPos <= 15);
+    const completed = Boolean(input.completed || reachedEndThreshold);
     const record: PlaybackProgressRecord = {
       mediaId,
-      positionSec: Math.max(0, Number.isFinite(input.positionSec) ? input.positionSec : 0),
-      durationSec: Math.max(0, Number.isFinite(input.durationSec) ? input.durationSec : 0),
-      completed: Boolean(input.completed),
+      positionSec: completed ? 0 : rawPos,
+      durationSec,
+      completed,
       player: input.player,
       updatedAt: input.updatedAt ?? Date.now(),
     };

@@ -82,7 +82,8 @@ export function buildMediaSessionArtwork(
   const pushUrl = (raw?: string | null) => {
     const trimmed = String(raw || '').trim();
     if (!trimmed || seen.has(trimmed)) return;
-    if (!/^(?:https?:\/\/|data:image\/|file:\/\/|\.?\/)/i.test(trimmed)) return;
+    // Chromium MediaSession rejects file:// MediaImage URIs with console errors; allow http(s), data, blob, and relative dev paths.
+    if (!/^(?:https?:\/\/|data:image\/|blob:|\.?\/)/i.test(trimmed)) return;
     seen.add(trimmed);
     const mime = inferArtworkMimeType(trimmed);
     out.push(mime ? { src: trimmed, sizes: '512x512', type: mime } : { src: trimmed, sizes: '512x512' });

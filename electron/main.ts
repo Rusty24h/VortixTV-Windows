@@ -333,20 +333,30 @@ function createMainWindow(profileStore?: ProfileStore, initialSettings?: {
     updateKeepAwake(wcId, false);
   });
 
-  win.once('ready-to-show', () => {
+  let shownOnce = false;
+  const revealMainWindow = () => {
+    if (shownOnce || win.isDestroyed()) return;
+    shownOnce = true;
+    if (win.isMinimized()) win.restore();
+    win.show();
     if (startupMode === 'fullscreen') {
-      win.show();
       win.setFullScreen(true);
     } else if (startupMode === 'maximized' || (startupMode === 'last' && savedBounds?.maximized)) {
       win.maximize();
-      win.show();
-    } else {
-      win.show();
+    }
+    if (!process.argv.includes('--smoke-test')) {
+      win.moveTop();
+      win.focus();
     }
     if (pendingPlaylistFile) {
       win.webContents.send(IPC_CHANNELS.APP_OPEN_PLAYLIST_FILE, pendingPlaylistFile);
       pendingPlaylistFile = null;
     }
+  };
+
+  win.once('ready-to-show', revealMainWindow);
+  win.webContents.once('did-finish-load', () => {
+    if (!shownOnce) revealMainWindow();
   });
 
   if (app.isPackaged) {
@@ -369,8 +379,10 @@ if (!singleInstanceLock) {
 
   app.on('second-instance', (_event, argv) => {
     const openedFile = extractM3uArg(argv);
-    if (mainWindow) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
+      if (!mainWindow.isVisible()) mainWindow.show();
+      mainWindow.moveTop();
       mainWindow.focus();
       if (openedFile) {
         mainWindow.webContents.send(IPC_CHANNELS.APP_OPEN_PLAYLIST_FILE, openedFile);

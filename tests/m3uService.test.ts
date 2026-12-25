@@ -3,6 +3,7 @@ import {
   extractClearKeyMapFromLicenseText,
   normalizeClearKeyLicenseJson,
   parseM3uPlaylist,
+  selectPrioritizedEpgUrls,
   splitM3uPipeHeaders,
 } from '../electron/services/m3uService';
 
@@ -98,5 +99,51 @@ describe('M3U / #KODIPROP / pipe-header / ClearKey & Multi-DRM parser', () => {
     );
     expect(pipe.headers.Cookie).toBe('a=1&b=2');
     expect(pipe.headers.Referer).toBe('https://ref.test/p');
+  });
+
+  it('prioritizes matching country & ALL_SOURCES EPG URLs instead of truncating blindly at 6', () => {
+    const manyUrls = [
+      'https://epg.test/epg_ripper_AL1.xml.gz',
+      'https://epg.test/epg_ripper_AR1.xml.gz',
+      'https://epg.test/epg_ripper_AT1.xml.gz',
+      'https://epg.test/epg_ripper_AU1.xml.gz',
+      'https://epg.test/epg_ripper_BA1.xml.gz',
+      'https://epg.test/epg_ripper_BE1.xml.gz',
+      'https://epg.test/epg_ripper_BG1.xml.gz',
+      'https://epg.test/epg_ripper_DUMMY_CHANNELS.xml.gz',
+      'https://epg.test/epg_ripper_ALL_SOURCES1.xml.gz',
+      'https://epg.test/epg_ripper_DE1.xml.gz',
+      'https://epg.test/epg_ripper_FR1.xml.gz',
+      'https://epg.test/epg_ripper_JP1.xml.gz',
+      'https://epg.test/epg_ripper_UK1.xml.gz',
+      'https://epg.test/epg_ripper_US1.xml.gz',
+    ];
+    const channels = [
+      { epgChannelId: 'CNN.us', country: 'US' },
+      { epgChannelId: 'ESPN.us', country: 'US' },
+      { epgChannelId: 'ABC.us', country: 'US' },
+      { epgChannelId: 'BBC1.uk', country: 'GB' },
+      { epgChannelId: 'ITV.uk', country: 'GB' },
+      { epgChannelId: 'NHK.jp', country: 'JP' },
+    ];
+    const picked = selectPrioritizedEpgUrls(manyUrls, channels, 5);
+    expect(picked).toHaveLength(5);
+    expect(picked[0]).toContain('ALL_SOURCES1');
+    expect(picked).toContain('https://epg.test/epg_ripper_US1.xml.gz');
+    expect(picked).toContain('https://epg.test/epg_ripper_UK1.xml.gz');
+    expect(picked).toContain('https://epg.test/epg_ripper_JP1.xml.gz');
+    expect(picked).not.toContain('https://epg.test/epg_ripper_DUMMY_CHANNELS.xml.gz');
+
+    // Full parser collects >6 EPG URLs and prioritizes matching countries end-to-end
+    const playlist = [
+      `#EXTM3U x-tvg-url="${manyUrls.join(', ')}"`,
+      '#EXTINF:-1 tvg-id="CNN.us" tvg-country="US" group-title="USA",CNN',
+      'https://cdn.test/cnn.m3u8',
+      '#EXTINF:-1 tvg-id="NHK.jp" tvg-country="JP" group-title="Japan",NHK',
+      'https://cdn.test/nhk.m3u8',
+    ].join('\n');
+    const parsed = parseM3uPlaylist(playlist);
+    expect(parsed.epgUrls).toHaveLength(manyUrls.length);
+    expect(parsed.epgUrls[0]).toContain('ALL_SOURCES1');
   });
 });

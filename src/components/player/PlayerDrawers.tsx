@@ -208,33 +208,35 @@ interface SkipIntroPillProps {
 export const SkipIntroPill: React.FC<SkipIntroPillProps> = ({ introSec, onAdjust, onSkip }) => (
   <div
     data-mpv-overlay="true"
-    className="absolute right-4 bottom-20 z-20 flex items-center gap-1 rounded-xl bg-black/80 border border-white/20 backdrop-blur-md p-1 shadow-2xl"
+    className="absolute right-4 bottom-20 z-20 overflow-hidden rounded-2xl bg-[#0a0f1d] p-[2px] shadow-2xl"
   >
-    <button
-      type="button"
-      onClick={() => onAdjust(-5)}
-      title="Shorten series intro skip by 5s"
-      className="px-2 py-1.5 rounded-lg text-[11px] font-mono text-slate-300 hover:bg-white/15 cursor-pointer"
-    >
-      -5s
-    </button>
-    <button
-      type="button"
-      onClick={onSkip}
-      className="px-3 py-1.5 rounded-lg text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer shadow"
-      style={{ background: 'var(--accent-primary)' }}
-    >
-      <FastForward className="w-3.5 h-3.5" />
-      Skip Intro (+{introSec}s)
-    </button>
-    <button
-      type="button"
-      onClick={() => onAdjust(5)}
-      title="Extend series intro skip by 5s"
-      className="px-2 py-1.5 rounded-lg text-[11px] font-mono text-slate-300 hover:bg-white/15 cursor-pointer"
-    >
-      +5s
-    </button>
+    <div className="flex items-center gap-1 rounded-[14px] border border-white/15 bg-[#0f172a] p-1">
+      <button
+        type="button"
+        onClick={() => onAdjust(-5)}
+        title="Shorten series intro skip by 5s"
+        className="px-2.5 py-1.5 rounded-[10px] text-[11px] font-mono text-slate-300 hover:bg-white/15 cursor-pointer"
+      >
+        -5s
+      </button>
+      <button
+        type="button"
+        onClick={onSkip}
+        className="px-3 py-1.5 rounded-[10px] text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer shadow"
+        style={{ background: 'var(--accent-primary)' }}
+      >
+        <FastForward className="w-3.5 h-3.5" />
+        Skip Intro (+{introSec}s)
+      </button>
+      <button
+        type="button"
+        onClick={() => onAdjust(5)}
+        title="Extend series intro skip by 5s"
+        className="px-2.5 py-1.5 rounded-[10px] text-[11px] font-mono text-slate-300 hover:bg-white/15 cursor-pointer"
+      >
+        +5s
+      </button>
+    </div>
   </div>
 );
 
@@ -259,52 +261,54 @@ export const UpNextOverlayCard: React.FC<UpNextOverlayCardProps> = ({
 }) => (
   <div
     data-mpv-overlay="true"
-    className="absolute right-4 bottom-20 z-30 w-80 rounded-2xl border vtx-panel-strong p-3.5 shadow-2xl space-y-2.5"
+    className="absolute right-4 bottom-20 z-30 w-80 overflow-hidden rounded-2xl bg-[#0a0f1d] p-[2px] shadow-2xl"
   >
-    <div className="flex items-start justify-between gap-2">
-      <div className="min-w-0">
-        <div className="text-[10px] font-bold uppercase tracking-wider text-blue-300">
-          Up Next in {remainingSec}s
+    <div className="rounded-[14px] border border-white/15 bg-[#0f172a] p-3.5 space-y-2.5">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-blue-300">
+            Up Next in {remainingSec}s
+          </div>
+          <div className="text-xs font-semibold text-white truncate mt-0.5">
+            S{seasonNum}E{episodeNum} · {episodeTitle}
+          </div>
         </div>
-        <div className="text-xs font-semibold text-white truncate mt-0.5">
-          S{seasonNum}E{episodeNum} · {episodeTitle}
-        </div>
+        <button
+          type="button"
+          onClick={onCancel}
+          className="p-1 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer"
+          aria-label="Cancel Up Next"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
       </div>
-      <button
-        type="button"
-        onClick={onCancel}
-        className="p-1 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer"
-        aria-label="Cancel Up Next"
-      >
-        <X className="w-3.5 h-3.5" />
-      </button>
-    </div>
-    <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
-      <div
-        className="h-full rounded-full transition-all duration-1000 ease-linear"
-        style={{
-          width: `${Math.max(0, Math.min(100, ((totalSec - remainingSec) / totalSec) * 100))}%`,
-          background: 'var(--accent-primary)',
-        }}
-      />
-    </div>
-    <div className="flex items-center justify-end gap-2">
-      <button
-        type="button"
-        onClick={onCancel}
-        className="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-white/10 hover:bg-white/20 text-slate-200 cursor-pointer"
-      >
-        Cancel
-      </button>
-      <button
-        type="button"
-        onClick={onPlayNow}
-        className="px-3 py-1 rounded-lg text-[11px] font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
-        style={{ background: 'var(--accent-primary)' }}
-      >
-        <SkipForward className="w-3.5 h-3.5" />
-        Play Now
-      </button>
+      <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+        <div
+          className="h-full rounded-full transition-all duration-1000 ease-linear"
+          style={{
+            width: `${Math.max(0, Math.min(100, ((totalSec - remainingSec) / totalSec) * 100))}%`,
+            background: 'var(--accent-primary)',
+          }}
+        />
+      </div>
+      <div className="flex items-center justify-end gap-2">
+        <button
+          type="button"
+          onClick={onCancel}
+          className="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-white/10 hover:bg-white/20 text-slate-200 cursor-pointer"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          onClick={onPlayNow}
+          className="px-3 py-1 rounded-lg text-[11px] font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
+          style={{ background: 'var(--accent-primary)' }}
+        >
+          <SkipForward className="w-3.5 h-3.5" />
+          Play Now
+        </button>
+      </div>
     </div>
   </div>
 );

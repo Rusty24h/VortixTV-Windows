@@ -320,7 +320,10 @@ export const App: React.FC = () => {
   const [channelDrawerOpen, setChannelDrawerOpen] = useState(false);
   const [episodesDrawerOpen, setEpisodesDrawerOpen] = useState(false);
   const [vodExitWatchNonce, setVodExitWatchNonce] = useState(0);
-  const [playbackEndedNonce, setPlaybackEndedNonce] = useState(0);
+  const [playbackEndedState, setPlaybackEndedState] = useState<{
+    nonce: number;
+    mediaId: string;
+  }>({ nonce: 0, mediaId: '' });
   const [quickCleanKind, setQuickCleanKind] = useState<'live' | 'vod' | 'series' | null>(null);
   const [catalogPrefsRev, setCatalogPrefsRev] = useState(0);
   const [profilePickerOpen, setProfilePickerOpen] = useState(false);
@@ -523,7 +526,10 @@ export const App: React.FC = () => {
             }
 
             if (info.eof) {
-              setPlaybackEndedNonce((n) => n + 1);
+              setPlaybackEndedState((prev) => ({
+                nonce: prev.nonce + 1,
+                mediaId: info.mediaId || currentMedia?.id || '',
+              }));
               showToast('Playback finished.');
             }
           },
@@ -2141,9 +2147,11 @@ export const App: React.FC = () => {
       onToggleEpisodesDrawer={(force) =>
         setEpisodesDrawerOpen((prev) => (typeof force === 'boolean' ? force : !prev))
       }
-      onSelectEpisode={(series, ep) =>
-        void handlePlayEpisode(series, ep, 0, preferredPlayer, null, activeMedia?.seriesSeasons)
-      }
+      onSelectEpisode={(series, ep) => {
+        const epPlayer =
+          controller.getActiveEngine() === 'mpv-embedded' ? 'mpv' : preferredPlayer;
+        void handlePlayEpisode(series, ep, 0, epPlayer, null, activeMedia?.seriesSeasons);
+      }}
       previousLiveChannel={previousLiveChannel}
       onRecallPreviousChannel={
         previousLiveChannel ? () => void handlePlayChannel(previousLiveChannel) : undefined
@@ -2159,7 +2167,8 @@ export const App: React.FC = () => {
         if (!bridge) return;
         void bridge.profiles.updateSettings(patch).then((updated) => setSettings(updated));
       }}
-      playbackEndedNonce={playbackEndedNonce}
+      playbackEndedNonce={playbackEndedState.nonce}
+      playbackEndedMediaId={playbackEndedState.mediaId}
       compact={epgGridOpen}
       miniMode={showFloatingMiniPlayer}
     />,

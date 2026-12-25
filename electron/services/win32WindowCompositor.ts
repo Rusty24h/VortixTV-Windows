@@ -3,6 +3,7 @@ export interface Win32Rect {
   y: number;
   width: number;
   height: number;
+  radius?: number;
 }
 
 export interface Win32ClientScreenRect extends Win32Rect {
@@ -14,7 +15,8 @@ export interface Win32CompositorApi {
   readNativeHandle(handleBuffer: Buffer): bigint | null;
   findMpvWindowByPid(pid: number): bigint | null;
   attachOwnerAndToolWindow(hwnd: bigint, ownerHwnd: bigint): boolean;
-  showAndPosition(hwnd: bigint, rect: Win32Rect): boolean;
+  showAndPosition(hwnd: bigint, rect: Win32Rect, opts?: { topmost?: boolean }): boolean;
+  setTopmost?(hwnd: bigint, topmost: boolean): boolean;
   hideWindow(hwnd: bigint): boolean;
   applyOverlayCutouts(hwnd: bigint, width: number, height: number, cutouts: Win32Rect[]): boolean;
   getClientScreenRect?(hwnd: bigint): Win32ClientScreenRect | null;
@@ -23,7 +25,8 @@ export interface Win32CompositorApi {
 
 const GWL_STYLE = -16;
 const GWL_EXSTYLE = -20;
-const GWLP_HWNDPARENT = -8;
+const HWND_TOPMOST = -1n;
+const HWND_NOTOPMOST = -2n;
 const WS_POPUP = 0x80000000n;
 const WS_CAPTION = 0x00c00000n;
 const WS_THICKFRAME = 0x00040000n;
@@ -42,16 +45,20 @@ const SWP_NOZORDER = 0x0004;
 const SWP_NOACTIVATE = 0x0010;
 const SWP_FRAMECHANGED = 0x0020;
 const SWP_SHOWWINDOW = 0x0040;
+const SWP_ASYNCWINDOWPOS = 0x4000;
 const SW_HIDE = 0;
 const SW_SHOWNOACTIVATE = 4;
 const SW_RESTORE = 9;
 const RGN_DIFF = 4;
 
 interface LoadedWin32Fns {
-  EnumWindows: (cb: unknown, lParam: number) => number;
-  EnumWindowsProc: unknown;
+  FindWindowExW: (
+    hwndParent: bigint,
+    hwndChildAfter: bigint,
+    clsName: string | null,
+    winName: string | null
+  ) => bigint;
   GetWindowThreadProcessId: (hwnd: bigint, outPid: Uint32Array) => number;
-  GetClassNameW: (hwnd: bigint, buf: Uint16Array, maxCount: number) => number;
   IsWindow: (hwnd: bigint) => number;
   IsIconic: (hwnd: bigint) => number;
   GetWindowLongPtrW: (hwnd: bigint, idx: number) => bigint;
@@ -65,17 +72,110 @@ interface LoadedWin32Fns {
     cy: number,
     flags: number
   ) => number;
-  ShowWindow: (hwnd: bigint, cmdShow: number) => number;
+  ShowWindowAsync: (hwnd: bigint, cmdShow: number) => number;
   GetClientRect: (hwnd: bigint, outRect: Int32Array) => number;
   GetWindowRect: (hwnd: bigint, outRect: Int32Array) => number;
   ClientToScreen: (hwnd: bigint, inOutPoint: Int32Array) => number;
   GetDpiForWindow?: (hwnd: bigint) => number;
   SetWindowRgn: (hwnd: bigint, hrgn: unknown, redraw: number) => number;
   CreateRectRgn: (x1: number, y1: number, x2: number, y2: number) => unknown;
+  CreateRoundRectRgn: (
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    wEllipse: number,
+    hEllipse: number
+  ) => unknown;
+  ExtCreateRegion?: (lpx: unknown, nCount: number, lpData: Buffer) => unknown;
   CombineRgn: (dest: unknown, src1: unknown, src2: unknown, mode: number) => number;
   DeleteObject: (obj: unknown) => number;
-  koffiRegister: (fn: (...args: unknown[]) => unknown, proto: unknown) => unknown;
-  koffiUnregister: (cb: unknown) => void;
+}
+
+/**
+ * Builds a Win32 RGNDATA (RDH_RECTANGLES) buffer for an exact scanline-rasterized
+ * rounded rectangle matching Chromium's analytical circle equation (dx^2 + dy^2 <= r^2).
+ * Unlike GDI CreateRoundRectRgn, this has 0px right/bottom off-by-one clipping and
+ * 0px polygon corner error across all radii and DPI scales.
+ */
+export function buildRoundedRectRgnData(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  rawRadius: number
+): Buffer | null {
+  const rectW = x2 - x1;
+  const rectH = y2 - y1;
+  if (rectW <= 0 || rectH <= 0) return null;
+  const r = Math.min(rawRadius, rectW / 2, rectH / 2);
+  if (r <= 0.5) return null;
+
+  const bandRows = Math.min(Math.ceil(r), Math.floor(rectH / 2));
+  const rects: Array<[number, number, number, number]> = [];
+  const pushRow = (lx: number, top: number, rx: number, bottom: number) => {
+    if (rx <= lx || bottom <= top) return;
+    const prev = rects[rects.length - 1];
+    if (prev && prev[0] === lx && prev[2] === rx && prev[3] === top) {
+      prev[3] = bottom;
+    } else {
+      rects.push([lx, top, rx, bottom]);
+    }
+  };
+
+  for (let i = 0; i < bandRows; i++) {
+    const dy = r - (i + 0.5);
+    const inset =
+      dy > 0 ? Math.max(0, Math.ceil(r - 0.5 - Math.sqrt(Math.max(0, r * r - dy * dy)))) : 0;
+    pushRow(x1 + inset, y1 + i, x2 - inset, y1 + i + 1);
+  }
+
+  const midTop = y1 + bandRows;
+  const midBot = y2 - bandRows;
+  if (midBot > midTop) {
+    pushRow(x1, midTop, x2, midBot);
+  }
+
+  for (let i = 0; i < bandRows; i++) {
+    const y = y2 - bandRows + i;
+    const dy = r - (y2 - y - 0.5);
+    const inset =
+      dy > 0 ? Math.max(0, Math.ceil(r - 0.5 - Math.sqrt(Math.max(0, r * r - dy * dy)))) : 0;
+    pushRow(x1 + inset, y, x2 - inset, y + 1);
+  }
+
+  if (rects.length === 0) return null;
+  let boundL = rects[0][0];
+  let boundT = rects[0][1];
+  let boundR = rects[0][2];
+  let boundB = rects[0][3];
+  for (let i = 1; i < rects.length; i++) {
+    const [l, t, ri, b] = rects[i];
+    if (l < boundL) boundL = l;
+    if (t < boundT) boundT = t;
+    if (ri > boundR) boundR = ri;
+    if (b > boundB) boundB = b;
+  }
+
+  const n = rects.length;
+  const buf = Buffer.alloc(32 + n * 16);
+  buf.writeUInt32LE(32, 0); // dwSize
+  buf.writeUInt32LE(1, 4); // iType = RDH_RECTANGLES
+  buf.writeUInt32LE(n, 8); // nCount
+  buf.writeUInt32LE(n * 16, 12); // nRgnSize
+  buf.writeInt32LE(boundL, 16); // rcBound.left
+  buf.writeInt32LE(boundT, 20); // rcBound.top
+  buf.writeInt32LE(boundR, 24); // rcBound.right
+  buf.writeInt32LE(boundB, 28); // rcBound.bottom
+  for (let k = 0; k < n; k++) {
+    const off = 32 + k * 16;
+    const [l, t, ri, b] = rects[k];
+    buf.writeInt32LE(l, off);
+    buf.writeInt32LE(t, off + 4);
+    buf.writeInt32LE(ri, off + 8);
+    buf.writeInt32LE(b, off + 12);
+  }
+  return buf;
 }
 
 let cachedFns: LoadedWin32Fns | null | undefined;
@@ -90,23 +190,18 @@ function loadWin32Fns(): LoadedWin32Fns | null {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const koffi = require('koffi') as {
       load: (dll: string) => { func: (sig: string) => unknown };
-      proto: (sig: string) => unknown;
-      pointer: (type: unknown) => unknown;
-      register: (fn: (...args: unknown[]) => unknown, proto: unknown) => unknown;
-      unregister: (cb: unknown) => void;
     };
     const user32 = koffi.load('user32.dll');
     const gdi32 = koffi.load('gdi32.dll');
 
-    const EnumWindowsProc = koffi.proto('int __stdcall EnumWindowsProc(uintptr_t hwnd, intptr_t lParam)');
-    const EnumWindowsProcPtr = koffi.pointer(EnumWindowsProc);
-    const EnumWindows = user32.func('int __stdcall EnumWindows(EnumWindowsProc *cb, intptr_t lParam)') as LoadedWin32Fns['EnumWindows'];
+    // Use callback-free FindWindowExW (never EnumWindows + koffi.register) so Windows cannot
+    // raise STATUS_FATAL_USER_CALLBACK_EXCEPTION (0xc000041d) across FFI trampolines.
+    const FindWindowExW = user32.func(
+      'uintptr_t __stdcall FindWindowExW(uintptr_t hWndParent, uintptr_t hWndChildAfter, str16 lpszClass, str16 lpszWindow)'
+    ) as LoadedWin32Fns['FindWindowExW'];
     const GetWindowThreadProcessId = user32.func(
       'uint32_t __stdcall GetWindowThreadProcessId(uintptr_t hwnd, _Out_ uint32_t *lpdwProcessId)'
     ) as LoadedWin32Fns['GetWindowThreadProcessId'];
-    const GetClassNameW = user32.func(
-      'int __stdcall GetClassNameW(uintptr_t hwnd, _Out_ uint16_t *lpClassName, int nMaxCount)'
-    ) as LoadedWin32Fns['GetClassNameW'];
     const IsWindow = user32.func('int __stdcall IsWindow(uintptr_t hwnd)') as LoadedWin32Fns['IsWindow'];
     const IsIconic = user32.func('int __stdcall IsIconic(uintptr_t hwnd)') as LoadedWin32Fns['IsIconic'];
     const GetWindowLongPtrW = user32.func(
@@ -116,11 +211,11 @@ function loadWin32Fns(): LoadedWin32Fns | null {
       'intptr_t __stdcall SetWindowLongPtrW(uintptr_t hwnd, int nIndex, intptr_t dwNewLong)'
     ) as LoadedWin32Fns['SetWindowLongPtrW'];
     const SetWindowPos = user32.func(
-      'int __stdcall SetWindowPos(uintptr_t hwnd, uintptr_t hwndInsertAfter, int X, int Y, int cx, int cy, uint32_t uFlags)'
+      'int __stdcall SetWindowPos(uintptr_t hwnd, intptr_t hwndInsertAfter, int X, int Y, int cx, int cy, uint32_t uFlags)'
     ) as LoadedWin32Fns['SetWindowPos'];
-    const ShowWindow = user32.func(
-      'int __stdcall ShowWindow(uintptr_t hwnd, int nCmdShow)'
-    ) as LoadedWin32Fns['ShowWindow'];
+    const ShowWindowAsync = user32.func(
+      'int __stdcall ShowWindowAsync(uintptr_t hwnd, int nCmdShow)'
+    ) as LoadedWin32Fns['ShowWindowAsync'];
     const GetClientRect = user32.func(
       'int __stdcall GetClientRect(uintptr_t hwnd, _Out_ int32_t *lpRect)'
     ) as LoadedWin32Fns['GetClientRect'];
@@ -144,6 +239,17 @@ function loadWin32Fns(): LoadedWin32Fns | null {
     const CreateRectRgn = gdi32.func(
       'void * __stdcall CreateRectRgn(int x1, int y1, int x2, int y2)'
     ) as LoadedWin32Fns['CreateRectRgn'];
+    const CreateRoundRectRgn = gdi32.func(
+      'void * __stdcall CreateRoundRectRgn(int x1, int y1, int x2, int y2, int wEllipse, int hEllipse)'
+    ) as LoadedWin32Fns['CreateRoundRectRgn'];
+    let ExtCreateRegion: LoadedWin32Fns['ExtCreateRegion'];
+    try {
+      ExtCreateRegion = gdi32.func(
+        'void * __stdcall ExtCreateRegion(void *lpx, uint32_t nCount, uint8_t *lpData)'
+      ) as LoadedWin32Fns['ExtCreateRegion'];
+    } catch {
+      ExtCreateRegion = undefined;
+    }
     const CombineRgn = gdi32.func(
       'int __stdcall CombineRgn(void *hrgnDst, void *hrgnSrc1, void *hrgnSrc2, int iMode)'
     ) as LoadedWin32Fns['CombineRgn'];
@@ -152,26 +258,24 @@ function loadWin32Fns(): LoadedWin32Fns | null {
     ) as LoadedWin32Fns['DeleteObject'];
 
     cachedFns = {
-      EnumWindows,
-      EnumWindowsProc: EnumWindowsProcPtr,
+      FindWindowExW,
       GetWindowThreadProcessId,
-      GetClassNameW,
       IsWindow,
       IsIconic,
       GetWindowLongPtrW,
       SetWindowLongPtrW,
       SetWindowPos,
-      ShowWindow,
+      ShowWindowAsync,
       GetClientRect,
       GetWindowRect,
       ClientToScreen,
       GetDpiForWindow,
       SetWindowRgn,
       CreateRectRgn,
+      CreateRoundRectRgn,
+      ExtCreateRegion,
       CombineRgn,
       DeleteObject,
-      koffiRegister: koffi.register.bind(koffi),
-      koffiUnregister: koffi.unregister.bind(koffi),
     };
     return cachedFns;
   } catch {
@@ -203,6 +307,7 @@ export function createWin32WindowCompositor(): Win32CompositorApi {
       findMpvWindowByPid: () => null,
       attachOwnerAndToolWindow: () => false,
       showAndPosition: () => false,
+      setTopmost: () => false,
       hideWindow: () => false,
       applyOverlayCutouts: () => false,
       getClientScreenRect: () => null,
@@ -216,61 +321,41 @@ export function createWin32WindowCompositor(): Win32CompositorApi {
 
     findMpvWindowByPid(pid: number): bigint | null {
       if (!pid || pid <= 0) return null;
-      let mpvExactHwnd: bigint | null = null;
       const pidOut = new Uint32Array(1);
-      const clsBuf = new Uint16Array(64);
-
-      let cb: unknown = null;
       try {
-        cb = fns.koffiRegister((rawHwnd: unknown) => {
-          const hwnd = typeof rawHwnd === 'bigint' ? rawHwnd : BigInt(Number(rawHwnd || 0));
-          if (hwnd <= 0n) return 1;
+        let cursor = 0n;
+        // Strictly match ONLY the actual D3D11 video window (class === 'mpv') via FindWindowExW.
+        // Zero native callbacks -> immune to 0xc000041d callback crashes.
+        for (let guard = 0; guard < 64; guard++) {
+          const found = BigInt(fns.FindWindowExW(0n, cursor, 'mpv', null));
+          if (found <= 0n || found === cursor) break;
+          cursor = found;
           pidOut[0] = 0;
-          fns.GetWindowThreadProcessId(hwnd, pidOut);
-          if (pidOut[0] !== pid) return 1;
-
-          const len = fns.GetClassNameW(hwnd, clsBuf, clsBuf.length);
-          let clsName = '';
-          if (len > 0) {
-            clsName = Buffer.from(clsBuf.buffer, 0, len * 2).toString('utf16le');
-          }
-          // Strictly match ONLY the actual D3D11 video window (class === 'mpv').
-          // Never match helper windows like 'mpv-smtc' or 'IME'.
-          if (clsName.toLowerCase() === 'mpv') {
-            mpvExactHwnd = hwnd;
-            return 0; // stop enumeration
-          }
-          return 1;
-        }, fns.EnumWindowsProc);
-        fns.EnumWindows(cb, 0);
-      } catch {
-        // ignore enumeration errors
-      } finally {
-        if (cb) {
-          try {
-            fns.koffiUnregister(cb);
-          } catch {
-            // ignore
+          fns.GetWindowThreadProcessId(found, pidOut);
+          if (pidOut[0] === pid) {
+            return found;
           }
         }
+      } catch {
+        // ignore lookup errors
       }
-      return mpvExactHwnd;
+      return null;
     },
 
-    attachOwnerAndToolWindow(hwnd: bigint, ownerHwnd: bigint): boolean {
-      if (hwnd <= 0n || ownerHwnd <= 0n || !fns.IsWindow(hwnd)) return false;
+    attachOwnerAndToolWindow(hwnd: bigint, _ownerHwnd: bigint): boolean {
+      if (hwnd <= 0n || !fns.IsWindow(hwnd)) return false;
       try {
-        // Attach owner so MPV stays locked in Z-order directly above VortixTV and never floats over other apps
-        fns.SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, ownerHwnd);
-
-        // Strip any border/caption styles so MPV's video area matches the exact target rectangle with 0px chrome
+        // CRITICAL: Never set GWLP_HWNDPARENT across different processes (mpv.exe -> VortixTV.exe).
+        // Cross-process ownership implicitly calls Win32 AttachThreadInput, corrupting Windows TSF/IME
+        // (msctf.dll / imm32.dll) and causing 0xc000041d / 0xc0000005 crashes during episode switches.
+        // Instead, strip frame chrome + hide from Taskbar/Alt-Tab via WS_EX_TOOLWINDOW and manage
+        // Z-order asynchronously via SetWindowPos(HWND_TOPMOST/HWND_NOTOPMOST, SWP_ASYNCWINDOWPOS).
         const curStyle = BigInt(fns.GetWindowLongPtrW(hwnd, GWL_STYLE));
         const nextStyle = (curStyle & ~WS_FRAME_BITS) | WS_POPUP;
         if (nextStyle !== curStyle) {
           fns.SetWindowLongPtrW(hwnd, GWL_STYLE, nextStyle);
         }
 
-        // Hide MPV completely from Windows Taskbar & Alt+Tab via WS_EX_TOOLWINDOW
         const curEx = BigInt(fns.GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
         const nextEx = (curEx | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW;
         if (nextEx !== curEx) {
@@ -284,7 +369,7 @@ export function createWin32WindowCompositor(): Win32CompositorApi {
           0,
           0,
           0,
-          SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
+          SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS
         );
         return true;
       } catch {
@@ -292,26 +377,45 @@ export function createWin32WindowCompositor(): Win32CompositorApi {
       }
     },
 
-    showAndPosition(hwnd: bigint, rect: Win32Rect): boolean {
+    showAndPosition(hwnd: bigint, rect: Win32Rect, opts?: { topmost?: boolean }): boolean {
       if (hwnd <= 0n || !fns.IsWindow(hwnd)) return false;
       try {
-        // If MPV started minimized (WS_MINIMIZE), restore it cleanly without stealing keyboard focus
+        // Asynchronous show/restore prevents cross-process synchronous WM_ACTIVATE re-entrancy
         if (fns.IsIconic(hwnd)) {
-          fns.ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+          fns.ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE);
           if (fns.IsIconic(hwnd)) {
-            fns.ShowWindow(hwnd, SW_RESTORE);
+            fns.ShowWindowAsync(hwnd, SW_RESTORE);
           }
         } else {
-          fns.ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+          fns.ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE);
         }
+        const zOrder = opts?.topmost === false ? HWND_NOTOPMOST : HWND_TOPMOST;
         const ok = fns.SetWindowPos(
           hwnd,
-          0n,
+          zOrder,
           Math.round(rect.x),
           Math.round(rect.y),
           Math.max(64, Math.round(rect.width)),
           Math.max(48, Math.round(rect.height)),
-          SWP_NOACTIVATE | SWP_SHOWWINDOW
+          SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS
+        );
+        return Boolean(ok);
+      } catch {
+        return false;
+      }
+    },
+
+    setTopmost(hwnd: bigint, topmost: boolean): boolean {
+      if (hwnd <= 0n || !fns.IsWindow(hwnd)) return false;
+      try {
+        const ok = fns.SetWindowPos(
+          hwnd,
+          topmost ? HWND_TOPMOST : HWND_NOTOPMOST,
+          0,
+          0,
+          0,
+          0,
+          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS
         );
         return Boolean(ok);
       } catch {
@@ -322,7 +426,16 @@ export function createWin32WindowCompositor(): Win32CompositorApi {
     hideWindow(hwnd: bigint): boolean {
       if (hwnd <= 0n || !fns.IsWindow(hwnd)) return false;
       try {
-        fns.ShowWindow(hwnd, SW_HIDE);
+        fns.SetWindowPos(
+          hwnd,
+          HWND_NOTOPMOST,
+          0,
+          0,
+          0,
+          0,
+          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS
+        );
+        fns.ShowWindowAsync(hwnd, SW_HIDE);
         return true;
       } catch {
         return false;
@@ -369,12 +482,33 @@ export function createWin32WindowCompositor(): Win32CompositorApi {
         if (!baseRgn) return false;
 
         for (const c of cutouts) {
-          const x1 = Math.max(0, Math.min(w, Math.floor(c.x)));
-          const y1 = Math.max(0, Math.min(h, Math.floor(c.y)));
-          const x2 = Math.max(x1, Math.min(w, Math.ceil(c.x + c.width)));
-          const y2 = Math.max(y1, Math.min(h, Math.ceil(c.y + c.height)));
-          if (x2 - x1 <= 0 || y2 - y1 <= 0) continue;
-          const hole = fns.CreateRectRgn(x1, y1, x2, y2);
+          const x1 = Math.floor(c.x);
+          const y1 = Math.floor(c.y);
+          const x2 = Math.ceil(c.x + c.width);
+          const y2 = Math.ceil(c.y + c.height);
+          // Skip cutouts completely outside the MPV window bounds
+          if (x2 <= 0 || y2 <= 0 || x1 >= w || y1 >= h || x2 - x1 <= 0 || y2 - y1 <= 0) continue;
+          const rad = Math.max(0, Number(c.radius) || 0);
+          let hole: unknown = null;
+          if (rad > 0.5) {
+            if (fns.ExtCreateRegion) {
+              const rgnData = buildRoundedRectRgnData(x1, y1, x2, y2, rad);
+              if (rgnData) {
+                hole = fns.ExtCreateRegion(null, rgnData.length, rgnData);
+              }
+            }
+            if (!hole) {
+              const ellipse = Math.max(1, Math.round(rad * 2) - 1);
+              hole = fns.CreateRoundRectRgn(x1, y1, x2 + 1, y2 + 1, ellipse, ellipse);
+            }
+          } else {
+            hole = fns.CreateRectRgn(
+              Math.max(0, x1),
+              Math.max(0, y1),
+              Math.min(w, x2),
+              Math.min(h, y2)
+            );
+          }
           if (hole) {
             fns.CombineRgn(baseRgn, baseRgn, hole, RGN_DIFF);
             fns.DeleteObject(hole);

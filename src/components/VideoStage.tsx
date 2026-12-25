@@ -112,6 +112,7 @@ export interface VideoStageProps {
   onRestartProgram?: () => void;
   onUpdateSettings?: (patch: Partial<AppSettings>) => void;
   playbackEndedNonce?: number;
+  playbackEndedMediaId?: string;
   compact?: boolean;
   miniMode?: boolean;
   className?: string;
@@ -149,6 +150,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   onRestartProgram,
   onUpdateSettings,
   playbackEndedNonce = 0,
+  playbackEndedMediaId = '',
   compact = false,
   miniMode = false,
   className = '',
@@ -321,7 +323,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         void bridge.embeddedMpv.setVisible(false);
         return;
       }
-      // Measure any active floating HTML overlays inside the stage so Win32 punches live cutouts
+      // Measure any active floating HTML overlays inside the stage so Win32 punches rounded live cutouts
       const cutouts: EmbeddedMpvCutout[] = [];
       const stageEl = stageRef.current;
       if (stageEl) {
@@ -333,11 +335,17 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           const ix2 = Math.min(r.right, ovRect.right);
           const iy2 = Math.min(r.bottom, ovRect.bottom);
           if (ix2 - ix1 > 2 && iy2 - iy1 > 2) {
+            const rawRad = parseFloat(window.getComputedStyle(ov).borderTopLeftRadius) || 0;
+            const maxRad = Math.min(ovRect.width, ovRect.height) / 2;
+            const radius = Math.max(0, Math.min(maxRad, rawRad));
+            // Pass exact subpixel overlay geometry + border-radius so Win32 ExtCreateRegion
+            // scales to physical pixels without pre-rounding drift.
             cutouts.push({
-              x: Math.floor(ix1),
-              y: Math.floor(iy1),
-              width: Math.ceil(ix2 - ix1),
-              height: Math.ceil(iy2 - iy1),
+              x: ovRect.left,
+              y: ovRect.top,
+              width: ovRect.width,
+              height: ovRect.height,
+              radius,
             });
           }
         });
@@ -476,6 +484,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     setShowSleepMenu(false);
     setUpNextRemainingSec(null);
     setUpNextCancelledForId('');
+    lastEndedNonceRef.current = playbackEndedNonce;
     setSkipIntroDismissedForId('');
     setPrimarySub(null);
     setSecondarySub(null);
@@ -685,13 +694,22 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     ) {
       return;
     }
+    // Require telemetry to belong strictly to the active episode so stale end-of-episode
+    // telemetry from Episode N never triggers Up Next immediately as Episode N+1 starts.
+    const telemetryMatchesEpisode = telemetry.mediaId === media.id;
     const nearEnd =
+      telemetryMatchesEpisode &&
       telemetry.durationSec > 120 &&
-      telemetry.positionSec > 0 &&
+      telemetry.positionSec > 10 &&
+      telemetry.positionSec < telemetry.durationSec &&
       telemetry.durationSec - telemetry.positionSec <= 20 &&
       !telemetry.paused;
-    const endedNow = playbackEndedNonce !== lastEndedNonceRef.current;
-    if (endedNow) lastEndedNonceRef.current = playbackEndedNonce;
+    const endedNow =
+      playbackEndedNonce !== lastEndedNonceRef.current &&
+      (!playbackEndedMediaId || playbackEndedMediaId === media.id);
+    if (playbackEndedNonce !== lastEndedNonceRef.current) {
+      lastEndedNonceRef.current = playbackEndedNonce;
+    }
     if ((nearEnd || endedNow) && upNextRemainingSec === null) {
       setUpNextRemainingSec(countdownTotalSec);
     }
@@ -701,10 +719,12 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     media,
     onSelectEpisode,
     upNextCancelledForId,
+    telemetry.mediaId,
     telemetry.durationSec,
     telemetry.positionSec,
     telemetry.paused,
     playbackEndedNonce,
+    playbackEndedMediaId,
     countdownTotalSec,
     upNextRemainingSec,
   ]);
@@ -1412,19 +1432,21 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           {numJumpBuffer && (
             <div
               data-mpv-overlay="true"
-              className="absolute top-14 right-4 z-30 px-4 py-2.5 rounded-2xl border vtx-panel-strong shadow-2xl text-right"
+              className="absolute top-14 right-4 z-30 overflow-hidden rounded-2xl bg-[#0a0f1d] p-[2px] shadow-2xl"
             >
-              <div className="text-[10px] font-bold uppercase tracking-wider text-blue-300">
-                Channel Jump
-              </div>
-              <div className="text-2xl font-mono font-bold text-white tracking-widest">
-                {numJumpBuffer}
-              </div>
-              {numericJumpPreview && (
-                <div className="text-xs text-slate-300 truncate max-w-[200px] mt-0.5">
-                  {numericJumpPreview.name}
+              <div className="rounded-[14px] border border-white/15 bg-[#0f172a] px-4 py-2.5 text-right">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-blue-300">
+                  Channel Jump
                 </div>
-              )}
+                <div className="text-2xl font-mono font-bold text-white tracking-widest">
+                  {numJumpBuffer}
+                </div>
+                {numericJumpPreview && (
+                  <div className="text-xs text-slate-300 truncate max-w-[200px] mt-0.5">
+                    {numericJumpPreview.name}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -1443,9 +1465,11 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           {osdFeedback && (
             <div
               data-mpv-overlay="true"
-              className="absolute top-14 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-black/80 border border-white/20 backdrop-blur-md text-xs font-semibold text-white shadow-xl pointer-events-none"
+              className="absolute top-14 left-1/2 -translate-x-1/2 z-30 overflow-hidden rounded-full bg-[#0a0f1d] p-[2px] shadow-xl pointer-events-none"
             >
-              {osdFeedback}
+              <div className="rounded-full border border-white/15 bg-[#0f172a] px-3.5 py-1.5 text-xs font-semibold text-white">
+                {osdFeedback}
+              </div>
             </div>
           )}
 

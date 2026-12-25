@@ -181,4 +181,16 @@ describe('XmltvService (.xml & .xml.gz) & EpgMappingStore persistence', () => {
     });
     expect(batch[0].now?.title).toBe('Current Broadcast');
   });
+
+  it('loads multiple XMLTV feeds concurrently and tolerates dead/404 feeds without aborting the batch', async () => {
+    const mappingStore = new EpgMappingStore(tmpDir);
+    const xmltv = new XmltvService(mappingStore, { allowLoopbackUpstream: true });
+    const loaded = await xmltv.loadFromUrls([
+      `${baseUrl}/missing-feed-404.xml.gz`,
+      `${baseUrl}/guide.xml.gz`,
+      `${baseUrl}/another-dead-feed.xml`,
+    ]);
+    expect(Object.keys(loaded.channelsById)).toContain('bbc1.uk');
+    expect(loaded.programsByChannel['sky.sports.main']).toHaveLength(1);
+  });
 });

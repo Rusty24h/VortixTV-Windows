@@ -14,10 +14,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -35,15 +35,50 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npm run fetch:mpv
 
-      - name: Build & Publish Windows x64 NSIS + Portable installers
+      - name: Build Windows x64 NSIS + Portable installers
+        shell: pwsh
+        run: |
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npx electron-builder --win nsis portable --publish never
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Smoke-test packaged VortixTV.exe
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "release\win-unpacked\VortixTV.exe" -ArgumentList "--smoke-test" -PassThru -Wait
+          Write-Host "SMOKE_EXIT=$($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+
+      - name: Validate Winget v1.6.0 manifests
+        shell: pwsh
+        run: |
+          $ver = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          npm run winget:manifest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Get-Command winget -ErrorAction SilentlyContinue) {
+            winget validate --manifest "winget\manifests\r\Rusty24h\VortixTV\$ver"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Publish GitHub Release (single canonical release path)
+        if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          npm run build
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ("${{ github.ref }}" -like "refs/tags/v*") {
-            npx electron-builder --win --publish always
+          $tag = "${{ github.ref_name }}"
+          $ver = $tag.TrimStart('v')
+          $assets = @(
+            "release\VortixTV-$ver-win-x64-setup.exe",
+            "release\VortixTV-$ver-win-x64-setup.exe.blockmap",
+            "release\VortixTV-$ver-win-x64-portable.exe",
+            "release\latest.yml"
+          )
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @assets --clobber
           } else {
-            npx electron-builder --win --publish never
+            gh release create $tag @assets --title "VortixTV for Windows $tag" --generate-notes
           }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

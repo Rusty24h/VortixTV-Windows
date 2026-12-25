@@ -348,10 +348,63 @@ export function normalizeBrowserClearKeyResponse(rawText: string): string | null
   return null;
 }
 
+export interface TerminalStreamErrorInfo {
+  terminal: boolean;
+  httpStatus?: number;
+  kind?: 'geo-blocked' | 'offline' | 'bad-request';
+  userMessage: string;
+}
+
+/**
+ * Classifies non-recoverable HTTP stream errors (403/451 geo-block, 404/410 offline, 400 expired)
+ * so VortixTV fails fast with a clear message instead of burning 3 reconnect retries.
+ * Intentionally leaves 401 (Stalker token refresh) and 5xx/timeouts retryable.
+ */
+export function classifyTerminalHttpError(
+  httpStatus?: number,
+  rawMessage?: string
+): TerminalStreamErrorInfo {
+  let status = typeof httpStatus === 'number' && httpStatus > 0 ? Math.round(httpStatus) : 0;
+  if (!status && rawMessage) {
+    const m = String(rawMessage).match(/\b(?:HTTP|status|code)[\s:=]*(400|403|404|410|451)\b/i);
+    if (m) status = Number(m[1]);
+  }
+
+  if (status === 403 || status === 451) {
+    return {
+      terminal: true,
+      httpStatus: status,
+      kind: 'geo-blocked',
+      userMessage: `Stream unavailable in your region or access denied (HTTP ${status}).`,
+    };
+  }
+  if (status === 404 || status === 410) {
+    return {
+      terminal: true,
+      httpStatus: status,
+      kind: 'offline',
+      userMessage: `Stream is currently offline or no longer available (HTTP ${status}).`,
+    };
+  }
+  if (status === 400) {
+    return {
+      terminal: true,
+      httpStatus: 400,
+      kind: 'bad-request',
+      userMessage: 'Stream rejected the request or link expired (HTTP 400).',
+    };
+  }
+  return {
+    terminal: false,
+    httpStatus: status || undefined,
+    userMessage: rawMessage || 'Stream playback error',
+  };
+}
+
 export function formatShakaError(
   err: unknown,
   drm?: DrmMeta
-): { message: string; code: number; isCdmUnavailable: boolean } {
+): { message: string; code: number; httpStatus?: number; isCdmUnavailable: boolean } {
   const rec = (err && typeof err === 'object' ? err : {}) as {
     code?: number;
     message?: string;
@@ -381,11 +434,15 @@ export function formatShakaError(
     };
   }
   if (code === 1001 && Array.isArray(rec.data) && rec.data.length >= 2) {
-    const httpStatus = rec.data[1];
+    const httpStatus = Number(rec.data[1]) || undefined;
+    const classified = classifyTerminalHttpError(httpStatus);
     return {
       code,
+      httpStatus,
       isCdmUnavailable: false,
-      message: `Shaka Error 1001 (HTTP ${String(httpStatus)})`,
+      message: classified.terminal
+        ? classified.userMessage
+        : `Shaka Error 1001 (HTTP ${String(rec.data[1])})`,
     };
   }
   const fallbackMsg =
@@ -485,6 +542,7 @@ export class PlayerController {
   private liveStallCheckTimer: ReturnType<typeof setInterval> | null = null;
   private silentAudioTimer: ReturnType<typeof setInterval> | null = null;
   private silentAudioTriggered = false;
+  private lastEndedMediaId = '';
   private lastLiveTimePos = -1;
   private lastLiveProgressAt = 0;
   private wasHealthyLive = false;
@@ -703,7 +761,8 @@ export class PlayerController {
 
   private async tryLiveFallbackOrReconnect(
     failedEngine: ActivePlayerEngine,
-    reason: string
+    reason: string,
+    opts?: { skipReconnect?: boolean }
   ): Promise<boolean> {
     const sourceSnapshot = this.currentSource;
     const isEmbeddedMpv = failedEngine === 'mpv-embedded';
@@ -794,8 +853,8 @@ export class PlayerController {
       }
     }
 
-    // 3. Standard live auto-reconnect backoff (up to 3 attempts)
-    if (this.scheduleAutoReconnect(reason)) {
+    // 3. Standard live auto-reconnect backoff (up to 3 attempts — skipped for terminal 403/404/400/410/451 errors)
+    if (!opts?.skipReconnect && this.scheduleAutoReconnect(reason)) {
       return true;
     }
 
@@ -910,6 +969,7 @@ export class PlayerController {
       this.attemptedBackupChannelFailover = false;
       this.fallbackInFlight = false;
       this.silentAudioTriggered = false;
+      this.lastEndedMediaId = '';
     }
     if (this.activeEngine === 'mpv-embedded') {
       await this.bridge?.embeddedMpv?.stop().catch(() => undefined);
@@ -925,7 +985,7 @@ export class PlayerController {
     await this.stopWebPlayback();
 
     this.currentSource = source;
-    this.telemetry = emptyTelemetry();
+    this.telemetry = { ...emptyTelemetry(), mediaId: source.mediaId };
     this.lastQualitySample = null;
 
     // Do not pre-warn for MKV containers since modern Electron/Chromium decodes H.264/HEVC/AAC MKV cleanly;
@@ -967,14 +1027,19 @@ export class PlayerController {
       if (engine === 'shaka') {
         await this.teardownMseInstances();
         const formatted = formatShakaError(err, source.drmMeta);
+        const terminalInfo = classifyTerminalHttpError(formatted.httpStatus, formatted.message);
         if (source.isLive && !formatted.isCdmUnavailable) {
-          const handled = await this.tryLiveFallbackOrReconnect('shaka', formatted.message);
+          const handled = await this.tryLiveFallbackOrReconnect(
+            'shaka',
+            terminalInfo.terminal ? terminalInfo.userMessage : formatted.message,
+            { skipReconnect: terminalInfo.terminal }
+          );
           if (handled) {
             return this.activeEngine;
           }
         }
         this.callbacks.onError?.({
-          message: formatted.message,
+          message: terminalInfo.terminal ? terminalInfo.userMessage : formatted.message,
           recoverable: false,
           engine: 'shaka',
         });
@@ -1023,6 +1088,7 @@ export class PlayerController {
       this.attemptedBackupChannelFailover = false;
       this.fallbackInFlight = false;
       this.silentAudioTriggered = false;
+      this.lastEndedMediaId = '';
     }
     if (this.activeExternalPlayer) {
       if (this.activeExternalSessionId) {
@@ -1039,6 +1105,7 @@ export class PlayerController {
     this.telemetry = {
       ...emptyTelemetry(),
       engine: 'mpv-embedded',
+      mediaId: source.mediaId,
       paused: false,
       positionSec: Math.max(0, source.resumeSec || 0),
     };
@@ -1444,6 +1511,31 @@ export class PlayerController {
         void this.emitUnsupportedCodecNotice(codecCheck.detectedCodecs, codecCheck.reason);
       }
       if (data.fatal) {
+        const respCode = (data as { response?: { code?: number } }).response?.code;
+        const terminalInfo = classifyTerminalHttpError(respCode, data.details);
+        if (terminalInfo.terminal) {
+          hls.stopLoad();
+          if (source.isLive) {
+            void this.tryLiveFallbackOrReconnect('hls', terminalInfo.userMessage, {
+              skipReconnect: true,
+            }).then((handled) => {
+              if (!handled) {
+                this.callbacks.onError?.({
+                  message: terminalInfo.userMessage,
+                  recoverable: false,
+                  engine: 'hls',
+                });
+              }
+            });
+          } else {
+            this.callbacks.onError?.({
+              message: terminalInfo.userMessage,
+              recoverable: false,
+              engine: 'hls',
+            });
+          }
+          return;
+        }
         if (source.isLive && !this.wasHealthyLive && !this.attemptedLiveFormatFallback) {
           void this.tryLiveFallbackOrReconnect('hls', data.details || data.type).then((handled) => {
             if (!handled) {
@@ -1586,33 +1678,61 @@ export class PlayerController {
       }
     });
 
-    player.on(mpegts.Events.ERROR, (errType: string, errDetail: string) => {
-      const combinedErr = `${errType} ${errDetail}`;
-      const check = detectUnsupportedCodecs({
-        errorMessage: combinedErr,
-        videoCodec: this.telemetry.videoCodec,
-        audioCodec: this.telemetry.audioCodec,
-      });
-      if (check.unsupported) {
-        void this.emitUnsupportedCodecNotice(check.detectedCodecs, check.reason);
-      } else if (source.isLive) {
-        void this.tryLiveFallbackOrReconnect('mpegts', errDetail || errType).then((handled) => {
-          if (!handled) {
-            this.callbacks.onError?.({
-              message: `MPEG-TS error: ${errType} (${errDetail})`,
-              recoverable: false,
-              engine: 'mpegts',
-            });
-          }
+    player.on(
+      mpegts.Events.ERROR,
+      (errType: string, errDetail: string, errInfo?: { code?: number; msg?: string }) => {
+        const combinedErr = `${errType} ${errDetail} ${errInfo?.msg || ''}`.trim();
+        const check = detectUnsupportedCodecs({
+          errorMessage: combinedErr,
+          videoCodec: this.telemetry.videoCodec,
+          audioCodec: this.telemetry.audioCodec,
         });
-        return;
+        if (check.unsupported) {
+          void this.emitUnsupportedCodecNotice(check.detectedCodecs, check.reason);
+        } else {
+          const terminalInfo = classifyTerminalHttpError(errInfo?.code, combinedErr);
+          if (terminalInfo.terminal) {
+            if (source.isLive) {
+              void this.tryLiveFallbackOrReconnect('mpegts', terminalInfo.userMessage, {
+                skipReconnect: true,
+              }).then((handled) => {
+                if (!handled) {
+                  this.callbacks.onError?.({
+                    message: terminalInfo.userMessage,
+                    recoverable: false,
+                    engine: 'mpegts',
+                  });
+                }
+              });
+            } else {
+              this.callbacks.onError?.({
+                message: terminalInfo.userMessage,
+                recoverable: false,
+                engine: 'mpegts',
+              });
+            }
+            return;
+          }
+          if (source.isLive) {
+            void this.tryLiveFallbackOrReconnect('mpegts', errDetail || errType).then((handled) => {
+              if (!handled) {
+                this.callbacks.onError?.({
+                  message: `MPEG-TS error: ${errType} (${errDetail})`,
+                  recoverable: false,
+                  engine: 'mpegts',
+                });
+              }
+            });
+            return;
+          }
+        }
+        this.callbacks.onError?.({
+          message: `MPEG-TS error: ${errType} (${errDetail})`,
+          recoverable: false,
+          engine: 'mpegts',
+        });
       }
-      this.callbacks.onError?.({
-        message: `MPEG-TS error: ${errType} (${errDetail})`,
-        recoverable: false,
-        engine: 'mpegts',
-      });
-    });
+    );
 
     player.attachMediaElement(video);
     player.load();
@@ -1769,10 +1889,15 @@ export class PlayerController {
         );
       }
       if (source.isLive && !formatted.isCdmUnavailable && detail?.severity === 2) {
-        void this.tryLiveFallbackOrReconnect('shaka', formatted.message).then((handled) => {
+        const terminalInfo = classifyTerminalHttpError(formatted.httpStatus, formatted.message);
+        void this.tryLiveFallbackOrReconnect(
+          'shaka',
+          terminalInfo.terminal ? terminalInfo.userMessage : formatted.message,
+          { skipReconnect: terminalInfo.terminal }
+        ).then((handled) => {
           if (!handled) {
             this.callbacks.onError?.({
-              message: formatted.message,
+              message: terminalInfo.terminal ? terminalInfo.userMessage : formatted.message,
               recoverable: false,
               engine: 'shaka',
             });
@@ -1780,7 +1905,12 @@ export class PlayerController {
         });
         return;
       }
-      this.callbacks.onError?.({ message: formatted.message, recoverable: false, engine: 'shaka' });
+      const terminalInfo = classifyTerminalHttpError(formatted.httpStatus, formatted.message);
+      this.callbacks.onError?.({
+        message: terminalInfo.terminal ? terminalInfo.userMessage : formatted.message,
+        recoverable: false,
+        engine: 'shaka',
+      });
     });
 
     const startTime = source.resumeSec && source.resumeSec > 0 ? source.resumeSec : null;
@@ -2002,7 +2132,12 @@ export class PlayerController {
 
   private handleEmbeddedMpvStateEvent(evt: EmbeddedMpvStateEvent): void {
     if (this.activeEngine !== 'mpv-embedded') return;
+    // Drop stale IPC events belonging to a previously loaded episode or channel
+    if (evt.mediaId && this.currentSource?.mediaId && evt.mediaId !== this.currentSource.mediaId) {
+      return;
+    }
     this.telemetry.engine = 'mpv-embedded';
+    this.telemetry.mediaId = evt.mediaId || this.currentSource?.mediaId;
     this.telemetry.width = evt.width || this.telemetry.width;
     this.telemetry.height = evt.height || this.telemetry.height;
     this.telemetry.resolutionLabel = formatResolutionLabel(
@@ -2028,11 +2163,15 @@ export class PlayerController {
     this.maybeApplyPreferredTracks();
 
     if (evt.state === 'ended' && evt.eof) {
-      this.callbacks.onEnded?.({
-        eof: true,
-        mediaId: evt.mediaId,
-        engine: 'mpv-embedded',
-      });
+      const endedId = evt.mediaId || this.currentSource?.mediaId || '__mpv_eof__';
+      if (this.lastEndedMediaId !== endedId) {
+        this.lastEndedMediaId = endedId;
+        this.callbacks.onEnded?.({
+          eof: true,
+          mediaId: evt.mediaId || this.currentSource?.mediaId,
+          engine: 'mpv-embedded',
+        });
+      }
     } else if (evt.state === 'error' && evt.error) {
       if (this.currentSource?.isLive) {
         void this.tryLiveFallbackOrReconnect('mpv-embedded', evt.error).then((handled) => {
