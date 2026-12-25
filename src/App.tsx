@@ -233,6 +233,11 @@ export const App: React.FC = () => {
   }>({ categoryId: '*', query: '', sortBy: 'default', page: 0 });
   const [seriesItems, setSeriesItems] = useState<CatalogItem[]>([]);
   const [seriesTotalCount, setSeriesTotalCount] = useState(0);
+  const [homeSpotlight, setHomeSpotlight] = useState<{
+    live: CatalogItem[];
+    vod: CatalogItem[];
+    series: CatalogItem[];
+  }>({ live: [], vod: [], series: [] });
   const [seriesQuery, setSeriesQuery] = useState<{
     categoryId: string;
     query: string;
@@ -867,7 +872,7 @@ export const App: React.FC = () => {
             setCatalogCounts((prev) => ({ ...prev, series: res.total }));
           }
         }
-        return;
+        return res.items;
       }
 
       const trimmed = qState.query.trim();
@@ -882,7 +887,7 @@ export const App: React.FC = () => {
             limit: VOD_PAGE_SIZE,
           })
           .catch(() => ({ items: [], total: 0, tookMs: 0 }));
-        if (activeProfileIdRef.current && activeProfileIdRef.current !== prof.id) return;
+        if (activeProfileIdRef.current && activeProfileIdRef.current !== prof.id) return [];
         if (kind === 'vod') {
           setVodItems(res.items);
           setVodTotalCount(res.total);
@@ -890,7 +895,7 @@ export const App: React.FC = () => {
           setSeriesItems(res.items);
           setSeriesTotalCount(res.total);
         }
-        return;
+        return res.items;
       }
 
       const res = await bridge.catalog
@@ -903,7 +908,7 @@ export const App: React.FC = () => {
           sortBy: qState.sortBy,
         })
         .catch(() => ({ items: [], total: 0, offset: 0, limit: VOD_PAGE_SIZE }));
-      if (activeProfileIdRef.current && activeProfileIdRef.current !== prof.id) return;
+      if (activeProfileIdRef.current && activeProfileIdRef.current !== prof.id) return [];
       if (kind === 'vod') {
         setVodItems(res.items);
         setVodTotalCount(res.total);
@@ -911,6 +916,7 @@ export const App: React.FC = () => {
         setSeriesItems(res.items);
         setSeriesTotalCount(res.total);
       }
+      return res.items;
     },
     []
   );
@@ -930,11 +936,17 @@ export const App: React.FC = () => {
       setLiveFilter(resetLive);
       setVodQuery(resetMedia);
       setSeriesQuery(resetMedia);
-      const [liveItems] = await Promise.all([
+      const [liveItems, vodSpot, seriesSpot] = await Promise.all([
         queryLiveFromWorker(prof, resetLive),
         queryVodOrSeries(prof, 'vod', resetMedia),
         queryVodOrSeries(prof, 'series', resetMedia),
       ]);
+      if (activeProfileIdRef.current && activeProfileIdRef.current !== prof.id) return false;
+      setHomeSpotlight({
+        live: liveItems.slice(0, 30),
+        vod: (vodSpot || []).slice(0, 24),
+        series: (seriesSpot || []).slice(0, 24),
+      });
       if (hasCached && (prof.epgUrl || (prof.extraEpgUrls && prof.extraEpgUrls.length > 0))) {
         void ensureProfileEpgLoaded(prof, liveItems);
       }
@@ -2264,9 +2276,9 @@ export const App: React.FC = () => {
               progressRecords={progressRecords}
               favorites={favorites}
               history={history}
-              liveChannels={liveChannels}
-              vodItems={vodItems}
-              seriesItems={seriesItems}
+              liveChannels={homeSpotlight.live.length > 0 ? homeSpotlight.live : liveChannels}
+              vodItems={homeSpotlight.vod.length > 0 ? homeSpotlight.vod : vodItems}
+              seriesItems={homeSpotlight.series.length > 0 ? homeSpotlight.series : seriesItems}
               nowNextByChannel={nowNextByChannel}
               counts={catalogCounts}
               onPlayMedia={(item, opts) => {

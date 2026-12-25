@@ -6,6 +6,7 @@ import { ProfileStore } from '../electron/services/profileStore';
 import { buildXtreamTimeshiftUrl } from '../electron/services/xtreamService';
 import {
   buildM3uCatchupUrl,
+  formatRatingBadge,
   isAdultNameOrFlag,
   isCategoryLocked,
   isItemLocked,
@@ -156,7 +157,21 @@ describe('Everyday IPTV Polish — Favorites, History, Parental PIN & Catch-Up',
 
     expect(isAdultNameOrFlag('18+ Adult Channels', false)).toBe(true);
     expect(isAdultNameOrFlag('UK | XXX VIP', false)).toBe(true);
+    expect(isAdultNameOrFlag('FOR ADULTS', false)).toBe(true);
     expect(isAdultNameOrFlag('UK | Sports 4K', false)).toBe(false);
+    // Mainstream animation / YA labels must never trigger false-positive adult locks
+    expect(isAdultNameOrFlag('4K ADULT-SWIM', false)).toBe(false);
+    expect(isAdultNameOrFlag('Animation (Adult Swim)', false)).toBe(false);
+    expect(isAdultNameOrFlag('Young Adult Movies', false)).toBe(false);
+    expect(isAdultNameOrFlag('Adult Swim XXX', false)).toBe(true);
+
+    expect(formatRatingBadge('6.385')).toBe('6.4');
+    expect(formatRatingBadge('8.987')).toBe('9.0');
+    expect(formatRatingBadge(7)).toBe('7.0');
+    expect(formatRatingBadge('0')).toBeNull();
+    expect(formatRatingBadge('0.0')).toBeNull();
+    expect(formatRatingBadge('')).toBeNull();
+    expect(formatRatingBadge(undefined)).toBeNull();
     expect(isCategoryLocked({ id: '99', name: 'For Adults 18+' }, baseSettings, false)).toBe(true);
     expect(isCategoryLocked({ id: '99', name: 'For Adults 18+' }, baseSettings, true)).toBe(false);
     expect(

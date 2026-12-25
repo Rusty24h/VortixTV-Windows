@@ -141,6 +141,20 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
   // Horizontal EPG timeline vs List toggle underneath video stage
   const [epgViewMode, setEpgViewMode] = useState<'timeline' | 'list'>('timeline');
   const [activePrograms, setActivePrograms] = useState<EpgProgram[]>([]);
+  const epgScrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (epgViewMode !== 'timeline' || activePrograms.length === 0) return;
+    const scroller = epgScrollRef.current;
+    if (!scroller) return;
+    // Center the "NOW" playhead (~40% into the 10-hour track) smoothly near the left third
+    const nowRatio = 4 / 10;
+    const targetLeft = Math.max(
+      0,
+      Math.round(scroller.scrollWidth * nowRatio - scroller.clientWidth * 0.28)
+    );
+    scroller.scrollTo({ left: targetLeft, behavior: 'auto' });
+  }, [activePrograms, epgViewMode]);
 
   // Right-click context menu & Map EPG Channel dialog
   const [ctxMenu, setCtxMenu] = useState<{
@@ -796,14 +810,14 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
             </div>
           </div>
 
-          <div className="flex-1 overflow-auto vtx-scroll p-2.5">
+          <div ref={epgScrollRef} className="flex-1 overflow-auto vtx-scroll p-2.5">
             {activePrograms.length === 0 ? (
               <div className="h-full flex items-center justify-center text-xs text-slate-500">
                 No EPG programme entries for this channel. Right-click a channel to map an XMLTV
                 channel ID, or configure XMLTV in Settings.
               </div>
             ) : epgViewMode === 'timeline' ? (
-              <div className="relative h-full min-w-[900px] flex flex-col justify-center">
+              <div className="relative h-full min-w-[1440px] flex flex-col justify-center">
                 {/* Now indicator */}
                 <div
                   className="absolute top-0 bottom-0 w-0.5 z-10 pointer-events-none"
@@ -822,8 +836,9 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
                       100,
                       ((prog.stopSec - timelineStartSec) / timelineSpanSec) * 100
                     );
-                    const widthPct = Math.max(4, rightPct - leftPct);
+                    const widthPct = Math.max(3, rightPct - leftPct);
                     if (rightPct <= 0 || leftPct >= 100) return null;
+                    const isNarrow = widthPct < 7;
                     const isCurrent = prog.startSec <= nowSec && prog.stopSec > nowSec;
                     const isPast = prog.stopSec > 0 && prog.stopSec <= nowSec;
                     const isFuture = prog.startSec > nowSec;
@@ -850,8 +865,8 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
                           }
                         }}
                         style={{
-                          left: `${leftPct}%`,
-                          width: `${widthPct}%`,
+                          left: `calc(${leftPct}% + 2px)`,
+                          width: `calc(${widthPct}% - 4px)`,
                           ...(isCurrent
                             ? {
                                 background: 'var(--accent-surface)',
@@ -894,10 +909,12 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
                             {prog.title}
                           </div>
                         </div>
-                        <div className="text-[10px] text-slate-300 truncate">
-                          {prog.desc || `${formatClockTime(prog.startSec)} – ${formatClockTime(prog.stopSec)}`}
-                        </div>
-                        <div className="text-[10px] font-mono text-slate-400">
+                        {!isNarrow && (
+                          <div className="text-[10px] text-slate-300 truncate">
+                            {prog.desc || `${formatClockTime(prog.startSec)} – ${formatClockTime(prog.stopSec)}`}
+                          </div>
+                        )}
+                        <div className="text-[10px] font-mono text-slate-400 whitespace-nowrap truncate">
                           {formatClockTime(prog.startSec)} – {formatClockTime(prog.stopSec)}
                         </div>
                       </div>
@@ -997,8 +1014,8 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
       {ctxMenu && (
         <div
           style={{
-            left: Math.min(ctxMenu.x, window.innerWidth - 230),
-            top: Math.min(ctxMenu.y, window.innerHeight - 210),
+            left: Math.min(ctxMenu.x, window.innerWidth - 236),
+            top: Math.min(ctxMenu.y, window.innerHeight - 280),
           }}
           className="fixed z-50 w-56 rounded-xl border vtx-panel-strong shadow-2xl p-1.5 text-xs space-y-0.5"
           onClick={(e) => e.stopPropagation()}

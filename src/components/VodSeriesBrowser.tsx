@@ -31,6 +31,7 @@ import type {
 import type { ExternalPlayerKind, PlaybackProgressRecord } from '../shared/types/playback';
 import type { AppSettings, PortalProfile, WatchHistoryEntry } from '../shared/types/profile';
 import {
+  formatRatingBadge,
   formatTimeSec,
   getDesktopBridge,
   isCategoryLocked,
@@ -754,7 +755,11 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
     const heroBackdrop = richMeta?.backdropUrl || selectedItem.backdrop || selectedItem.poster;
     const posterImg = richMeta?.posterUrl || selectedItem.poster;
     const displayYear = richMeta?.year || selectedItem.year;
-    const displayRating = richMeta?.rating ? String(richMeta.rating) : selectedItem.rating;
+    const displayRating = formatRatingBadge(richMeta?.rating ?? selectedItem.rating);
+    const displayCategoryName =
+      selectedItem.categoryName ||
+      categories.find((c) => c.id === selectedItem.categoryId)?.name ||
+      (mode === 'vod' ? 'Movies Catalog' : 'Series Catalog');
     const displayOverview = richMeta?.overview || selectedItem.desc;
     const displayDirector = richMeta?.director || selectedItem.director;
     const displayGenres =
@@ -823,7 +828,7 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
             </span>
             <span className="text-slate-500">·</span>
             <span className="text-slate-300 font-medium truncate">
-              {selectedItem.categoryName || (mode === 'vod' ? 'Movies Catalog' : 'Series Catalog')}
+              {displayCategoryName}
             </span>
             {richMeta && (richMeta.source === 'tmdb' || richMeta.source === 'merged') && (
               <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-emerald-500/20 border border-emerald-400/40 text-emerald-200">
@@ -993,7 +998,9 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
                       <Play className="w-4 h-4 fill-white" />
                       {savedProgress && savedProgress.positionSec >= 15 && !savedProgress.completed
                         ? `Resume (${formatTimeSec(savedProgress.positionSec)})`
-                        : `Play in ${preferredPlayer.toUpperCase()}`}
+                        : preferredPlayer === 'web'
+                          ? 'Play'
+                          : `Play in ${preferredPlayer.toUpperCase()}`}
                     </button>
                   )}
 
@@ -1303,10 +1310,10 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
                             )}
                           </div>
                         )}
-                        {sim.rating && (
+                        {formatRatingBadge(sim.rating) && (
                           <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-semibold text-amber-300 inline-flex items-center gap-0.5">
                             <Star className="w-2.5 h-2.5 fill-amber-300" />
-                            {sim.rating}
+                            {formatRatingBadge(sim.rating)}
                           </span>
                         )}
                       </div>
@@ -1614,10 +1621,10 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
                           <Star className="w-3 h-3 fill-amber-400" />
                         </span>
                       )}
-                      {item.rating && (
+                      {formatRatingBadge(item.rating) && (
                         <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-semibold text-amber-300 inline-flex items-center gap-0.5">
                           <Star className="w-2.5 h-2.5 fill-amber-300" />
-                          {item.rating}
+                          {formatRatingBadge(item.rating)}
                         </span>
                       )}
                       {saved && !saved.completed && saved.durationSec > 0 && (

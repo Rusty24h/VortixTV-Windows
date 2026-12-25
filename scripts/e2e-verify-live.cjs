@@ -543,10 +543,11 @@ async function waitForCdpTarget(port, timeoutMs = 20000) {
       await new Promise((r) => setTimeout(r, 900));
       const det = document.querySelector('[data-vod-cinema-details="true"]');
       const detTxt = det?.innerText || '';
-      const hasDetails = Boolean(det) && /Play in WEB|Resume/i.test(detTxt) && /Download Offline/i.test(detTxt) && /Back to Grid/i.test(detTxt);
+      const hasPlayBtn = Array.from(det?.querySelectorAll('button') || []).some((b) => /^(Play|Play in |Resume)/i.test((b.textContent || '').trim()));
+      const hasDetails = Boolean(det) && hasPlayBtn && /Download Offline/i.test(detTxt) && /Back to Grid/i.test(detTxt);
 
       // Play movie -> test speed ']' & '[' + Pro Subtitles popover -> Back
-      Array.from(det?.querySelectorAll('button') || []).find((b) => /Play in WEB|Resume/i.test(b.textContent || ''))?.click();
+      Array.from(det?.querySelectorAll('button') || []).find((b) => /^(Play|Play in (WEB|MPV|VLC)|Resume)/i.test((b.textContent || '').trim()))?.click();
       await new Promise((r) => setTimeout(r, 2500));
       const resumeDlg = document.querySelector('dialog[open]');
       if (resumeDlg) {

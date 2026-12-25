@@ -79,6 +79,7 @@ export const EpgGridModal: React.FC<EpgGridModalProps> = ({
     const q = search.trim().toLowerCase();
     return channels
       .filter((ch) => {
+        if (/^#{2,}|^={2,}|^-{3,}/.test(ch.name.trim())) return false;
         if (q && !ch.name.toLowerCase().includes(q)) return false;
         if (hideWithoutEpg) {
           const info = nowNextByChannel[ch.id];
@@ -91,6 +92,16 @@ export const EpgGridModal: React.FC<EpgGridModalProps> = ({
       })
       .slice(0, 120);
   }, [channels, search, hideWithoutEpg, nowNextByChannel, programsByChannelId]);
+
+  const channelsWithEpgCount = useMemo(() => {
+    let n = 0;
+    for (const ch of filteredChannels) {
+      const info = nowNextByChannel[ch.id];
+      const progs = programsByChannelId[ch.id];
+      if (info?.now || info?.next || (progs && progs.length > 0)) n += 1;
+    }
+    return n;
+  }, [filteredChannels, nowNextByChannel, programsByChannelId]);
 
   // Fetch EPG programs for visible grid channels
   useEffect(() => {
@@ -162,6 +173,53 @@ export const EpgGridModal: React.FC<EpgGridModalProps> = ({
             >
               <X className="w-4 h-4" />
             </button>
+          </div>
+
+          {/* Active Channel / Guide Status Summary */}
+          <div className="rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5 flex items-center justify-between gap-3">
+            <div className="min-w-0 space-y-0.5">
+              {activeMedia?.kind === 'live' ? (
+                <>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider text-white shrink-0"
+                      style={{ background: 'var(--accent-primary)' }}
+                    >
+                      NOW PLAYING
+                    </span>
+                    <span className="text-xs font-semibold text-white truncate">
+                      {activeMedia.title}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 truncate">
+                    {nowNextByChannel[activeMedia.id]?.now
+                      ? `${nowNextByChannel[activeMedia.id].now!.title} (${formatClockTime(
+                          nowNextByChannel[activeMedia.id].now!.startSec
+                        )} – ${formatClockTime(nowNextByChannel[activeMedia.id].now!.stopSec)})`
+                      : 'Select any channel below to switch live preview, or double-click to watch full view.'}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <div className="text-xs font-semibold text-slate-200">
+                    Interactive Programme Matrix
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    Click any channel row to preview it above without leaving the guide; double-click to tune and close.
+                  </p>
+                </>
+              )}
+            </div>
+            <div className="shrink-0 text-right">
+              <div className="text-xs font-semibold text-slate-200 tabular-nums">
+                {filteredChannels.length} channels
+              </div>
+              <div className="text-[10px] text-slate-400 tabular-nums">
+                {channelsWithEpgCount > 0
+                  ? `${channelsWithEpgCount} with guide data`
+                  : 'Configure XMLTV in Settings'}
+              </div>
+            </div>
           </div>
 
           {/* Grid Controls Toolbar */}
@@ -243,11 +301,11 @@ export const EpgGridModal: React.FC<EpgGridModalProps> = ({
       <div className="flex-1 overflow-auto vtx-scroll">
         <div className="min-w-[1000px]">
           {/* Time Header */}
-          <div className="sticky top-0 z-20 flex border-b border-white/15 bg-[#090e1d]">
+          <div className="sticky top-0 z-20 flex border-b border-white/15 bg-[#090e1d] relative">
             <div className="w-56 shrink-0 px-3 py-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400 border-r border-white/10">
               Channel ({filteredChannels.length})
             </div>
-            <div className="flex-1 grid grid-cols-8">
+            <div className="flex-1 grid grid-cols-8 relative">
               {slots.map((slotSec) => (
                 <div
                   key={slotSec}
@@ -256,6 +314,17 @@ export const EpgGridModal: React.FC<EpgGridModalProps> = ({
                   {formatClockTime(slotSec)}
                 </div>
               ))}
+              {nowPct >= 0 && nowPct <= 100 && (
+                <span
+                  className="absolute bottom-0.5 -translate-x-1/2 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider text-white pointer-events-none shadow"
+                  style={{
+                    left: `${nowPct}%`,
+                    background: 'var(--accent-primary)',
+                  }}
+                >
+                  NOW
+                </span>
+              )}
             </div>
           </div>
 

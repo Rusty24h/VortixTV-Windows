@@ -27,6 +27,7 @@ import type {
 import { getProfileAvatar, resolveProfileAvatarIndex } from '../assets/profileAvatars';
 import {
   formatLiveChannelDisplayName,
+  formatRatingBadge,
   formatTimeSec,
   isItemLocked,
   type AppNavTab,
@@ -118,7 +119,7 @@ const ShelfCarousel: React.FC<{
 
       <div
         ref={rowRef}
-        className="flex flex-row flex-nowrap gap-3.5 overflow-x-auto overflow-y-hidden pb-2 vtx-scroll"
+        className="flex flex-row flex-nowrap gap-3.5 overflow-x-auto overflow-y-hidden pb-2 vtx-scroll vtx-carousel-fade"
       >
         {children}
       </div>
@@ -289,12 +290,13 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
     for (const m of vodItems) {
       if (out.length >= 14) break;
       if (isItemLocked(m, settings, parentalUnlocked)) continue;
+      const ratingLabel = formatRatingBadge(m.rating);
       out.push({
         id: `feat_vod_${m.id}`,
         item: m,
         title: m.name,
         sub: m.year || m.categoryName || 'Movie',
-        badge: m.rating ? `★ ${m.rating}` : 'MOVIE',
+        badge: ratingLabel ? `★ ${ratingLabel}` : 'MOVIE',
         poster: m.poster || m.logo,
         isLogo: false,
         progressPct: 0,
@@ -303,6 +305,27 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
     }
     return out;
   }, [vodItems, settings, parentalUnlocked]);
+
+  const featuredSeriesCards = useMemo<HomeMediaCard[]>(() => {
+    const out: HomeMediaCard[] = [];
+    for (const s of seriesItems) {
+      if (out.length >= 14) break;
+      if (isItemLocked(s, settings, parentalUnlocked)) continue;
+      const ratingLabel = formatRatingBadge(s.rating);
+      out.push({
+        id: `feat_series_${s.id}`,
+        item: s,
+        title: s.name,
+        sub: s.year || s.categoryName || 'Series',
+        badge: ratingLabel ? `★ ${ratingLabel}` : 'SERIES',
+        poster: s.poster || s.logo,
+        isLogo: false,
+        progressPct: 0,
+        openDetails: true,
+      });
+    }
+    return out;
+  }, [seriesItems, settings, parentalUnlocked]);
 
   const activeAvatar = getProfileAvatar(
     profile ? resolveProfileAvatarIndex(profile, profileIndex) : profileIndex
@@ -469,18 +492,6 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
         <div className="flex items-center gap-2.5 shrink-0">
           <button
             type="button"
-            onClick={onOpenSearch}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-medium bg-white/[0.05] hover:bg-white/10 border border-white/10 text-slate-200 hover:text-white cursor-pointer transition-colors"
-          >
-            <Search className="w-3.5 h-3.5 text-slate-400" />
-            <span>{t('mode_search', 'Search')}…</span>
-            <kbd className="text-[10px] font-mono text-slate-500 px-1.5 py-0.5 rounded bg-black/40">
-              Ctrl+K
-            </kbd>
-          </button>
-
-          <button
-            type="button"
             onClick={onOpenProfilePicker}
             title={t('whos_watching', "Who's watching?")}
             className="inline-flex items-center gap-2.5 pl-1.5 pr-3 py-1 rounded-xl border cursor-pointer transition-colors hover:brightness-110"
@@ -602,44 +613,52 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
           </ShelfCarousel>
         )}
 
-        {/* 5. Quick Jump (exact VortixTV TV app shortcuts) */}
-        <ShelfCarousel title="Quick Jump" countLabel={`${quickJumpCards.length} shortcuts`}>
-          {quickJumpCards.map((q) => {
-            const Icon = q.icon;
-            return (
-              <button
-                key={q.id}
-                type="button"
-                data-home-quick={q.id}
-                onClick={q.onClick}
-                className="group flex-none w-52 p-4 rounded-2xl border border-white/12 bg-gradient-to-br from-white/[0.06] to-white/[0.02] hover:border-white/40 text-left cursor-pointer transition-all flex flex-col justify-between min-h-[116px] focus-visible:outline-2 focus-visible:outline-white"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span
-                    className="w-9 h-9 rounded-xl flex items-center justify-center text-white transition-transform group-hover:scale-105"
-                    style={{
-                      background: 'var(--accent-surface)',
-                      border: '1px solid var(--accent-border)',
-                    }}
-                  >
-                    <Icon className="w-4 h-4" />
-                  </span>
-                  {q.badge && (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white/10 text-slate-200">
-                      {q.badge}
+        {/* 5. Quick Jump (responsive 6-column grid — fits cleanly with zero horizontal clipping) */}
+        <section className="space-y-3">
+          <div className="flex items-baseline gap-2.5 px-0.5">
+            <h3 className="text-base font-bold text-slate-100 tracking-tight">Quick Jump</h3>
+            <span className="text-xs font-semibold text-slate-500">
+              {quickJumpCards.length} shortcuts
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
+            {quickJumpCards.map((q) => {
+              const Icon = q.icon;
+              return (
+                <button
+                  key={q.id}
+                  type="button"
+                  data-home-quick={q.id}
+                  onClick={q.onClick}
+                  className="group p-3.5 rounded-2xl border border-white/12 bg-gradient-to-br from-white/[0.06] to-white/[0.02] hover:border-white/40 text-left cursor-pointer transition-all flex flex-col justify-between min-h-[112px] min-w-0 focus-visible:outline-2 focus-visible:outline-white"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className="w-9 h-9 rounded-xl flex items-center justify-center text-white transition-transform group-hover:scale-105 shrink-0"
+                      style={{
+                        background: 'var(--accent-surface)',
+                        border: '1px solid var(--accent-border)',
+                      }}
+                    >
+                      <Icon className="w-4 h-4" />
                     </span>
-                  )}
-                </div>
-                <div className="mt-3">
-                  <div className="text-sm font-bold text-white">{q.title}</div>
-                  <div className="text-[11px] text-slate-400 group-hover:text-slate-300 mt-0.5 truncate">
-                    {q.sub}
+                    {q.badge && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white/10 text-slate-200 tabular-nums truncate">
+                        {q.badge}
+                      </span>
+                    )}
                   </div>
-                </div>
-              </button>
-            );
-          })}
-        </ShelfCarousel>
+                  <div className="mt-3 min-w-0">
+                    <div className="text-sm font-bold text-white truncate">{q.title}</div>
+                    <div className="text-[11px] text-slate-400 group-hover:text-slate-300 mt-0.5 truncate">
+                      {q.sub}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
 
         {/* 6. Featured Live Channels (Discovery shelf when catalog is ready) */}
         {featuredLiveCards.length > 0 && (
@@ -658,6 +677,16 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
             countLabel={`${counts.vod.toLocaleString()} total`}
           >
             {featuredVodCards.map(renderMediaCard)}
+          </ShelfCarousel>
+        )}
+
+        {/* 8. Featured Series (Discovery shelf when catalog is ready) */}
+        {featuredSeriesCards.length > 0 && (
+          <ShelfCarousel
+            title="Series Spotlight"
+            countLabel={`${counts.series.toLocaleString()} total`}
+          >
+            {featuredSeriesCards.map(renderMediaCard)}
           </ShelfCarousel>
         )}
       </div>

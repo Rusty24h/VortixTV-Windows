@@ -191,7 +191,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { id: 'profiles', label: 'Profiles', icon: Users },
       { id: 'integrations', label: 'Metadata & Trakt', icon: Sparkles },
-      { id: 'parental', label: 'Parental Lock', icon: Shield },
+      { id: 'parental', label: 'Parental Control', icon: Shield },
     ],
   },
   {
@@ -211,7 +211,7 @@ const TAB_LABEL_MAP: Record<SettingsTabId, string> = {
   subtitles: 'Subtitles',
   profiles: 'Profiles',
   integrations: 'Metadata & Trakt',
-  parental: 'Parental Lock',
+  parental: 'Parental Control',
   sync: 'VTX1: Sync',
   system: 'Backup & System',
 };

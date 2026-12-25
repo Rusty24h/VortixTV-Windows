@@ -154,7 +154,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {!collapsed && (
               <>
                 <span className="flex-1 text-left truncate">{t('mode_search', 'Search')}</span>
-                <kbd className="text-[10px] font-mono text-slate-500">⌘K</kbd>
+                <kbd className="text-[10px] font-mono text-slate-500">Ctrl+K</kbd>
               </>
             )}
           </button>

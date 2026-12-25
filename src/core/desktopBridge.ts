@@ -159,10 +159,26 @@ export function buildAlternateLiveFormatUrl(
 const ADULT_KEYWORD_RE =
   /(?:^|[\s|:\-([/])(?:18\+|\+18|xxx|adult[s]?|adulte[s]?|adulto[s]?|for\s+adults?|porn[o]?|erotic[a]?|erotik|nsfw|hentai|playboy|hustler|brazzers|dorcel|penthouse|redlight|vivid|bangbros|naughty\s+america|private\s+tv|sex\s+view|venus\s+tv)(?:$|[\s|:\-)\]/])/i;
 
+const NON_ADULT_ALLOWLIST_RE = /\b(?:adult[\s-]+swim|young[\s-]+adult)\b/gi;
+
 export function isAdultNameOrFlag(name?: string, censored?: boolean): boolean {
   if (censored) return true;
   if (!name) return false;
-  return ADULT_KEYWORD_RE.test(name);
+  const sanitized = name.replace(NON_ADULT_ALLOWLIST_RE, ' ');
+  return ADULT_KEYWORD_RE.test(sanitized);
+}
+
+/**
+ * Formats portal / TMDB numeric ratings cleanly (e.g. "6.385" -> "6.4") and hides zero/empty scores.
+ */
+export function formatRatingBadge(raw?: string | number | null): string | null {
+  if (raw === undefined || raw === null) return null;
+  const str = String(raw).trim();
+  if (!str) return null;
+  const num = Number(str.replace(',', '.'));
+  if (!Number.isFinite(num) || num <= 0) return null;
+  const clamped = Math.min(10, Math.round(num * 10) / 10);
+  return clamped.toFixed(1);
 }
 
 export function isParentalLockedActive(settings: AppSettings, parentalUnlocked: boolean): boolean {

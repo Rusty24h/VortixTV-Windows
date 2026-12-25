@@ -1204,7 +1204,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           </div>
         ) : (
         <div
-          className={`absolute bottom-0 inset-x-0 p-2.5 bg-gradient-to-t from-black/90 via-black/60 to-transparent space-y-1.5 transition-opacity duration-300 ${
+          className={`absolute bottom-0 inset-x-0 p-2.5 pt-6 bg-gradient-to-t from-black/95 via-black/70 to-transparent space-y-1.5 transition-opacity duration-300 ${
             showChrome ? 'opacity-100 pointer-events-auto' : 'opacity-0 invisible pointer-events-none'
           }`}
         >
