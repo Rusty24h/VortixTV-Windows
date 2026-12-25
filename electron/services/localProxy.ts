@@ -960,36 +960,97 @@ export class LocalProxyService {
 
       // 4. HLS Manifest URI Rewriting (preserves auth token on segments, #EXT-X-KEY, #EXT-X-MAP, etc.)
       const contentType = String(upRes.headers['content-type'] || '').toLowerCase();
+      const isHlsSegmentReq = parsedClientUrl.searchParams.get('hlsseg') === '1';
       const isTsPath = /\.ts(?:\?|$)/i.test(safeTarget.path);
       const isDashManifest =
         contentType.includes('dash+xml') || /\.mpd(?:\?|$)/i.test(safeTarget.path);
-      const looksLikeHls =
+      const explicitHls =
         !isDashRoute &&
-        !isTsPath &&
         !isDashManifest &&
         currentMethod === 'GET' &&
         (status === 200 || status === 206) &&
         (contentType.includes('mpegurl') ||
           contentType.includes('m3u') ||
-          /\.m3u8(?:\?|$)/i.test(safeTarget.path));
+          (!isTsPath && /\.m3u8(?:\?|$)/i.test(safeTarget.path)));
 
-      if (looksLikeHls) {
-        const chunks: Buffer[] = [];
-        let byteTotal = 0;
-        let overflowed = false;
-        await new Promise<void>((resolve) => {
-          upRes.on('data', (chunk: Buffer | string) => {
-            const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-            byteTotal += b.length;
-            if (byteTotal <= MAX_M3U8_BYTES) {
-              chunks.push(b);
-            } else {
-              overflowed = true;
+      // Some IPTV panels serve an #EXTM3U playlist on extensionless or .ts URLs with text/plain or octet-stream.
+      // Peek only the first chunk for non-segment live/ambiguous GET responses to detect #EXTM3U without buffering video streams.
+      const shouldSniffHls =
+        !explicitHls &&
+        !isDashRoute &&
+        !isDashManifest &&
+        !isHlsSegmentReq &&
+        currentMethod === 'GET' &&
+        (status === 200 || status === 206) &&
+        (isPrimaryLiveStream ||
+          !contentType ||
+          contentType.includes('text/plain') ||
+          contentType.includes('application/octet-stream'));
+
+      let peekedFirstChunk: Buffer | null = null;
+      let peekEnded = false;
+      let sniffedHls = false;
+      if (shouldSniffHls) {
+        peekedFirstChunk = await new Promise<Buffer | null>((resolve) => {
+          let settled = false;
+          const onData = (chunk: Buffer | string) => {
+            upRes.pause();
+            upRes.removeListener('error', onErr);
+            if (!settled) {
+              settled = true;
+              resolve(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
             }
-          });
-          upRes.on('end', () => resolve());
-          upRes.on('error', () => resolve());
+          };
+          const onEnd = () => {
+            peekEnded = true;
+            upRes.removeListener('data', onData);
+            upRes.removeListener('error', onErr);
+            if (!settled) {
+              settled = true;
+              resolve(null);
+            }
+          };
+          const onErr = () => {
+            peekEnded = true;
+            upRes.removeListener('data', onData);
+            upRes.removeListener('end', onEnd);
+            if (!settled) {
+              settled = true;
+              resolve(null);
+            }
+          };
+          upRes.once('data', onData);
+          upRes.once('end', onEnd);
+          upRes.once('error', onErr);
         });
+        if (peekedFirstChunk && peekedFirstChunk.length > 0) {
+          const headSample = peekedFirstChunk.subarray(0, 64).toString('utf8').replace(/^\uFEFF/, '').trimStart();
+          if (headSample.startsWith('#EXTM3U')) {
+            sniffedHls = true;
+          }
+        }
+      }
+
+      if (explicitHls || sniffedHls) {
+        const chunks: Buffer[] = peekedFirstChunk ? [peekedFirstChunk] : [];
+        let byteTotal = peekedFirstChunk ? peekedFirstChunk.length : 0;
+        let overflowed = false;
+        if (!peekEnded && !upRes.readableEnded) {
+          await new Promise<void>((resolve) => {
+            upRes.on('data', (chunk: Buffer | string) => {
+              const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+              byteTotal += b.length;
+              if (byteTotal <= MAX_M3U8_BYTES) {
+                chunks.push(b);
+              } else {
+                overflowed = true;
+              }
+            });
+            upRes.once('end', () => resolve());
+            upRes.once('error', () => resolve());
+            upRes.resume();
+          });
+        }
         this.activeUpstreamRequests.delete(upReq);
 
         if (clientRes.writableEnded) {
@@ -1071,6 +1132,16 @@ export class LocalProxyService {
         }
       };
 
+      if (peekEnded || upRes.readableEnded) {
+        cleanup();
+        if (peekedFirstChunk && peekedFirstChunk.length > 0 && !clientRes.writableEnded) {
+          clientRes.end(peekedFirstChunk);
+        } else if (!clientRes.writableEnded) {
+          clientRes.end();
+        }
+        return;
+      }
+
       if (isPrimaryLiveStream) {
         this.activeLiveStreamCleanups.add(onClientClose);
       }
@@ -1088,7 +1159,11 @@ export class LocalProxyService {
         }
       });
 
+      if (peekedFirstChunk && peekedFirstChunk.length > 0 && !clientRes.writableEnded) {
+        clientRes.write(peekedFirstChunk);
+      }
       upRes.pipe(clientRes);
+      upRes.resume();
       return;
     }
   }

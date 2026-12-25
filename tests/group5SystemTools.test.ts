@@ -10,7 +10,7 @@ import {
   runNetworkSpeedTest,
 } from '../electron/services/diagnosticsService';
 import { ProfileStore } from '../electron/services/profileStore';
-import { formatClockTime } from '../src/core/desktopBridge';
+import { formatClockTime, formatLiveChannelDisplayName } from '../src/core/desktopBridge';
 import {
   DEFAULT_KEYMAP,
   isBackupOverdue,
@@ -116,12 +116,17 @@ describe('Group 5 — System Tools, Backups, M3U Export, Clock/Keymap & Network 
         expect(restoredSettings.clockFormat).toBe('12h');
         expect(restoredSettings.startupMode).toBe('profile-picker');
 
-        // Verify UI Scale clamping (85..150) & appearance density/comfort persistence
+        // Verify UI Scale clamping (85..150), Black OLED surface, startup window mode & cover prefs
         const clampedHigh = await storeB.updateSettings({
           uiScale: 240,
           uiFontSize: 'xlarge',
           posterDensity: 'large',
           channelDensity: 'large',
+          surfaceTheme: 'black-oled',
+          showPosterTitles: false,
+          stripChannelPrefixes: true,
+          windowStartupMode: 'maximized',
+          startupMode: 'last-view',
           uiEffectsMode: 'lite',
           reduceMotion: true,
         });
@@ -129,6 +134,11 @@ describe('Group 5 — System Tools, Backups, M3U Export, Clock/Keymap & Network 
         expect(clampedHigh.uiFontSize).toBe('xlarge');
         expect(clampedHigh.posterDensity).toBe('large');
         expect(clampedHigh.channelDensity).toBe('large');
+        expect(clampedHigh.surfaceTheme).toBe('black-oled');
+        expect(clampedHigh.showPosterTitles).toBe(false);
+        expect(clampedHigh.stripChannelPrefixes).toBe(true);
+        expect(clampedHigh.windowStartupMode).toBe('maximized');
+        expect(clampedHigh.startupMode).toBe('last-view');
         expect(clampedHigh.uiEffectsMode).toBe('lite');
         expect(clampedHigh.reduceMotion).toBe(true);
         const clampedLow = await storeB.updateSettings({ uiScale: 40 });
@@ -145,6 +155,10 @@ describe('Group 5 — System Tools, Backups, M3U Export, Clock/Keymap & Network 
         expect(coldSettings.theme).toBe('cyan');
         expect(coldSettings.clockFormat).toBe('12h');
         expect(coldSettings.uiScale).toBe(125);
+        expect(coldSettings.surfaceTheme).toBe('black-oled');
+        expect(coldSettings.windowStartupMode).toBe('maximized');
+        expect(coldSettings.showPosterTitles).toBe(false);
+        expect(coldSettings.stripChannelPrefixes).toBe(true);
       } finally {
         await fs.rm(tmpDirB, { recursive: true, force: true });
       }
@@ -217,6 +231,13 @@ describe('Group 5 — System Tools, Backups, M3U Export, Clock/Keymap & Network 
     expect(
       isBackupOverdue({ backupReminderDays: 0, lastBackupAt: now - 90 * 86_400_000 } as never, now)
     ).toBe(false);
+
+    // Strip country/group prefixes helper
+    expect(formatLiveChannelDisplayName('US | ESPN HD', true)).toBe('ESPN HD');
+    expect(formatLiveChannelDisplayName('UK - Sky Sports News', true)).toBe('Sky Sports News');
+    expect(formatLiveChannelDisplayName('[FR] Canal+ Sport', true)).toBe('Canal+ Sport');
+    expect(formatLiveChannelDisplayName('US | ESPN HD', false)).toBe('US | ESPN HD');
+    expect(formatLiveChannelDisplayName('BBC One', true)).toBe('BBC One');
   });
 
   it('benchmarks speed and probes live vs dead channels against local mock HTTP server', async () => {

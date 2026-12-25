@@ -21,10 +21,12 @@ interface PersistedAppState {
   favorites: FavoriteEntry[];
   history: WatchHistoryEntry[];
   parentalPinHash?: string;
+  parentalDisabledByUser?: boolean;
 }
 
 const MAX_HISTORY_ENTRIES = 150;
 const PIN_RE = /^\d{4,8}$/;
+const DEFAULT_PARENTAL_PIN = '0000';
 
 function hashParentalPin(pin: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -54,6 +56,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   uiEffectsMode: 'full',
   posterDensity: 'comfortable',
   channelDensity: 'comfortable',
+  showPosterTitles: true,
+  stripChannelPrefixes: false,
   reduceMotion: false,
   language: 'en',
   streamFormat: 'auto',
@@ -87,14 +91,16 @@ const DEFAULT_SETTINGS: AppSettings = {
   timeshiftEnabled: true,
   playlistAutoUpdate: 'manual',
   epgRefreshHours: 12,
-  startupMode: 'live',
+  startupMode: 'home',
+  windowStartupMode: 'last',
   clockFormat: '24h',
   backupReminderDays: 30,
   checkUpdatesOnStartup: true,
+  parentalEnabled: true,
 };
 
 const VALID_THEMES = new Set<ThemeAccent>(['blue', 'purple', 'cyan', 'green', 'red', 'amber', 'rose']);
-const VALID_SURFACES = new Set<SurfaceTheme>(['liquid-glass', 'classic-dark']);
+const VALID_SURFACES = new Set<SurfaceTheme>(['liquid-glass', 'classic-dark', 'black-oled']);
 
 export class ProfileStore {
   private readonly filePath: string;
@@ -120,21 +126,36 @@ export class ProfileStore {
           const raw = await fs.readFile(this.filePath, 'utf8');
           const parsed = JSON.parse(raw) as Partial<PersistedAppState>;
           if (parsed && typeof parsed === 'object') {
+            const disabledByUser = Boolean(parsed.parentalDisabledByUser);
+            const hasExistingHash =
+              typeof parsed.parentalPinHash === 'string' && parsed.parentalPinHash.length > 0;
+            const mergedSettings: AppSettings = { ...DEFAULT_SETTINGS, ...(parsed.settings || {}) };
+            let pinHash: string | undefined = hasExistingHash ? parsed.parentalPinHash : undefined;
+            if (!pinHash && !disabledByUser) {
+              pinHash = hashParentalPin(DEFAULT_PARENTAL_PIN);
+              mergedSettings.parentalEnabled = true;
+            } else if (disabledByUser) {
+              mergedSettings.parentalEnabled = false;
+            }
             this.state = {
               version: 1,
               profiles: Array.isArray(parsed.profiles) ? parsed.profiles : [],
               activeProfileId: String(parsed.activeProfileId || ''),
-              settings: { ...DEFAULT_SETTINGS, ...(parsed.settings || {}) },
+              settings: mergedSettings,
               storage: parsed.storage && typeof parsed.storage === 'object' ? parsed.storage : {},
               favorites: Array.isArray(parsed.favorites) ? parsed.favorites : [],
               history: Array.isArray(parsed.history) ? parsed.history : [],
-              parentalPinHash:
-                typeof parsed.parentalPinHash === 'string' ? parsed.parentalPinHash : undefined,
+              parentalPinHash: pinHash,
+              parentalDisabledByUser: disabledByUser,
             };
+            return;
           }
         } catch {
-          // first launch
+          // first launch: lock adult categories by default with PIN 0000
         }
+        this.state.parentalPinHash = hashParentalPin(DEFAULT_PARENTAL_PIN);
+        this.state.parentalDisabledByUser = false;
+        this.state.settings.parentalEnabled = true;
       })();
     }
     return this.loadPromise;
@@ -372,6 +393,7 @@ export class ProfileStore {
       }
     }
     this.state.parentalPinHash = hashParentalPin(cleanNew);
+    this.state.parentalDisabledByUser = false;
     this.state.settings.parentalEnabled = true;
     await this.persist();
     return { ok: true };
@@ -391,6 +413,7 @@ export class ProfileStore {
       }
     }
     this.state.parentalPinHash = undefined;
+    this.state.parentalDisabledByUser = true;
     this.state.settings.parentalEnabled = false;
     await this.persist();
     return { ok: true };

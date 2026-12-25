@@ -1631,13 +1631,23 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
                           />
                         </div>
                       )}
+                      {settings.showPosterTitles === false && (
+                        <div className="absolute inset-x-0 bottom-0 p-2 bg-gradient-to-t from-black/95 via-black/75 to-transparent opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity">
+                          <div className="text-xs font-semibold text-white truncate">{item.name}</div>
+                          <div className="text-[10px] text-slate-300 truncate mt-0.5">
+                            {item.year || item.categoryName || ''}
+                          </div>
+                        </div>
+                      )}
                     </div>
-                    <div className="p-2">
-                      <div className="text-xs font-medium text-white truncate">{item.name}</div>
-                      <div className="text-[10px] text-slate-400 truncate mt-0.5">
-                        {item.year || item.categoryName || ''}
+                    {settings.showPosterTitles !== false && (
+                      <div className="p-2">
+                        <div className="text-xs font-medium text-white truncate">{item.name}</div>
+                        <div className="text-[10px] text-slate-400 truncate mt-0.5">
+                          {item.year || item.categoryName || ''}
+                        </div>
                       </div>
-                    </div>
+                    )}
                   </button>
                 );
               })}

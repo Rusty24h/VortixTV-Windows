@@ -7,6 +7,7 @@ import {
   Film,
   HardDriveDownload,
   History,
+  Home,
   LayoutGrid,
   Radio,
   Search,
@@ -53,6 +54,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     icon: React.FC<{ className?: string }>;
     count: number;
   }> = [
+    { id: 'home', label: t('mode_home', 'Home'), icon: Home, count: 0 },
     { id: 'live', label: t('mode_live', 'Live TV'), icon: Radio, count: counts.live },
     { id: 'vod', label: t('mode_vod', 'Movies'), icon: Film, count: counts.vod },
     { id: 'series', label: t('mode_series', 'Series'), icon: Clapperboard, count: counts.series },
@@ -176,7 +178,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         <button
           type="button"
-          onClick={() => onOpenSettings('appearance')}
+          onClick={() => onOpenSettings('general')}
           title={t('settings_title', 'Settings')}
           className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium text-slate-300 hover:bg-white/5 hover:text-white transition-colors cursor-pointer"
         >

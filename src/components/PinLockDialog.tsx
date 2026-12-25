@@ -12,7 +12,7 @@ interface PinLockDialogProps {
 export const PinLockDialog: React.FC<PinLockDialogProps> = ({
   open,
   title = 'Parental Control PIN Required',
-  description = 'Enter your 4–8 digit parental PIN to unlock restricted channels and categories for this session.',
+  description = 'Enter your 4–8 digit parental PIN (default: 0000) to unlock restricted channels and categories for this session.',
   onCancel,
   onVerify,
 }) => {

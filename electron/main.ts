@@ -155,20 +155,49 @@ function attachWindowNavigationGuards(win: BrowserWindow): void {
   });
 }
 
-function createMainWindow(): BrowserWindow {
+function createMainWindow(profileStore?: ProfileStore, initialSettings?: {
+  surfaceTheme?: string;
+  windowStartupMode?: 'last' | 'maximized' | 'fullscreen';
+  windowBounds?: { width: number; height: number; x?: number; y?: number; maximized?: boolean };
+}): BrowserWindow {
   const workArea = screen.getPrimaryDisplay().workAreaSize;
-  const width = Math.min(1360, workArea.width);
-  const height = Math.min(820, workArea.height);
+  const savedBounds = initialSettings?.windowBounds;
+  const startupMode = initialSettings?.windowStartupMode || 'last';
+
+  let width = Math.min(1360, workArea.width);
+  let height = Math.min(820, workArea.height);
+  let x: number | undefined;
+  let y: number | undefined;
+
+  if (startupMode === 'last' && savedBounds && savedBounds.width >= 960 && savedBounds.height >= 600) {
+    width = Math.min(savedBounds.width, workArea.width);
+    height = Math.min(savedBounds.height, workArea.height);
+    if (typeof savedBounds.x === 'number' && typeof savedBounds.y === 'number') {
+      const displays = screen.getAllDisplays();
+      const visibleOnDisplay = displays.some(
+        (d) =>
+          savedBounds.x! >= d.workArea.x - 100 &&
+          savedBounds.x! < d.workArea.x + d.workArea.width - 100 &&
+          savedBounds.y! >= d.workArea.y - 40 &&
+          savedBounds.y! < d.workArea.y + d.workArea.height - 100
+      );
+      if (visibleOnDisplay) {
+        x = savedBounds.x;
+        y = savedBounds.y;
+      }
+    }
+  }
 
   const win = new BrowserWindow({
     width,
     height,
+    ...(x !== undefined && y !== undefined ? { x, y } : {}),
     minWidth: 960,
     minHeight: 600,
     frame: false,
     autoHideMenuBar: true,
     show: false,
-    backgroundColor: '#060913',
+    backgroundColor: initialSettings?.surfaceTheme === 'black-oled' ? '#000000' : '#060913',
     icon: path.join(app.getAppPath(), 'build', 'icon.png'),
     title: 'VortixTV',
     webPreferences: {
@@ -190,8 +219,38 @@ function createMainWindow(): BrowserWindow {
     }
   };
 
-  win.on('maximize', pushState);
-  win.on('unmaximize', pushState);
+  let boundsSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  const scheduleBoundsSave = () => {
+    if (!profileStore || win.isDestroyed() || win.isMinimized() || win.isFullScreen()) return;
+    if (boundsSaveTimer) clearTimeout(boundsSaveTimer);
+    boundsSaveTimer = setTimeout(() => {
+      if (win.isDestroyed()) return;
+      const maximized = win.isMaximized();
+      const b = maximized ? win.getNormalBounds() : win.getBounds();
+      void profileStore
+        .updateSettings({
+          windowBounds: {
+            width: b.width,
+            height: b.height,
+            x: b.x,
+            y: b.y,
+            maximized,
+          },
+        })
+        .catch(() => undefined);
+    }, 500);
+  };
+
+  win.on('maximize', () => {
+    pushState();
+    scheduleBoundsSave();
+  });
+  win.on('unmaximize', () => {
+    pushState();
+    scheduleBoundsSave();
+  });
+  win.on('resize', scheduleBoundsSave);
+  win.on('move', scheduleBoundsSave);
   win.on('enter-full-screen', pushState);
   win.on('leave-full-screen', pushState);
   win.on('minimize', pushState);
@@ -199,6 +258,7 @@ function createMainWindow(): BrowserWindow {
 
   const wcId = win.webContents.id;
   win.on('closed', () => {
+    if (boundsSaveTimer) clearTimeout(boundsSaveTimer);
     updateKeepAwake(wcId, false);
     if (mainWindow === win) {
       mainWindow = null;
@@ -209,7 +269,15 @@ function createMainWindow(): BrowserWindow {
   });
 
   win.once('ready-to-show', () => {
-    win.show();
+    if (startupMode === 'fullscreen') {
+      win.show();
+      win.setFullScreen(true);
+    } else if (startupMode === 'maximized' || (startupMode === 'last' && savedBounds?.maximized)) {
+      win.maximize();
+      win.show();
+    } else {
+      win.show();
+    }
     if (pendingPlaylistFile) {
       win.webContents.send(IPC_CHANNELS.APP_OPEN_PLAYLIST_FILE, pendingPlaylistFile);
       pendingPlaylistFile = null;
@@ -377,7 +445,8 @@ if (!singleInstanceLock) {
       setKeepAwake: updateKeepAwake,
     });
 
-    mainWindow = createMainWindow();
+    const initialSettings = await profileStore.getSettings().catch(() => undefined);
+    mainWindow = createMainWindow(profileStore, initialSettings);
 
     // Forward-only startup update check (honors checkUpdatesOnStartup setting)
     if (app.isPackaged && !process.argv.includes('--smoke-test')) {

@@ -235,7 +235,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         <button
           type="button"
           onClick={onOpenEpgGrid}
-          className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs text-slate-300 bg-white/5 hover:bg-white/10 border border-white/10 transition-colors cursor-pointer"
+          className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs text-slate-300 bg-white/5 hover:bg-white/10 border border-white/10 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           title="Open 2D EPG Guide (G)"
         >
           <Tv className="w-3.5 h-3.5" style={{ color: 'var(--accent-light)' }} />
@@ -247,7 +247,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           <button
             type="button"
             onClick={onToggleParentalLock}
-            className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs border transition-colors cursor-pointer ${
+            className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               parentalUnlocked
                 ? 'bg-amber-500/15 border-amber-400/40 text-amber-200 hover:bg-amber-500/25'
                 : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
@@ -293,7 +293,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
         <button
           type="button"
-          onClick={() => onOpenSettings('profiles')}
+          onClick={() => onOpenSettings('general')}
           className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
           title={t('settings_title', 'Settings')}
           aria-label="Settings"

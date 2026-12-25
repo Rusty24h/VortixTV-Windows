@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  applyLiveStreamFormatPreference,
+  buildAlternateLiveFormatUrl,
+} from '../src/core/desktopBridge';
+import {
   detectUnsupportedCodecs,
   formatResolutionLabel,
   PlayerController,
@@ -169,5 +173,47 @@ describe('PlayerController — web engine routing, unsupported codec detection &
     expect(endedEvents[0]).toEqual({ eof: true, mediaId: 'vod_hevc_1', engine: 'mpv' });
 
     await controller.destroy();
+  });
+
+  it('builds alternate HLS/TS live URLs and applies live stream format preference accurately', () => {
+    expect(
+      applyLiveStreamFormatPreference('http://xtream.test/live/u/p/101.ts', 'hls', {
+        xtreamStreamId: '101',
+      })
+    ).toBe('http://xtream.test/live/u/p/101.m3u8');
+
+    expect(
+      applyLiveStreamFormatPreference('http://xtream.test/live/u/p/101', 'hls', {
+        xtreamStreamId: '101',
+      })
+    ).toBe('http://xtream.test/live/u/p/101.m3u8');
+
+    expect(
+      applyLiveStreamFormatPreference('http://panel.test/play?stream=5&extension=ts', 'hls')
+    ).toBe('http://panel.test/play?stream=5&extension=m3u8');
+
+    expect(
+      applyLiveStreamFormatPreference('http://xtream.test/live/u/p/101.m3u8', 'ts', {
+        xtreamStreamId: '101',
+      })
+    ).toBe('http://xtream.test/live/u/p/101.ts');
+
+    // Alternate fallback URL (.ts <-> .m3u8, query param swap, extensionless -> .m3u8)
+    expect(buildAlternateLiveFormatUrl('http://xtream.test/live/u/p/101.ts')).toBe(
+      'http://xtream.test/live/u/p/101.m3u8'
+    );
+    expect(buildAlternateLiveFormatUrl('http://xtream.test/live/u/p/101.m3u8')).toBe(
+      'http://xtream.test/live/u/p/101.ts'
+    );
+    expect(buildAlternateLiveFormatUrl('http://panel.test/live?id=8&output=mpegts')).toBe(
+      'http://panel.test/live?id=8&output=m3u8'
+    );
+    expect(
+      buildAlternateLiveFormatUrl('http://xtream.test/live/u/p/555', { xtreamStreamId: '555' })
+    ).toBe('http://xtream.test/live/u/p/555.m3u8');
+    // VOD / DRM / DASH never altered
+    expect(buildAlternateLiveFormatUrl('http://cdn.test/movie/1.mp4', { isVod: true })).toBe('');
+    expect(buildAlternateLiveFormatUrl('http://cdn.test/live/1.ts', { hasDrm: true })).toBe('');
+    expect(buildAlternateLiveFormatUrl('http://cdn.test/live/1.mpd')).toBe('');
   });
 });

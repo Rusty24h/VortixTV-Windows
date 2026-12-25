@@ -21,7 +21,7 @@ export interface PortalProfile {
 }
 
 export type ThemeAccent = 'blue' | 'purple' | 'cyan' | 'green' | 'red' | 'amber' | 'rose';
-export type SurfaceTheme = 'liquid-glass' | 'classic-dark';
+export type SurfaceTheme = 'liquid-glass' | 'classic-dark' | 'black-oled';
 export type UiDensity = 'compact' | 'comfortable' | 'large';
 export type AspectRatioMode = 'fit' | '16:9' | 'zoom' | 'stretch';
 export type SubtitleFontKind = 'sans' | 'serif' | 'mono' | 'rounded';
@@ -29,7 +29,8 @@ export type SubtitleSizeKind = 'small' | 'medium' | 'large' | 'xlarge';
 export type SubtitleEdgeKind = 'none' | 'shadow' | 'outline' | 'raised';
 export type SubtitlePositionKind = 'bottom' | 'raised' | 'top';
 export type PlaylistAutoUpdateMode = 'manual' | 'startup' | '6h' | '12h' | '24h';
-export type StartupMode = 'live' | 'resume-last' | 'favorites' | 'profile-picker';
+export type StartupMode = 'home' | 'live' | 'last-view' | 'resume-last' | 'favorites' | 'profile-picker';
+export type WindowStartupMode = 'last' | 'maximized' | 'fullscreen';
 export type ClockFormatKind = '24h' | '12h';
 
 export interface AppKeymap {
@@ -93,6 +94,8 @@ export interface AppSettings {
   uiEffectsMode: 'full' | 'lite';
   posterDensity?: UiDensity;
   channelDensity?: UiDensity;
+  showPosterTitles?: boolean;
+  stripChannelPrefixes?: boolean;
   reduceMotion?: boolean;
   language: string;
   streamFormat: StreamFormatPreference;
@@ -143,6 +146,14 @@ export interface AppSettings {
   playlistAutoUpdate?: PlaylistAutoUpdateMode;
   epgRefreshHours?: number;
   startupMode?: StartupMode;
+  windowStartupMode?: WindowStartupMode;
+  windowBounds?: {
+    width: number;
+    height: number;
+    x?: number;
+    y?: number;
+    maximized?: boolean;
+  };
   clockFormat?: ClockFormatKind;
   backupReminderDays?: number;
   lastBackupAt?: number;

@@ -92,15 +92,26 @@ describe('Everyday IPTV Polish — Favorites, History, Parental PIN & Catch-Up',
     expect(remRes.favorites).toHaveLength(0);
   });
 
-  it('hashes Parental PIN with scrypt, blocks unauthorized disable, and verifies timing-safely', async () => {
+  it('locks adult categories by default with PIN 0000, hashes with scrypt, blocks unauthorized disable, and persists disable', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vortix-pin-'));
     tempDirs.push(dir);
 
     const store = new ProfileStore(dir);
-    const badLen = await store.setParentalPin('12');
+    // Fresh install starts locked with default PIN 0000
+    const initialSettings = await store.getSettings();
+    expect(initialSettings.parentalEnabled).toBe(true);
+    expect(initialSettings.parentalPinSet).toBe(true);
+    expect(await store.verifyParentalPin('0000')).toBe(true);
+    expect(await store.verifyParentalPin('9999')).toBe(false);
+
+    const badLen = await store.setParentalPin('12', '0000');
     expect(badLen.ok).toBe(false);
 
-    const setRes = await store.setParentalPin('2468');
+    // Changing PIN without valid current PIN fails
+    const wrongCurrent = await store.setParentalPin('2468', '9999');
+    expect(wrongCurrent.ok).toBe(false);
+
+    const setRes = await store.setParentalPin('2468', '0000');
     expect(setRes.ok).toBe(true);
 
     const settings = await store.getSettings();
@@ -113,7 +124,7 @@ describe('Everyday IPTV Polish — Favorites, History, Parental PIN & Catch-Up',
     const afterBypassAttempt = await store.updateSettings({ parentalEnabled: false });
     expect(afterBypassAttempt.parentalEnabled).toBe(true);
 
-    expect(await store.verifyParentalPin('9999')).toBe(false);
+    expect(await store.verifyParentalPin('0000')).toBe(false);
     expect(await store.verifyParentalPin('2468')).toBe(true);
 
     const wrongDisable = await store.disableParental('0000');
@@ -122,6 +133,12 @@ describe('Everyday IPTV Polish — Favorites, History, Parental PIN & Catch-Up',
     const okDisable = await store.disableParental('2468');
     expect(okDisable.ok).toBe(true);
     expect((await store.getSettings()).parentalEnabled).toBe(false);
+
+    // Explicit disable stays disabled across cold restart
+    const reloaded = new ProfileStore(dir);
+    const reloadedSettings = await reloaded.getSettings();
+    expect(reloadedSettings.parentalEnabled).toBe(false);
+    expect(reloadedSettings.parentalPinSet).toBe(false);
   });
 
   it('detects adult/censored categories and builds Xtream + M3U Catch-Up archive URLs', () => {

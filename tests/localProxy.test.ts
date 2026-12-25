@@ -153,6 +153,15 @@ describe('LocalProxyService — pure pass-through loopback proxy', () => {
         return;
       }
 
+      if (u.pathname === '/live/disguised-hls.ts') {
+        const manifest = ['#EXTM3U', '#EXT-X-TARGETDURATION:6', '#EXTINF:6.0,', 'chunk01.ts'].join(
+          '\n'
+        );
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+        res.end(manifest);
+        return;
+      }
+
       res.writeHead(404);
       res.end('not found');
     });
@@ -327,5 +336,17 @@ describe('LocalProxyService — pure pass-through loopback proxy', () => {
     });
     expect(out).toContain('URI="skd://fairplay-key"');
     expect(out).toContain(`token=${info.token}`);
+
+    // Disguised #EXTM3U served on a .ts live URL with application/octet-stream is sniffed & rewritten cleanly
+    const disguisedUrl = proxy.buildProxyUrl({
+      url: `${originA.baseUrl}/live/disguised-hls.ts`,
+      live: true,
+    });
+    const disguisedRes = await httpGet(disguisedUrl);
+    expect(disguisedRes.status).toBe(200);
+    expect(String(disguisedRes.headers['content-type'])).toContain('mpegurl');
+    const disguisedBody = disguisedRes.body.toString('utf8');
+    expect(disguisedBody).toContain(`token=${info.token}`);
+    expect(disguisedBody).toContain('chunk01.ts');
   });
 });

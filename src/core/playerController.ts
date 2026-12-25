@@ -188,6 +188,11 @@ export interface PlayerControllerCallbacks {
   onEnded?: (info: { eof: boolean; mediaId?: string; engine: ActivePlayerEngine }) => void;
   onError?: (err: { message: string; recoverable: boolean; engine: ActivePlayerEngine }) => void;
   onStatus?: (message: string) => void;
+  onRequestLiveFormatFallback?: (ctx: {
+    failedSource: PlaybackSourceInput;
+    failedEngine: ActivePlayerEngine;
+    reason: string;
+  }) => Promise<PlaybackSourceInput | null>;
 }
 
 export interface PlayerControllerOptions {
@@ -247,6 +252,11 @@ export class PlayerController {
   private autoReconnectEnabled = true;
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private liveWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
+  private wasHealthyLive = false;
+  private attemptedLiveFormatFallback = false;
+  private attemptedSameUrlHlsFallback = false;
+  private fallbackInFlight = false;
   private preferredAudioLang = 'auto';
   private preferredSubLang = 'off';
   private appliedPreferredTracksForId = '';
@@ -329,6 +339,92 @@ export class PlayerController {
     }
   }
 
+  private clearLiveWatchdog(): void {
+    if (this.liveWatchdogTimer !== null) {
+      clearTimeout(this.liveWatchdogTimer);
+      this.liveWatchdogTimer = null;
+    }
+  }
+
+  private armLiveWatchdog(source: PlaybackSourceInput, engine: ActivePlayerEngine): void {
+    this.clearLiveWatchdog();
+    if (!source.isLive || !this.videoEl) return;
+    if (engine !== 'mpegts' && engine !== 'hls') return;
+    const timeoutMs = engine === 'mpegts' ? 6500 : 8500;
+    this.liveWatchdogTimer = setTimeout(() => {
+      this.liveWatchdogTimer = null;
+      if (this.currentSource !== source || !this.videoEl) return;
+      const healthy = this.videoEl.readyState >= 2 && this.videoEl.videoWidth > 0;
+      if (healthy || this.wasHealthyLive) return;
+      void this.tryLiveFallbackOrReconnect(engine, 'startup timeout');
+    }, timeoutMs);
+  }
+
+  private async tryLiveFallbackOrReconnect(
+    failedEngine: ActivePlayerEngine,
+    reason: string
+  ): Promise<boolean> {
+    const sourceSnapshot = this.currentSource;
+    const video = this.videoEl;
+    if (!sourceSnapshot?.isLive || !video || this.fallbackInFlight) {
+      return false;
+    }
+    this.clearLiveWatchdog();
+
+    // 1. Try alternate transport format (.ts -> .m3u8 HLS, or .m3u8 -> .ts MPEG-TS)
+    if (!this.attemptedLiveFormatFallback && this.callbacks.onRequestLiveFormatFallback) {
+      this.attemptedLiveFormatFallback = true;
+      this.fallbackInFlight = true;
+      try {
+        const altSource = await this.callbacks.onRequestLiveFormatFallback({
+          failedSource: sourceSnapshot,
+          failedEngine,
+          reason,
+        });
+        if (altSource && this.currentSource === sourceSnapshot && this.videoEl) {
+          const isTargetHls =
+            altSource.preferredEngine === 'hls' ||
+            /\.m3u8(?:$|[?#])|[?&](?:output|type|extension|format)=m3u8/i.test(
+              altSource.originalUrl || altSource.proxyUrl
+            );
+          this.callbacks.onStatus?.(
+            isTargetHls
+              ? 'Falling back to HLS (.m3u8) stream…'
+              : 'Falling back to MPEG-TS (.ts) stream…'
+          );
+          this.fallbackInFlight = false;
+          await this.load(altSource, this.videoEl, true);
+          return true;
+        }
+      } catch {
+        // continue to same-URL HLS or reconnect
+      } finally {
+        this.fallbackInFlight = false;
+      }
+    }
+
+    // 2. If mpegts.js failed on an extensionless/disguised HLS URL, retry the same proxy URL directly with hls.js
+    if (failedEngine === 'mpegts' && !this.attemptedSameUrlHlsFallback) {
+      this.attemptedSameUrlHlsFallback = true;
+      this.fallbackInFlight = true;
+      try {
+        this.callbacks.onStatus?.('Switching to HLS engine…');
+        const hlsSource: PlaybackSourceInput = {
+          ...sourceSnapshot,
+          preferredEngine: 'hls',
+        };
+        this.fallbackInFlight = false;
+        await this.load(hlsSource, video, true);
+        return true;
+      } catch {
+        this.fallbackInFlight = false;
+      }
+    }
+
+    // 3. Standard live auto-reconnect backoff
+    return this.scheduleAutoReconnect(reason);
+  }
+
   private scheduleAutoReconnect(reason: string): boolean {
     if (
       !this.autoReconnectEnabled ||
@@ -398,9 +494,14 @@ export class PlayerController {
       this.attachVideoElement(videoEl);
     }
     this.clearReconnectTimer();
+    this.clearLiveWatchdog();
     if (!isReconnect) {
       this.reconnectAttempts = 0;
       this.appliedPreferredTracksForId = '';
+      this.wasHealthyLive = false;
+      this.attemptedLiveFormatFallback = false;
+      this.attemptedSameUrlHlsFallback = false;
+      this.fallbackInFlight = false;
     }
     await this.stopWebPlayback();
 
@@ -436,6 +537,7 @@ export class PlayerController {
       } else {
         await this.startHtml5Engine(this.videoEl, source);
       }
+      this.armLiveWatchdog(source, this.activeEngine);
     } catch (err) {
       // Fallback to native HTML5 <video> if MSE engine fails to initialize
       if (engine !== 'html5' && this.videoEl) {
@@ -620,7 +722,12 @@ export class PlayerController {
 
   public async stop(): Promise<void> {
     this.clearReconnectTimer();
+    this.clearLiveWatchdog();
     this.reconnectAttempts = 0;
+    this.wasHealthyLive = false;
+    this.attemptedLiveFormatFallback = false;
+    this.attemptedSameUrlHlsFallback = false;
+    this.fallbackInFlight = false;
     if (this.activeExternalPlayer) {
       await this.controlExternal({ action: 'stop' });
       this.activeExternalPlayer = null;
@@ -700,6 +807,24 @@ export class PlayerController {
         void this.emitUnsupportedCodecNotice(codecCheck.detectedCodecs, codecCheck.reason);
       }
       if (data.fatal) {
+        if (source.isLive && !this.wasHealthyLive && !this.attemptedLiveFormatFallback) {
+          void this.tryLiveFallbackOrReconnect('hls', data.details || data.type).then((handled) => {
+            if (!handled) {
+              if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+                hls.startLoad();
+              } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+                hls.recoverMediaError();
+              } else {
+                this.callbacks.onError?.({
+                  message: `HLS fatal error: ${data.details}`,
+                  recoverable: false,
+                  engine: 'hls',
+                });
+              }
+            }
+          });
+          return;
+        }
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
           if (!this.scheduleAutoReconnect(data.details || 'network')) {
             hls.startLoad();
@@ -823,17 +948,25 @@ export class PlayerController {
     });
 
     player.on(mpegts.Events.ERROR, (errType: string, errDetail: string) => {
+      const combinedErr = `${errType} ${errDetail}`;
       const check = detectUnsupportedCodecs({
-        errorMessage: `${errType} ${errDetail}`,
+        errorMessage: combinedErr,
         videoCodec: this.telemetry.videoCodec,
         audioCodec: this.telemetry.audioCodec,
       });
       if (check.unsupported) {
         void this.emitUnsupportedCodecNotice(check.detectedCodecs, check.reason);
-      } else if (/NetworkError|IOError|Exception|HttpStatusCodeInvalid/i.test(`${errType} ${errDetail}`)) {
-        if (this.scheduleAutoReconnect(errDetail || errType)) {
-          return;
-        }
+      } else if (source.isLive) {
+        void this.tryLiveFallbackOrReconnect('mpegts', errDetail || errType).then((handled) => {
+          if (!handled) {
+            this.callbacks.onError?.({
+              message: `MPEG-TS error: ${errType} (${errDetail})`,
+              recoverable: false,
+              engine: 'mpegts',
+            });
+          }
+        });
+        return;
       }
       this.callbacks.onError?.({
         message: `MPEG-TS error: ${errType} (${errDetail})`,
@@ -988,9 +1121,20 @@ export class PlayerController {
       this.videoListeners.push({ event, fn });
     };
 
+    bind('loadeddata', () => {
+      if (source.isLive && video.videoWidth > 0) {
+        this.wasHealthyLive = true;
+        this.clearLiveWatchdog();
+      }
+    });
+
     bind('playing', () => {
       this.telemetry.paused = false;
       this.reconnectAttempts = 0;
+      if (source.isLive) {
+        this.wasHealthyLive = true;
+        this.clearLiveWatchdog();
+      }
       void this.bridge?.playback.setKeepAwake(true);
       this.sampleVideoTelemetry();
     });

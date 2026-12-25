@@ -140,13 +140,35 @@ async function waitForCdpTarget(port, timeoutMs = 20000) {
     const t0 = Date.now();
     for (let i = 0; i < 60; i++) {
       const ready = await cdp.eval(`(() => {
+        const home = document.querySelector('[data-home-hub="true"]');
         const chs = document.querySelectorAll('section[aria-label="Live TV Channels"] button');
-        return Boolean(window.vortixDesktop && chs.length >= 5);
+        return Boolean(window.vortixDesktop && (home || chs.length >= 5));
       })()`);
       if (ready) break;
       await sleep(350);
     }
     await sleep(1000);
+    // Verify VortixTV Home Hub & default PIN 0000 parental lock, then jump to Live TV via Home Quick Jump
+    const homeAndPinCheck = await cdp.eval(`(async () => {
+      Array.from(document.querySelectorAll('aside button')).find((b) => /^Home$/i.test((b.textContent || '').trim()))?.click();
+      await new Promise((r) => setTimeout(r, 450));
+      const homeEl = document.querySelector('[data-home-hub="true"]');
+      const hasQuickJump = Boolean(homeEl?.querySelector('button[data-home-quick="quick-live"]'));
+      const settings = await window.vortixDesktop.profiles.getSettings();
+      const pin0000Valid = await window.vortixDesktop.parental.verifyPin('0000');
+      homeEl?.querySelector('button[data-home-quick="quick-live"]')?.click();
+      for (let i = 0; i < 30; i++) {
+        await new Promise((r) => setTimeout(r, 250));
+        if (document.querySelectorAll('section[aria-label="Live TV Channels"] button').length >= 5) break;
+      }
+      return {
+        homeVisible: Boolean(homeEl),
+        hasQuickJump,
+        parentalEnabled: Boolean(settings.parentalEnabled),
+        pin0000Valid,
+        liveHydrated: document.querySelectorAll('section[aria-label="Live TV Channels"] button').length >= 5,
+      };
+    })()`);
     await cdp.send('HeapProfiler.collectGarbage');
     const baseline = await cdp.getMetrics();
     const bridgeInfo = await cdp.eval(`(async () => {
@@ -155,12 +177,22 @@ async function waitForCdpTarget(port, timeoutMs = 20000) {
       const players = await window.vortixDesktop.detectPlayers();
       return { ver, profileCount: profs.profiles.length, activeProfileId: profs.activeProfileId, profiles: profs.profiles.map((p) => ({ id: p.id, name: p.name, type: p.type })), mpv: players.mpv, vlc: players.vlc };
     })()`);
-    record('01. Bootstrap, Bridge & Hydration', bridgeInfo.profileCount >= 1, {
-      hydrationMs: Date.now() - t0,
-      version: bridgeInfo.ver,
-      profiles: bridgeInfo.profileCount,
-      baseline,
-    });
+    record(
+      '01. Bootstrap, Home Hub, Default PIN 0000 & Hydration',
+      bridgeInfo.profileCount >= 1 &&
+        homeAndPinCheck.homeVisible &&
+        homeAndPinCheck.hasQuickJump &&
+        homeAndPinCheck.parentalEnabled &&
+        homeAndPinCheck.pin0000Valid &&
+        homeAndPinCheck.liveHydrated,
+      {
+        hydrationMs: Date.now() - t0,
+        version: bridgeInfo.ver,
+        profiles: bridgeInfo.profileCount,
+        homeAndPinCheck,
+        baseline,
+      }
+    );
 
     // 2. Bundled MPV / VLC Detection
     record('02. External Players Detection (Bundled MPV)', Boolean(bridgeInfo.mpv?.found), {
@@ -227,6 +259,9 @@ async function waitForCdpTarget(port, timeoutMs = 20000) {
     const avatarGalleryCheck = await cdp.eval(`(async () => {
       Array.from(document.querySelectorAll('button')).find((b) => /^Settings$/i.test((b.getAttribute('aria-label') || '').trim()))?.click();
       await new Promise((r) => setTimeout(r, 300));
+      const profNav = Array.from(document.querySelectorAll('dialog[open] nav button')).find((b) => /^Profiles$/i.test((b.textContent || '').trim()));
+      profNav?.click();
+      await new Promise((r) => setTimeout(r, 250));
       const avBtn = Array.from(document.querySelectorAll('dialog[open] button')).find((b) => /^Avatar$/i.test((b.textContent || '').trim()));
       avBtn?.click();
       await new Promise((r) => setTimeout(r, 300));
@@ -645,7 +680,7 @@ async function waitForCdpTarget(port, timeoutMs = 20000) {
       viewsCheck
     );
 
-    // 16. ALL 9 Settings Tabs + REAL LIVE PUBLIC GITHUB AUTO-UPDATER + RTL Language + Speed Test + Dead Channel Scanner!
+    // 16. ALL 10 Settings Tabs + Startup/Window/Prefix/Black OLED + REAL LIVE PUBLIC GITHUB AUTO-UPDATER + RTL + Speed Test + Dead Scanner!
     const settingsFullCheck = await cdp.eval(`(async () => {
       Array.from(document.querySelectorAll('aside button')).find((b) => /Live TV/i.test(b.textContent || ''))?.click();
       await new Promise((r) => setTimeout(r, 300));
@@ -661,27 +696,12 @@ async function waitForCdpTarget(port, timeoutMs = 20000) {
         return getSettingsDlg()?.innerText || '';
       };
 
-      // Sync VTX1 export
-      await clickTab(/VTX1/i);
-      Array.from(getSettingsDlg()?.querySelectorAll('button') || []).find((b) => /Generate Code/i.test(b.textContent || ''))?.click();
-      await new Promise((r) => setTimeout(r, 250));
-      const vtxCode = getSettingsDlg()?.querySelector('textarea')?.value || '';
-      const vtxOk = vtxCode.startsWith('VTX1:');
-
-      // EPG, Player, Subtitles, Integrations, Parental
-      const epgTxt = await clickTab(/EPG/i);
-      const epgOk = /XMLTV EPG Auto-Refresh/i.test(epgTxt) && /Playlist Auto-Update/i.test(epgTxt);
-      const playerTxt = await clickTab(/Player Engine/i);
-      const playerOk = /Auto-Play Next Episode/i.test(playerTxt) && /Live Time-Shift Buffer Scrubbing/i.test(playerTxt);
-      const subTxt = await clickTab(/Subtitles/i);
-      const subOk = /Live Subtitle Preview/i.test(subTxt) && /OpenSubtitles/i.test(subTxt);
-      const intTxt = await clickTab(/TMDB/i);
-      const intOk = /TMDB Rich Metadata/i.test(intTxt) && /Trakt\\.tv Scrobbling/i.test(intTxt);
-      const parTxt = await clickTab(/Parental/i);
-      const parOk = /Parental Control & PIN Lock/i.test(parTxt);
-
-      // Appearance: Test Arabic RTL -> restore English LTR
-      await clickTab(/Appearance/i);
+      // General tab: Test Arabic RTL -> restore English LTR + Window on startup + Strip prefixes
+      const genTxt = await clickTab(/^General$/i);
+      const genHasControls =
+        /Window on startup/i.test(genTxt) &&
+        /Strip country prefixes/i.test(genTxt) &&
+        Boolean(getSettingsDlg()?.querySelector('select[aria-label="Window on startup"]'));
       const langSel = getSettingsDlg()?.querySelector('select[aria-label="Display Language"]');
       let rtlWorked = false;
       if (langSel) {
@@ -694,8 +714,38 @@ async function waitForCdpTarget(port, timeoutMs = 20000) {
         await new Promise((r) => setTimeout(r, 250));
       }
 
-      // System & Tools: PUBLIC GitHub Auto-Updater check, NO private token field, Keymap, Speed Test, Dead Scanner!
-      await clickTab(/System & Tools/i);
+      // Appearance: Test Black OLED visual theme card -> restore Liquid Glass + Show titles under covers
+      const appTxt = await clickTab(/^Appearance$/i);
+      const oledBtn = Array.from(getSettingsDlg()?.querySelectorAll('button') || []).find((b) => /Black OLED/i.test(b.textContent || ''));
+      const glassBtn = Array.from(getSettingsDlg()?.querySelectorAll('button') || []).find((b) => /Liquid Glass/i.test(b.textContent || ''));
+      oledBtn?.click();
+      await new Promise((r) => setTimeout(r, 200));
+      const blackOledApplied = document.body.classList.contains('surface-black-oled');
+      glassBtn?.click();
+      await new Promise((r) => setTimeout(r, 200));
+      const appearanceOk = blackOledApplied && /Show titles under covers/i.test(appTxt);
+
+      // Sync VTX1 export
+      await clickTab(/VTX1/i);
+      Array.from(getSettingsDlg()?.querySelectorAll('button') || []).find((b) => /Generate Code/i.test(b.textContent || ''))?.click();
+      await new Promise((r) => setTimeout(r, 250));
+      const vtxCode = getSettingsDlg()?.querySelector('textarea')?.value || '';
+      const vtxOk = vtxCode.startsWith('VTX1:');
+
+      // EPG, Playback, Subtitles, Metadata & Trakt, Parental
+      const epgTxt = await clickTab(/EPG/i);
+      const epgOk = /XMLTV EPG Auto-Refresh/i.test(epgTxt) && /Playlist Auto-Update/i.test(epgTxt);
+      const playerTxt = await clickTab(/Playback|Player Engine/i);
+      const playerOk = /Auto-Play Next Episode/i.test(playerTxt) && /Live Time-Shift Buffer Scrubbing/i.test(playerTxt);
+      const subTxt = await clickTab(/Subtitles/i);
+      const subOk = /Live Subtitle Preview/i.test(subTxt) && /OpenSubtitles/i.test(subTxt);
+      const intTxt = await clickTab(/Metadata|TMDB/i);
+      const intOk = /TMDB Rich Metadata/i.test(intTxt) && /Trakt\\.tv Scrobbling/i.test(intTxt);
+      const parTxt = await clickTab(/Parental/i);
+      const parOk = /Parental Control & PIN Lock/i.test(parTxt);
+
+      // Backup & System: PUBLIC GitHub Auto-Updater check, NO private token field, Keymap, Speed Test, Dead Scanner!
+      await clickTab(/Backup & System|System & Tools/i);
       const hasTokenInput = Boolean(getSettingsDlg()?.querySelector('input[placeholder*="github_pat"]'));
       Array.from(getSettingsDlg()?.querySelectorAll('button') || []).find((b) => /Check for Updates/i.test(b.textContent || ''))?.click();
       let updaterState = '';
@@ -744,6 +794,8 @@ async function waitForCdpTarget(port, timeoutMs = 20000) {
       await new Promise((r) => setTimeout(r, 200));
 
       return {
+        genHasControls,
+        appearanceOk,
         vtxOk,
         epgOk,
         playerOk,
@@ -760,8 +812,10 @@ async function waitForCdpTarget(port, timeoutMs = 20000) {
       };
     })()`);
     record(
-      '16a. Settings Tabs (VTX1, EPG, Player, Subs, TMDB/Trakt, Parental, RTL)',
-      settingsFullCheck.vtxOk &&
+      '16a. All 10 Settings Tabs (General, Appearance/OLED, VTX1, EPG, Playback, Subs, TMDB/Trakt, Parental, RTL)',
+      settingsFullCheck.genHasControls &&
+        settingsFullCheck.appearanceOk &&
+        settingsFullCheck.vtxOk &&
         settingsFullCheck.epgOk &&
         settingsFullCheck.playerOk &&
         settingsFullCheck.subOk &&
@@ -769,6 +823,8 @@ async function waitForCdpTarget(port, timeoutMs = 20000) {
         settingsFullCheck.parOk &&
         settingsFullCheck.rtlWorked,
       {
+        genHasControls: settingsFullCheck.genHasControls,
+        appearanceOk: settingsFullCheck.appearanceOk,
         vtxOk: settingsFullCheck.vtxOk,
         epgOk: settingsFullCheck.epgOk,
         playerOk: settingsFullCheck.playerOk,

@@ -28,6 +28,8 @@ import type {
   WatchHistoryEntry,
 } from './shared/types/profile';
 import {
+  applyLiveStreamFormatPreference,
+  buildAlternateLiveFormatUrl,
   buildM3uCatchupUrl,
   getDesktopBridge,
   isItemLocked,
@@ -68,6 +70,7 @@ import { applyDocumentLanguage, loadLocale, translate } from './i18n';
 import { CommandPalette } from './components/CommandPalette';
 import { DownloadsDvrView } from './components/DownloadsDvrView';
 import { EpgGridModal } from './components/EpgGridModal';
+import { HomeHubView } from './components/HomeHubView';
 import { LibraryView } from './components/LibraryView';
 import { LiveTvWorkspace } from './components/LiveTvWorkspace';
 import { MultiViewWorkspace } from './components/MultiViewWorkspace';
@@ -88,6 +91,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   uiEffectsMode: 'full',
   posterDensity: 'comfortable',
   channelDensity: 'comfortable',
+  showPosterTitles: true,
+  stripChannelPrefixes: false,
   reduceMotion: false,
   language: 'en',
   streamFormat: 'auto',
@@ -96,6 +101,10 @@ const DEFAULT_SETTINGS: AppSettings = {
   nextEpisodeCountdownSec: 10,
   resumePromptEnabled: true,
   defaultSkipIntroSec: 85,
+  startupMode: 'home',
+  windowStartupMode: 'last',
+  parentalEnabled: true,
+  parentalPinSet: true,
 };
 
 const EMPTY_TELEMETRY: StreamTelemetrySnapshot = {
@@ -182,7 +191,7 @@ const TelemetryVideoStage: React.FC<TelemetryVideoStageProps> = ({
 };
 
 export const App: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<AppNavTab>('live');
+  const [activeTab, setActiveTab] = useState<AppNavTab>('home');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   const [profiles, setProfiles] = useState<PortalProfile[]>([]);
@@ -249,7 +258,7 @@ export const App: React.FC = () => {
   const [epgGridOpen, setEpgGridOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<SettingsTabId>('profiles');
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId>('general');
   const [channelDrawerOpen, setChannelDrawerOpen] = useState(false);
   const [episodesDrawerOpen, setEpisodesDrawerOpen] = useState(false);
   const [playbackEndedNonce, setPlaybackEndedNonce] = useState(0);
@@ -329,6 +338,16 @@ export const App: React.FC = () => {
   const activeMediaRef = useRef<ActivePlaybackMedia | null>(null);
   const telemetryRef = useRef<StreamTelemetrySnapshot>(EMPTY_TELEMETRY);
   const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
+  const profilesRef = useRef<PortalProfile[]>([]);
+  const activeProfileRef = useRef<PortalProfile | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('vtx_last_view_tab', activeTab);
+    } catch {
+      // ignore
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     activeMediaRef.current = activeMedia;
@@ -388,6 +407,83 @@ export const App: React.FC = () => {
           },
           onStatus: (msg) => {
             showToast(msg);
+          },
+          onRequestLiveFormatFallback: async ({ failedSource, failedEngine }) => {
+            const bridge = getDesktopBridge();
+            const media = activeMediaRef.current;
+            const channel = media?.sourceChannel;
+            if (!bridge || !media || media.kind !== 'live' || media.isArchive) {
+              return null;
+            }
+            const targetProfile =
+              (channel?.sourceProfileId
+                ? profilesRef.current.find((p) => p.id === channel.sourceProfileId)
+                : null) || activeProfileRef.current;
+            const hasDrm = Boolean(
+              failedSource.drmMeta &&
+                (failedSource.drmMeta.drmType ||
+                  failedSource.drmMeta.drmLicenseUrl ||
+                  failedSource.drmMeta.clearKeyPair ||
+                  (failedSource.drmMeta.clearKeys &&
+                    Object.keys(failedSource.drmMeta.clearKeys).length > 0))
+            );
+            if (hasDrm) return null;
+
+            const wantHls = failedEngine !== 'hls';
+            let altUrl = '';
+            if (targetProfile?.type === 'stalker' && channel?.cmd) {
+              try {
+                const created = await bridge.stalker.createLink(targetProfile, {
+                  cmd: channel.cmd,
+                  streamType: 'itv',
+                  formatPreference: wantHls ? 'hls' : 'ts',
+                  alternateFormat: true,
+                  useTmpLink: true,
+                });
+                if (created.url && created.url !== failedSource.originalUrl) {
+                  altUrl = created.url;
+                }
+              } catch {
+                // fall through to URL-based swap
+              }
+            }
+            if (!altUrl) {
+              altUrl = buildAlternateLiveFormatUrl(failedSource.originalUrl || '', {
+                xtreamStreamId: channel?.xtreamStreamId,
+                hasDrm,
+              });
+            }
+            if (!altUrl || altUrl === failedSource.originalUrl) {
+              return null;
+            }
+
+            const proxyUrl = await bridge.playback.buildProxyUrl({
+              url: altUrl,
+              kind: 'stream',
+              headers: failedSource.drmMeta?.streamHeaders,
+              userAgent: failedSource.drmMeta?.userAgent || targetProfile?.userAgent,
+              referer: targetProfile?.httpReferer,
+              magModel: targetProfile?.magModel,
+              profileId: targetProfile?.id,
+              portal: targetProfile?.portal,
+              mac: targetProfile?.mac,
+              cmd: channel?.cmd,
+              streamType: 'itv',
+              live: true,
+            });
+            const isAltHls =
+              /\.m3u8(?:$|[?#])|[?&](?:output|type|extension|format)=m3u8(?:&|$)/i.test(altUrl);
+            setActiveMedia((prev) =>
+              prev && prev.id === media.id
+                ? { ...prev, proxyUrl, originalUrl: altUrl }
+                : prev
+            );
+            return {
+              ...failedSource,
+              proxyUrl,
+              originalUrl: altUrl,
+              preferredEngine: isAltHls ? 'hls' : 'mpegts',
+            };
           },
         },
       }),
@@ -463,6 +559,11 @@ export const App: React.FC = () => {
     () => profiles.find((p) => p.id === activeProfileId) || null,
     [profiles, activeProfileId]
   );
+
+  useEffect(() => {
+    profilesRef.current = profiles;
+    activeProfileRef.current = activeProfile;
+  }, [profiles, activeProfile]);
 
   const activeAccountStatus = activeProfileId ? accountStatusByProfile[activeProfileId] || null : null;
 
@@ -943,7 +1044,25 @@ export const App: React.FC = () => {
 
       if (!startupModeHandledRef.current) {
         startupModeHandledRef.current = true;
-        if (savedSettings.startupMode === 'favorites') {
+        if (savedSettings.startupMode === 'home' || !savedSettings.startupMode) {
+          setActiveTab('home');
+        } else if (savedSettings.startupMode === 'live') {
+          setActiveTab('live');
+        } else if (savedSettings.startupMode === 'last-view') {
+          try {
+            const lastTab = localStorage.getItem('vtx_last_view_tab') as AppNavTab | null;
+            if (
+              lastTab &&
+              ['home', 'live', 'vod', 'series', 'multiview', 'favorites', 'history', 'downloads'].includes(
+                lastTab
+              )
+            ) {
+              setActiveTab(lastTab);
+            }
+          } catch {
+            // ignore
+          }
+        } else if (savedSettings.startupMode === 'favorites') {
           setActiveTab('favorites');
         } else if (savedSettings.startupMode === 'profile-picker' && profData.profiles.length > 0) {
           setProfilePickerOpen(true);
@@ -951,10 +1070,12 @@ export const App: React.FC = () => {
           const lastLive = histList.find((h) => h.kind === 'live' && h.item);
           if (lastLive?.item) {
             setPendingMediaSelection({ item: lastLive.item, autoPlay: true, nonce: Date.now() });
+          } else {
+            setActiveTab('live');
           }
         }
         if (isBackupOverdue(savedSettings)) {
-          showToast('Backup reminder: export a fresh JSON backup in Settings → System & Tools.');
+          showToast('Backup reminder: export a fresh JSON backup in Settings → Backup & System.');
         }
       }
     }
@@ -1025,6 +1146,11 @@ export const App: React.FC = () => {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'F11') {
+        e.preventDefault();
+        void getDesktopBridge()?.window.toggleFullscreen();
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setCommandPaletteOpen((v) => !v);
@@ -1124,6 +1250,7 @@ export const App: React.FC = () => {
         seriesNum?: number;
         multiView?: boolean;
         profileOverride?: PortalProfile;
+        xtreamStreamId?: string;
       }
     ) => {
       const bridge = getDesktopBridge();
@@ -1137,6 +1264,18 @@ export const App: React.FC = () => {
           formatPreference: settings.streamFormat,
         });
         finalUrl = created.url;
+      } else if (item.isLive) {
+        finalUrl = applyLiveStreamFormatPreference(finalUrl, settings.streamFormat, {
+          isVod: false,
+          hasDrm: Boolean(
+            item.drmMeta &&
+              (item.drmMeta.drmType ||
+                item.drmMeta.drmLicenseUrl ||
+                item.drmMeta.clearKeyPair ||
+                (item.drmMeta.clearKeys && Object.keys(item.drmMeta.clearKeys).length > 0))
+          ),
+          xtreamStreamId: item.xtreamStreamId,
+        });
       }
       if (!bridge) return { proxyUrl: finalUrl, originalUrl: finalUrl };
       const proxyUrl = await bridge.playback.buildProxyUrl({
@@ -1354,6 +1493,7 @@ export const App: React.FC = () => {
         cmd: channel.cmd,
         streamType: 'itv',
         profileOverride: ownerProfile,
+        xtreamStreamId: channel.xtreamStreamId,
       });
       const nowProg = nowNextByChannel[channel.id]?.now;
       recordWatchHistoryEntry({
@@ -1913,7 +2053,7 @@ export const App: React.FC = () => {
         onOpenCommandPalette={() => setCommandPaletteOpen(true)}
         onOpenEpgGrid={() => setEpgGridOpen(true)}
         onOpenSettings={(tab) => {
-          setSettingsTab(tab || 'profiles');
+          setSettingsTab(tab || 'general');
           setSettingsOpen(true);
         }}
         parentalEnabled={Boolean(settings.parentalEnabled && settings.parentalPinSet)}
@@ -1946,7 +2086,7 @@ export const App: React.FC = () => {
           onOpenEpgGrid={() => setEpgGridOpen(true)}
           onOpenCommandPalette={() => setCommandPaletteOpen(true)}
           onOpenSettings={(tab) => {
-            setSettingsTab(tab || 'appearance');
+            setSettingsTab(tab || 'general');
             setSettingsOpen(true);
           }}
           preferredPlayer={preferredPlayer}
@@ -1963,6 +2103,57 @@ export const App: React.FC = () => {
         />
 
         <main className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
+          {activeTab === 'home' && (
+            <HomeHubView
+              profile={activeProfile}
+              profileIndex={Math.max(
+                0,
+                profiles.findIndex((p) => p.id === activeProfileId)
+              )}
+              settings={settings}
+              parentalUnlocked={parentalUnlocked}
+              progressRecords={progressRecords}
+              favorites={favorites}
+              history={history}
+              liveChannels={liveChannels}
+              vodItems={vodItems}
+              seriesItems={seriesItems}
+              nowNextByChannel={nowNextByChannel}
+              counts={catalogCounts}
+              onPlayMedia={(item, opts) => {
+                const go = () => {
+                  if (item.kind === 'live') {
+                    setActiveTab('live');
+                    void handlePlayChannel(item);
+                  } else if (item.kind === 'vod') {
+                    setActiveTab('vod');
+                    setPendingMediaSelection({
+                      item,
+                      autoPlay: !opts?.openDetails,
+                      nonce: Date.now(),
+                    });
+                  } else {
+                    setActiveTab('series');
+                    setPendingMediaSelection({
+                      item,
+                      autoPlay: false,
+                      nonce: Date.now(),
+                    });
+                  }
+                };
+                if (isItemLocked(item, settings, parentalUnlocked)) {
+                  requestParentalUnlock(go);
+                } else {
+                  go();
+                }
+              }}
+              onSelectTab={(tab) => setActiveTab(tab)}
+              onOpenSearch={() => setCommandPaletteOpen(true)}
+              onOpenEpgGrid={() => setEpgGridOpen(true)}
+              onOpenProfilePicker={() => setProfilePickerOpen(true)}
+            />
+          )}
+
           {activeTab === 'live' && (
             <LiveTvWorkspace
               profile={activeProfile}

@@ -18,6 +18,7 @@ export function getDesktopBridge(): VortixDesktopApi | null {
 }
 
 export type AppNavTab =
+  | 'home'
   | 'live'
   | 'vod'
   | 'series'
@@ -27,15 +28,30 @@ export type AppNavTab =
   | 'downloads';
 
 export type SettingsTabId =
-  | 'profiles'
-  | 'sync'
-  | 'epg'
+  | 'general'
+  | 'appearance'
   | 'player'
+  | 'epg'
   | 'subtitles'
+  | 'profiles'
   | 'integrations'
   | 'parental'
-  | 'appearance'
+  | 'sync'
   | 'system';
+
+/**
+ * Strips common country/group prefixes like "US | ", "UK - ", "AR: ", "[FR] ", "4K-EN | " from live channel display names.
+ */
+export function formatLiveChannelDisplayName(name: string, stripPrefixes?: boolean): string {
+  const raw = String(name || '');
+  if (!stripPrefixes) return raw;
+  const tag = '(?:[A-Z]{2,3}|4K|8K|UHD|FHD|HD|SD|VIP|RAW|TOP|USA|UK|ENG|ARA|FRA|DEU|ESP|ITA|TUR|NLD|POL|POR|RUS|LATAM|INT)';
+  const cleaned = raw
+    .replace(new RegExp(`^(?:\\[${tag}(?:[-_\\s/|]${tag})*\\]|\\(${tag}(?:[-_\\s/|]${tag})*\\))\\s*(?:\\||:|-|–|—|•)?\\s*`, 'i'), '')
+    .replace(new RegExp(`^${tag}(?:[-_\\s/]${tag})*\\s*(?:\\||:|-|–|—|•)\\s+`, 'i'), '')
+    .trim();
+  return cleaned || raw;
+}
 
 export interface ActivePlaybackMedia {
   id: string;
@@ -64,8 +80,84 @@ export interface ActivePlaybackMedia {
   currentEpisode?: SeriesEpisode;
 }
 
+/**
+ * Applies preferred live stream transport format (auto / hls / ts) to Xtream, Stalker, or M3U live URLs.
+ */
+export function applyLiveStreamFormatPreference(
+  rawUrl: string,
+  pref: 'auto' | 'hls' | 'ts' = 'auto',
+  opts?: { isVod?: boolean; hasDrm?: boolean; xtreamStreamId?: string }
+): string {
+  const url = String(rawUrl || '').trim();
+  if (!url || pref === 'auto') return url;
+  if (opts?.isVod || opts?.hasDrm) return url;
+  if (/\.mpd(?:$|[?#])/i.test(url) || /\/timeshift\//i.test(url)) return url;
+
+  const isXtreamOrIptvLive =
+    Boolean(opts?.xtreamStreamId) ||
+    /\/live\//i.test(url) ||
+    /\/\d+\.(?:ts|m3u8)(?:$|[?#])/i.test(url) ||
+    /[?&](?:output|type|extension|format)=(?:ts|mpegts|m3u8)(?:&|$)/i.test(url);
+
+  if (pref === 'hls') {
+    if (/\.ts(?=$|[?#])/i.test(url)) {
+      return url.replace(/\.ts(?=$|[?#])/i, '.m3u8');
+    }
+    if (/([?&](?:output|type|extension|format)=)(?:ts|mpegts)(?=&|$)/i.test(url)) {
+      return url.replace(/([?&](?:output|type|extension|format)=)(?:ts|mpegts)(?=&|$)/gi, '$1m3u8');
+    }
+    if ((opts?.xtreamStreamId || /\/live\//i.test(url)) && /\/\d+(?=$|[?#])/.test(url)) {
+      return url.replace(/(\/\d+)(?=$|[?#])/, '$1.m3u8');
+    }
+    return url;
+  }
+
+  if (pref === 'ts') {
+    if (!isXtreamOrIptvLive) return url;
+    if (/\.m3u8(?=$|[?#])/i.test(url)) {
+      return url.replace(/\.m3u8(?=$|[?#])/i, '.ts');
+    }
+    if (/([?&](?:output|type|extension|format)=)m3u8(?=&|$)/i.test(url)) {
+      return url.replace(/([?&](?:output|type|extension|format)=)m3u8(?=&|$)/gi, '$1ts');
+    }
+    if ((opts?.xtreamStreamId || /\/live\//i.test(url)) && /\/\d+(?=$|[?#])/.test(url)) {
+      return url.replace(/(\/\d+)(?=$|[?#])/, '$1.ts');
+    }
+  }
+  return url;
+}
+
+/**
+ * Builds the alternate live transport URL for automatic live failover (.ts <-> .m3u8, output/extension=ts <-> m3u8).
+ */
+export function buildAlternateLiveFormatUrl(
+  rawUrl: string,
+  opts?: { isVod?: boolean; hasDrm?: boolean; xtreamStreamId?: string }
+): string {
+  const url = String(rawUrl || '').trim();
+  if (!url || opts?.isVod || opts?.hasDrm) return '';
+  if (/\.mpd(?:$|[?#])/i.test(url) || /\/timeshift\//i.test(url)) return '';
+
+  if (/\.ts(?=$|[?#])/i.test(url)) {
+    return url.replace(/\.ts(?=$|[?#])/i, '.m3u8');
+  }
+  if (/\.m3u8(?=$|[?#])/i.test(url)) {
+    return url.replace(/\.m3u8(?=$|[?#])/i, '.ts');
+  }
+  if (/([?&](?:output|type|extension|format)=)m3u8(?=&|$)/i.test(url)) {
+    return url.replace(/([?&](?:output|type|extension|format)=)m3u8(?=&|$)/gi, '$1ts');
+  }
+  if (/([?&](?:output|type|extension|format)=)(?:ts|mpegts)(?=&|$)/i.test(url)) {
+    return url.replace(/([?&](?:output|type|extension|format)=)(?:ts|mpegts)(?=&|$)/gi, '$1m3u8');
+  }
+  if ((opts?.xtreamStreamId || /\/live\//i.test(url)) && /\/\d+(?=$|[?#])/.test(url)) {
+    return url.replace(/(\/\d+)(?=$|[?#])/, '$1.m3u8');
+  }
+  return '';
+}
+
 const ADULT_KEYWORD_RE =
-  /(?:^|[\s|:\-([/])(?:18\+|xxx|adult[s]?|for\s+adults?|porn[o]?|erotic[a]?|playboy|hustler|brazzers|dorcel|penthouse|redlight|vivid|bangbros|naughty\s+america|private\s+tv|sex\s+view|venus\s+tv)(?:$|[\s|:\-)\]/])/i;
+  /(?:^|[\s|:\-([/])(?:18\+|\+18|xxx|adult[s]?|adulte[s]?|adulto[s]?|for\s+adults?|porn[o]?|erotic[a]?|erotik|nsfw|hentai|playboy|hustler|brazzers|dorcel|penthouse|redlight|vivid|bangbros|naughty\s+america|private\s+tv|sex\s+view|venus\s+tv)(?:$|[\s|:\-)\]/])/i;
 
 export function isAdultNameOrFlag(name?: string, censored?: boolean): boolean {
   if (censored) return true;

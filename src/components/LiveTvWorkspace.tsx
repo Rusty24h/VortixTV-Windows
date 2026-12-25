@@ -40,6 +40,7 @@ import {
 } from '../core/catalogManager';
 import {
   formatClockTime,
+  formatLiveChannelDisplayName,
   getDesktopBridge,
   isCategoryLocked,
   isItemLocked,
@@ -668,7 +669,9 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
                                 aria-label="Parental locked"
                               />
                             )}
-                            <span className={channelTitleClass}>{ch.name}</span>
+                            <span className={channelTitleClass}>
+                              {formatLiveChannelDisplayName(ch.name, settings.stripChannelPrefixes)}
+                            </span>
                             {ch.cmds && ch.cmds.length > 1 && (
                               <span
                                 title={`${ch.cmds.length} merged quality backup streams (right-click to switch)`}
