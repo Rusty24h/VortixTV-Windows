@@ -13,6 +13,7 @@ import {
   ExternalLink,
   Film,
   Filter,
+  FolderOpen,
   ListPlus,
   Lock,
   Play,
@@ -113,6 +114,7 @@ interface VodSeriesBrowserProps {
   onShowToast?: (msg: string) => void;
   onDownloadVod?: (item: CatalogItem) => void;
   onDownloadEpisode?: (series: CatalogItem, ep: SeriesEpisode) => void;
+  onBrowseDownloadsDir?: () => void;
   catalogPrefsRev?: number;
   onOpenQuickClean?: () => void;
 }
@@ -152,6 +154,7 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
   onShowToast,
   onDownloadVod,
   onDownloadEpisode,
+  onBrowseDownloadsDir,
   catalogPrefsRev = 0,
   onOpenQuickClean,
 }) => {
@@ -1062,14 +1065,37 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
                   )}
 
                   {mode === 'vod' && onDownloadVod && (
-                    <button
-                      type="button"
-                      onClick={() => onDownloadVod(selectedItem)}
-                      className="px-4 py-2.5 rounded-xl text-xs font-semibold bg-white/10 hover:bg-white/20 border border-white/15 text-slate-100 inline-flex items-center gap-2 cursor-pointer"
-                    >
-                      <Download className="w-4 h-4" />
-                      Download Offline
-                    </button>
+                    <div className="inline-flex items-stretch rounded-xl border border-white/15 bg-white/10 overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => onDownloadVod(selectedItem)}
+                        className="px-4 py-2.5 text-xs font-semibold hover:bg-white/15 text-slate-100 inline-flex items-center gap-2 cursor-pointer"
+                        title={
+                          settings?.downloadsDir
+                            ? `Download to: ${settings.downloadsDir}`
+                            : 'Download to default Downloads\\VortixTV Downloads folder'
+                        }
+                      >
+                        <Download className="w-4 h-4" />
+                        Download Offline
+                      </button>
+                      {onBrowseDownloadsDir && (
+                        <button
+                          type="button"
+                          data-vod-choose-folder-btn="true"
+                          onClick={onBrowseDownloadsDir}
+                          className="px-2.5 py-2.5 border-l border-white/15 hover:bg-white/15 text-slate-300 hover:text-white inline-flex items-center cursor-pointer"
+                          title={
+                            settings?.downloadsDir
+                              ? `Save folder: ${settings.downloadsDir} — Click to change`
+                              : 'Choose where to save VOD downloads…'
+                          }
+                          aria-label="Choose VOD download folder"
+                        >
+                          <FolderOpen className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   )}
 
                   <button
@@ -1307,9 +1333,29 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
             {mode === 'series' && (
               <section className="space-y-3 pt-4 border-t border-white/10">
                 <div className="flex items-center justify-between gap-3 flex-wrap">
-                  <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                    Seasons &amp; Episodes
-                  </h2>
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                      Seasons &amp; Episodes
+                    </h2>
+                    {onDownloadEpisode && onBrowseDownloadsDir && (
+                      <button
+                        type="button"
+                        data-series-choose-folder-btn="true"
+                        onClick={onBrowseDownloadsDir}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] bg-white/5 hover:bg-white/15 border border-white/10 text-slate-300 hover:text-white cursor-pointer"
+                        title={
+                          settings?.downloadsDir
+                            ? `Episode download folder: ${settings.downloadsDir}`
+                            : 'Choose where downloaded episodes are saved'
+                        }
+                      >
+                        <FolderOpen className="w-3 h-3" />
+                        <span className="max-w-[200px] truncate">
+                          {settings?.downloadsDir ? settings.downloadsDir : 'Save Folder…'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
                   <div className="flex items-center gap-1.5 overflow-x-auto vtx-scroll">
                     {loadingDetail ? (
                       <span className="text-xs text-slate-400">Loading seasons…</span>

@@ -955,14 +955,27 @@ export function registerIpcHandlers(services: BackendServices): void {
   });
   ipcMain.handle(IPC_CHANNELS.DVR_BROWSE_DIR, async (event) => {
     const win = getSenderWindow(event);
+    const settings = await services.profileStore.getSettings();
+    const currentDir = settings.recordingsDir || services.dvrRecorder.getDefaultDirectory();
     const res = await dialog.showOpenDialog(win ?? undefined!, {
       title: 'Choose DVR Recordings Folder',
+      defaultPath: currentDir,
       properties: ['openDirectory', 'createDirectory'],
     });
     if (res.canceled || !res.filePaths[0]) return null;
     await services.profileStore.updateSettings({ recordingsDir: res.filePaths[0] });
     return res.filePaths[0];
   });
+  ipcMain.handle(IPC_CHANNELS.DVR_OPEN_DIR, async () => {
+    const settings = await services.profileStore.getSettings();
+    const dir = settings.recordingsDir || services.dvrRecorder.getDefaultDirectory();
+    await fs.mkdir(dir, { recursive: true });
+    const err = await shell.openPath(dir);
+    return !err;
+  });
+  ipcMain.handle(IPC_CHANNELS.DVR_GET_DEFAULT_DIR, () =>
+    services.dvrRecorder.getDefaultDirectory()
+  );
   ipcMain.handle(IPC_CHANNELS.DVR_REVEAL_FILE, async (_e, id: string) => {
     const rec = await services.dvrRecorder.getById(id);
     if (!rec) return false;
@@ -984,12 +997,13 @@ export function registerIpcHandlers(services: BackendServices): void {
         poster?: string;
         proxyUrl: string;
         ext?: string;
+        outputDir?: string;
       }
     ) => {
       const settings = await services.profileStore.getSettings();
       return services.vodDownloader.enqueue({
         ...req,
-        outputDir: settings.downloadsDir || undefined,
+        outputDir: req.outputDir || settings.downloadsDir || undefined,
       });
     }
   );
@@ -1010,14 +1024,27 @@ export function registerIpcHandlers(services: BackendServices): void {
   });
   ipcMain.handle(IPC_CHANNELS.DOWNLOADS_BROWSE_DIR, async (event) => {
     const win = getSenderWindow(event);
+    const settings = await services.profileStore.getSettings();
+    const currentDir = settings.downloadsDir || services.vodDownloader.getDefaultDirectory();
     const res = await dialog.showOpenDialog(win ?? undefined!, {
-      title: 'Choose Offline Downloads Folder',
+      title: 'Choose Offline VOD Downloads Folder',
+      defaultPath: currentDir,
       properties: ['openDirectory', 'createDirectory'],
     });
     if (res.canceled || !res.filePaths[0]) return null;
     await services.profileStore.updateSettings({ downloadsDir: res.filePaths[0] });
     return res.filePaths[0];
   });
+  ipcMain.handle(IPC_CHANNELS.DOWNLOADS_OPEN_DIR, async () => {
+    const settings = await services.profileStore.getSettings();
+    const dir = settings.downloadsDir || services.vodDownloader.getDefaultDirectory();
+    await fs.mkdir(dir, { recursive: true });
+    const err = await shell.openPath(dir);
+    return !err;
+  });
+  ipcMain.handle(IPC_CHANNELS.DOWNLOADS_GET_DEFAULT_DIR, () =>
+    services.vodDownloader.getDefaultDirectory()
+  );
   ipcMain.handle(IPC_CHANNELS.DOWNLOADS_REVEAL_FILE, async (_e, id: string) => {
     const rec = await services.vodDownloader.getById(id);
     if (!rec) return false;

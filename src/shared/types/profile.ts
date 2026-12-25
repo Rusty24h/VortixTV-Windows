@@ -113,6 +113,7 @@ export interface AppSettings {
   liveBackupFailoverEnabled?: boolean;
   recordingsDir?: string;
   downloadsDir?: string;
+  askDownloadFolder?: boolean;
   parentalEnabled?: boolean;
   parentalHideLocked?: boolean;
   parentalPinSet?: boolean;

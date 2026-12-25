@@ -609,6 +609,38 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       const km = resolveKeymap(settings?.keymap);
       const key = e.key.toLowerCase();
 
+      // Space -> Play / Pause toggle (skip when focus is on a button/link so we don't double-trigger)
+      if (
+        (e.code === 'Space' || e.key === ' ') &&
+        (!target || (target.tagName !== 'BUTTON' && target.tagName !== 'A'))
+      ) {
+        e.preventDefault();
+        if (telemetry.paused) {
+          void controller.play();
+          showQuickFeedback('Play');
+        } else {
+          void controller.pause();
+          showQuickFeedback('Paused');
+        }
+        return;
+      }
+
+      // ArrowLeft / ArrowRight -> Skip -10s / +10s (Shift for +/-30s) on VOD, Series, Catch-Up, Offline & Time-Shift
+      if (
+        (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+        (isVodOrSeries || !isLive || telemetry.durationSec > 10)
+      ) {
+        e.preventDefault();
+        const stepSec = e.shiftKey ? 30 : 10;
+        const delta = e.key === 'ArrowRight' ? stepSec : -stepSec;
+        void controller.seekRelative(delta).then((targetSec) => {
+          showQuickFeedback(
+            `${delta > 0 ? '⏩ +' : '⏪ -'}${stepSec}s · ${formatTimeSec(targetSec)}`
+          );
+        });
+        return;
+      }
+
       // Cycle Aspect Ratio (default A)
       if (key === km.aspect) {
         e.preventDefault();
@@ -696,11 +728,20 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     channelsForDrawer,
     numJumpBuffer,
     telemetry.durationSec,
+    telemetry.paused,
     telemetry.playbackRate,
     telemetry.positionSec,
     settings?.keymap,
     controller,
   ]);
+
+  // Wake fullscreen controls when window regains focus (e.g. clicking inside Embedded MPV canvas)
+  useEffect(() => {
+    if (!isFullscreen || !isEmbeddedMpv) return;
+    const onWinFocus = () => setWakeNonce((n) => n + 1);
+    window.addEventListener('focus', onWinFocus);
+    return () => window.removeEventListener('focus', onWinFocus);
+  }, [isFullscreen, isEmbeddedMpv]);
 
   const handleStageMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!isFullscreen) return;
@@ -1102,7 +1143,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
               <Play className="w-10 h-10 opacity-35" />
               <p className="text-sm font-medium text-slate-300">Select a channel, movie, or episode</p>
               <p className="text-xs text-slate-500">
-                Shortcuts: Ctrl+K Search · G EPG Grid · C Channels · E Episodes · 0–9 Seek % · B Bookmark
+                Shortcuts: Ctrl+K Search · ←/→ ±10s · Space Play/Pause · G EPG · C Channels · E Episodes · 0–9 Seek %
               </p>
             </div>
           )}

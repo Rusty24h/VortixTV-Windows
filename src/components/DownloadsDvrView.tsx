@@ -9,6 +9,7 @@ import {
   Pause,
   Play,
   Plus,
+  RotateCcw,
   Sparkles,
   Square,
   Trash2,
@@ -25,6 +26,7 @@ import {
   formatClockTime,
   formatRelativeTime,
   formatTimeSec,
+  getDesktopBridge,
 } from '../core/desktopBridge';
 
 interface DownloadsDvrViewProps {
@@ -55,6 +57,8 @@ interface DownloadsDvrViewProps {
   onDeleteDownload: (id: string) => void;
   onRevealDownload: (id: string) => void;
   onBrowseDownloadsDir: () => void;
+  onResetDownloadsDir?: () => void;
+  onResetRecordingsDir?: () => void;
 }
 
 export const DownloadsDvrView: React.FC<DownloadsDvrViewProps> = ({
@@ -80,6 +84,8 @@ export const DownloadsDvrView: React.FC<DownloadsDvrViewProps> = ({
   onDeleteDownload,
   onRevealDownload,
   onBrowseDownloadsDir,
+  onResetDownloadsDir,
+  onResetRecordingsDir,
 }) => {
   const [subTab, setSubTab] = useState<'dvr' | 'downloads' | 'schedules'>('dvr');
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -87,6 +93,20 @@ export const DownloadsDvrView: React.FC<DownloadsDvrViewProps> = ({
   const [ruleChannel, setRuleChannel] = useState('');
   const [ruleAutoRecord, setRuleAutoRecord] = useState(true);
   const [ruleAutoTune, setRuleAutoTune] = useState(false);
+  const [defaultDownloadsDir, setDefaultDownloadsDir] = useState('');
+  const [defaultRecordingsDir, setDefaultRecordingsDir] = useState('');
+
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    void bridge?.downloads
+      ?.getDefaultDir?.()
+      .then((d) => setDefaultDownloadsDir(d || ''))
+      .catch(() => undefined);
+    void bridge?.dvr
+      ?.getDefaultDir?.()
+      .then((d) => setDefaultRecordingsDir(d || ''))
+      .catch(() => undefined);
+  }, []);
 
   const activeRecCount = recordings.filter((r) => r.status === 'recording').length;
   const activeDlCount = downloads.filter(
@@ -170,6 +190,65 @@ export const DownloadsDvrView: React.FC<DownloadsDvrViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Active Save Folder Strip (visible on DVR & Offline VOD tabs) */}
+      {subTab !== 'schedules' && (
+        <div
+          data-downloads-folder-bar="true"
+          className="px-4 py-2 border-b border-white/10 bg-black/25 flex flex-wrap items-center justify-between gap-2 text-xs"
+        >
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <FolderOpen className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            <span className="text-slate-400 shrink-0">
+              {subTab === 'dvr' ? 'DVR Save Path:' : 'VOD Download Path:'}
+            </span>
+            <span
+              className="font-mono text-[11px] text-slate-200 truncate"
+              title={
+                subTab === 'dvr'
+                  ? settings.recordingsDir || defaultRecordingsDir || 'Default Videos\\VortixTV Recordings'
+                  : settings.downloadsDir || defaultDownloadsDir || 'Default Downloads\\VortixTV Downloads'
+              }
+            >
+              {subTab === 'dvr'
+                ? settings.recordingsDir || defaultRecordingsDir || 'Default Videos\\VortixTV Recordings'
+                : settings.downloadsDir || defaultDownloadsDir || 'Default Downloads\\VortixTV Downloads'}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={subTab === 'dvr' ? onBrowseRecordingsDir : onBrowseDownloadsDir}
+              className="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+            >
+              Choose Folder…
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void (subTab === 'dvr'
+                  ? getDesktopBridge()?.dvr.openDir()
+                  : getDesktopBridge()?.downloads.openDir())
+              }
+              className="px-2.5 py-1 rounded-lg text-[11px] bg-white/5 hover:bg-white/15 border border-white/10 text-slate-200 cursor-pointer"
+            >
+              Open
+            </button>
+            {((subTab === 'dvr' && settings.recordingsDir && onResetRecordingsDir) ||
+              (subTab === 'downloads' && settings.downloadsDir && onResetDownloadsDir)) && (
+              <button
+                type="button"
+                onClick={subTab === 'dvr' ? onResetRecordingsDir : onResetDownloadsDir}
+                className="p-1 rounded-lg bg-white/5 hover:bg-white/15 border border-white/10 text-slate-300 cursor-pointer"
+                title="Reset to default folder"
+                aria-label="Reset save folder to default"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Body */}
       <div className="flex-1 overflow-y-auto vtx-scroll p-4">

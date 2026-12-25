@@ -61,7 +61,7 @@ import {
   type ScheduledDvrJob,
 } from './core/epgScheduler';
 import { findBackupChannels, normalizeChannelTitleForBackup } from './core/liveFailover';
-import { PlayerController } from './core/playerController';
+import { PlayerController, selectWebEngine } from './core/playerController';
 import {
   isBackupOverdue,
   resolveKeymap,
@@ -430,6 +430,18 @@ export const App: React.FC = () => {
               void controller
                 .fallbackToExternal('mpv', { forceExternalWindow: forceExternal })
                 .then(() => setUnsupportedCodec(null))
+                .catch(() => undefined);
+            }
+          },
+          onSilentAudioDetected: () => {
+            if (detectedPlayersRef.current?.mpv.found) {
+              const forceExternal = settingsRef.current.mpvWindowMode === 'external';
+              showToast('Surround audio detected (AC-3/E-AC-3/DTS) — switching to built-in native MPV for audio…');
+              void controller
+                .fallbackToExternal('mpv', { forceExternalWindow: forceExternal })
+                .then(() => {
+                  setUnsupportedCodec(null);
+                })
                 .catch(() => undefined);
             }
           },
@@ -1323,21 +1335,28 @@ export const App: React.FC = () => {
   const startPlayback = useCallback(
     async (
       media: ActivePlaybackMedia,
-      playerChoice: 'web' | ExternalPlayerKind = preferredPlayer
+      playerChoice: 'web' | ExternalPlayerKind = preferredPlayer,
+      opts?: { allowHtml5?: boolean }
     ) => {
       setUnsupportedCodec(null);
       setActiveMedia(media);
       try {
+        const sourceInput = {
+          proxyUrl: media.proxyUrl,
+          originalUrl: media.originalUrl,
+          mediaId: media.id,
+          title: media.title,
+          isLive: media.kind === 'live' && !media.isArchive,
+          resumeSec: media.resumeSec,
+          drmMeta: media.drmMeta,
+        };
+        const wouldUseHtml5 = selectWebEngine(sourceInput) === 'html5';
+        const canUseBuiltInMpv =
+          Boolean(detectedPlayersRef.current?.mpv.found) &&
+          (settings.mpvWindowMode || 'embedded') === 'embedded';
+
         if (playerChoice === 'mpv' && (settings.mpvWindowMode || 'embedded') === 'embedded') {
-          await controller.loadEmbeddedMpv({
-            proxyUrl: media.proxyUrl,
-            originalUrl: media.originalUrl,
-            mediaId: media.id,
-            title: media.title,
-            isLive: media.kind === 'live' && !media.isArchive,
-            resumeSec: media.resumeSec,
-            drmMeta: media.drmMeta,
-          });
+          await controller.loadEmbeddedMpv(sourceInput);
         } else if (playerChoice === 'mpv' || playerChoice === 'vlc') {
           await controller.launchExternal({
             player: playerChoice,
@@ -1346,16 +1365,12 @@ export const App: React.FC = () => {
             title: media.title,
             resumeSec: media.kind === 'live' ? 0 : media.resumeSec,
           });
+        } else if (wouldUseHtml5 && canUseBuiltInMpv && !opts?.allowHtml5) {
+          // Never route VOD/Series (.mkv/.mp4) onto silent bare HTML5 <video> when built-in native MPV is ready;
+          // Live TV (.ts/.m3u8) stays on mpegts.js / hls.js + WASM Dolby audio bridge in Web mode.
+          await controller.loadEmbeddedMpv(sourceInput);
         } else {
-          await controller.load({
-            proxyUrl: media.proxyUrl,
-            originalUrl: media.originalUrl,
-            mediaId: media.id,
-            title: media.title,
-            isLive: media.kind === 'live' && !media.isArchive,
-            resumeSec: media.resumeSec,
-            drmMeta: media.drmMeta,
-          });
+          await controller.load(sourceInput);
         }
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err));
@@ -1515,11 +1530,29 @@ export const App: React.FC = () => {
     [activeProfileId, dvrRecordings, resolveStreamToProxy, showToast]
   );
 
+  const handleBrowseDownloadsDir = useCallback(async () => {
+    const bridge = getDesktopBridge();
+    if (!bridge) return null;
+    const dir = await bridge.downloads.browseDir();
+    if (dir) {
+      setSettings((s) => ({ ...s, downloadsDir: dir }));
+      showToast(`VOD download folder set to: ${dir}`);
+    }
+    return dir;
+  }, [showToast]);
+
   const handleDownloadVod = useCallback(
     async (item: CatalogItem) => {
       const bridge = getDesktopBridge();
       if (!bridge) return;
       try {
+        let outputDir = settingsRef.current.downloadsDir || undefined;
+        if (settingsRef.current.askDownloadFolder) {
+          const picked = await bridge.downloads.browseDir();
+          if (!picked) return;
+          outputDir = picked;
+          setSettings((s) => ({ ...s, downloadsDir: picked }));
+        }
         const { proxyUrl, originalUrl } = await resolveStreamToProxy(item.cmd, {
           drmMeta: item.drmMeta,
           isLive: false,
@@ -1535,8 +1568,13 @@ export const App: React.FC = () => {
           poster: item.poster,
           proxyUrl,
           ext: item.ext || extMatch?.[1] || 'mp4',
+          outputDir,
         });
-        showToast(`Queued offline download: "${item.name}"`);
+        showToast(
+          outputDir
+            ? `Queued offline download: "${item.name}" → ${outputDir}`
+            : `Queued offline download: "${item.name}"`
+        );
       } catch (err) {
         showToast(`Download error: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -1549,6 +1587,13 @@ export const App: React.FC = () => {
       const bridge = getDesktopBridge();
       if (!bridge) return;
       try {
+        let outputDir = settingsRef.current.downloadsDir || undefined;
+        if (settingsRef.current.askDownloadFolder) {
+          const picked = await bridge.downloads.browseDir();
+          if (!picked) return;
+          outputDir = picked;
+          setSettings((s) => ({ ...s, downloadsDir: picked }));
+        }
         const { proxyUrl, originalUrl } = await resolveStreamToProxy(ep.cmd, {
           drmMeta: ep.drmMeta || series.drmMeta,
           isLive: false,
@@ -1566,8 +1611,13 @@ export const App: React.FC = () => {
           poster: series.poster,
           proxyUrl,
           ext: ep.ext || extMatch?.[1] || 'mp4',
+          outputDir,
         });
-        showToast(`Queued episode download: S${ep.seasonNum}E${ep.episodeNum}`);
+        showToast(
+          outputDir
+            ? `Queued episode download: S${ep.seasonNum}E${ep.episodeNum} → ${outputDir}`
+            : `Queued episode download: S${ep.seasonNum}E${ep.episodeNum}`
+        );
       } catch (err) {
         showToast(`Download error: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -2283,7 +2333,8 @@ export const App: React.FC = () => {
         const pos = telemetryRef.current.positionSec;
         void startPlayback(
           { ...media, resumeSec: media.kind === 'live' ? 0 : pos },
-          'web'
+          'web',
+          { allowHtml5: true }
         );
       }}
       embeddedMpvOccluded={Boolean(
@@ -2633,6 +2684,7 @@ export const App: React.FC = () => {
               onShowToast={showToast}
               onDownloadVod={(item) => void handleDownloadVod(item)}
               onDownloadEpisode={(s, ep) => void handleDownloadEpisode(s, ep)}
+              onBrowseDownloadsDir={() => void handleBrowseDownloadsDir()}
               catalogPrefsRev={catalogPrefsRev}
               onOpenQuickClean={() => setQuickCleanKind(activeTab)}
             />
@@ -2734,12 +2786,20 @@ export const App: React.FC = () => {
                 }}
                 onDeleteDownload={(id) => void getDesktopBridge()?.downloads.delete(id)}
                 onRevealDownload={(id) => void getDesktopBridge()?.downloads.revealFile(id)}
-                onBrowseDownloadsDir={async () => {
-                  const dir = await getDesktopBridge()?.downloads.browseDir();
-                  if (dir) {
-                    setSettings((s) => ({ ...s, downloadsDir: dir }));
-                    showToast(`Downloads folder set to: ${dir}`);
-                  }
+                onBrowseDownloadsDir={() => void handleBrowseDownloadsDir()}
+                onResetDownloadsDir={async () => {
+                  const bridge = getDesktopBridge();
+                  if (!bridge) return;
+                  const saved = await bridge.profiles.updateSettings({ downloadsDir: '' });
+                  setSettings(saved);
+                  showToast('VOD download folder reset to default.');
+                }}
+                onResetRecordingsDir={async () => {
+                  const bridge = getDesktopBridge();
+                  if (!bridge) return;
+                  const saved = await bridge.profiles.updateSettings({ recordingsDir: '' });
+                  setSettings(saved);
+                  showToast('DVR recordings folder reset to default.');
                 }}
               />
             ))}

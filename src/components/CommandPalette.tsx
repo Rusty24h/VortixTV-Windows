@@ -32,8 +32,15 @@ const SETTING_COMMANDS: CommandPaletteResult[] = [
   {
     id: 'set_general',
     group: 'setting',
-    title: 'General Settings (Language, Startup View, Window Mode, Channel Prefixes, Clock)',
+    title: 'General Settings (Language, Startup View, Window Mode, VOD Download Folder, Clock)',
     subtitle: 'Settings → General',
+    settingsTab: 'general',
+  },
+  {
+    id: 'set_download_path',
+    group: 'setting',
+    title: 'VOD Download Path & DVR Recordings Save Folder',
+    subtitle: 'Settings → General → Downloads & Recordings',
     settingsTab: 'general',
   },
   {

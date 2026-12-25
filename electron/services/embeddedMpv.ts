@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import net from 'node:net';
-import { BrowserWindow } from 'electron';
+import { screen, type BrowserWindow } from 'electron';
 import type {
   EmbeddedMpvBounds,
   EmbeddedMpvControlCommand,
@@ -12,42 +12,50 @@ import type {
 import { buildMpvPipePath, detectMpvExecutable, type MpvSpawnFn } from './mpvPlayer';
 import type { PlaybackProgressStore } from './progressStore';
 
-export interface EmbeddedHostWindowLike {
-  isDestroyed(): boolean;
-  getNativeWindowHandle(): Buffer;
-  setBounds(bounds: EmbeddedMpvBounds): void;
-  setIgnoreMouseEvents(ignore: boolean): void;
-  showInactive(): void;
-  hide(): void;
-  destroy(): void;
-}
-
 export interface EmbeddedMpvControllerOptions {
   progressStore?: PlaybackProgressStore;
   onStateChange?: (event: EmbeddedMpvStateEvent) => void;
   spawnFn?: MpvSpawnFn;
-  createHostWindow?: (parent: BrowserWindow) => EmbeddedHostWindowLike;
+  dipToScreenRect?: (win: BrowserWindow, rect: EmbeddedMpvBounds) => EmbeddedMpvBounds;
+  getDisplayWorkAreaOrigin?: (win: BrowserWindow, dipRect: EmbeddedMpvBounds) => { x: number; y: number };
   connectTimeoutMs?: number;
   initialBackoffMs?: number;
   progressThrottleMs?: number;
 }
 
-export function extractWin32Wid(hwndBuf: Buffer): string {
-  if (hwndBuf.length >= 8) {
-    return hwndBuf.readBigInt64LE(0).toString();
-  }
-  return String(hwndBuf.readUInt32LE(0));
+/**
+ * Formats an MPV --geometry / set_property geometry string relative to MPV's current monitor origin.
+ * Always prefixes X and Y with '+' (so negative offsets become "+-1720", never right-edge "-1720").
+ */
+export function formatMpvGeometry(
+  bounds: EmbeddedMpvBounds,
+  monitorOrigin: { x: number; y: number } = { x: 0, y: 0 }
+): string {
+  const w = Math.max(64, Math.round(bounds.width));
+  const h = Math.max(48, Math.round(bounds.height));
+  const lx = Math.round(bounds.x - monitorOrigin.x);
+  const ly = Math.round(bounds.y - monitorOrigin.y);
+  return `${w}x${h}+${lx}+${ly}`;
 }
 
-export function buildEmbeddedMpvArgs(opts: { wid: string; pipePath: string }): string[] {
+/**
+ * Builds flags for hardware-accelerated borderless D3D11 MPV docked seamlessly over VortixTV's
+ * video stage (avoids Electron 35's Chromium Views black-screen occlusion on cross-process --wid).
+ */
+export function buildEmbeddedMpvArgs(opts: { pipePath: string }): string[] {
   return [
-    `--wid=${opts.wid}`,
     `--input-ipc-server=${opts.pipePath}`,
+    '--no-border',
+    '--no-window-dragging',
+    '--no-taskbar-progress',
+    '--ontop',
+    '--window-minimized=yes',
     '--idle=yes',
     '--keep-open=no',
     '--osc=no',
     '--osd-bar=no',
-    '--osd-level=0',
+    '--osd-level=1',
+    '--osd-font-size=32',
     '--input-default-bindings=no',
     '--input-vo-keyboard=no',
     '--cursor-autohide=no',
@@ -56,6 +64,7 @@ export function buildEmbeddedMpvArgs(opts: { wid: string; pipePath: string }): s
     '--gpu-context=d3d11',
     '--hwdec=auto-safe',
     '--force-window=yes',
+    '--autofit-larger=100%x100%',
     '--cache=yes',
     '--demuxer-max-bytes=96MiB',
     '--demuxer-max-back-bytes=32MiB',
@@ -132,14 +141,20 @@ export class EmbeddedMpvController {
   private readonly progressStore?: PlaybackProgressStore;
   private readonly onStateChange?: (event: EmbeddedMpvStateEvent) => void;
   private readonly spawnFn: MpvSpawnFn;
-  private readonly createHostWindowFn: (parent: BrowserWindow) => EmbeddedHostWindowLike;
+  private readonly dipToScreenRectFn: (
+    win: BrowserWindow,
+    rect: EmbeddedMpvBounds
+  ) => EmbeddedMpvBounds;
+  private readonly getDisplayWorkAreaOriginFn: (
+    win: BrowserWindow,
+    dipRect: EmbeddedMpvBounds
+  ) => { x: number; y: number };
   private readonly connectTimeoutMs: number;
   private readonly initialBackoffMs: number;
   private readonly progressThrottleMs: number;
 
   private parentWin: BrowserWindow | null = null;
   private parentListeners: Array<{ event: string; fn: () => void }> = [];
-  private hostWin: EmbeddedHostWindowLike | null = null;
   private child: ChildProcess | null = null;
   private socket: net.Socket | null = null;
   private pipePath: string | null = null;
@@ -148,8 +163,14 @@ export class EmbeddedMpvController {
   private state: EmbeddedMpvStateEvent = createInitialState();
   private currentIsLive = false;
   private lastDomBounds: EmbeddedMpvBounds | null = null;
+  private lastAppliedPhysicalRect = '';
+  private currentMpvMonitorOrigin: { x: number; y: number } = { x: 0, y: 0 };
+  private lastAppliedVisible: boolean | null = null;
+  private lastAppliedOntop: boolean | null = null;
   private desiredVisible = false;
   private activeLoad = false;
+  private mpvWindowFocused = false;
+  private blurTimer: ReturnType<typeof setTimeout> | null = null;
   private lastPersistedAt = 0;
   private nextReqId = 100;
   private pendingCommands = new Map<
@@ -167,26 +188,37 @@ export class EmbeddedMpvController {
         spawn(command, args, {
           shell: spawnOpts.shell,
           stdio: spawnOpts.stdio,
-          windowsHide: true,
+          windowsHide: false,
         }));
-    this.createHostWindowFn =
-      opts.createHostWindow ??
-      ((parent) => {
-        const win = new BrowserWindow({
-          parent,
-          frame: false,
-          resizable: false,
-          movable: false,
-          minimizable: false,
-          maximizable: false,
-          focusable: false,
-          skipTaskbar: true,
-          hasShadow: false,
-          backgroundColor: '#000000',
-          show: false,
-        });
-        win.setIgnoreMouseEvents(true);
-        return win;
+    this.dipToScreenRectFn =
+      opts.dipToScreenRect ??
+      ((win, rect) => {
+        try {
+          if (typeof screen?.dipToScreenRect === 'function') {
+            return screen.dipToScreenRect(win, rect);
+          }
+        } catch {
+          // fallback to 1:1 DIP rect
+        }
+        return rect;
+      });
+    this.getDisplayWorkAreaOriginFn =
+      opts.getDisplayWorkAreaOrigin ??
+      ((win, dipRect) => {
+        try {
+          if (typeof screen?.getDisplayMatching === 'function') {
+            const disp = screen.getDisplayMatching(dipRect);
+            const wa = disp.workArea || disp.bounds;
+            if (typeof screen.dipToScreenRect === 'function') {
+              const physWa = screen.dipToScreenRect(win, wa);
+              return { x: Math.round(physWa.x), y: Math.round(physWa.y) };
+            }
+            return { x: Math.round(wa.x), y: Math.round(wa.y) };
+          }
+        } catch {
+          // fallback to primary monitor origin
+        }
+        return { x: 0, y: 0 };
       });
     this.connectTimeoutMs = opts.connectTimeoutMs ?? 9000;
     this.initialBackoffMs = opts.initialBackoffMs ?? 50;
@@ -200,12 +232,28 @@ export class EmbeddedMpvController {
 
     const sync = () => this.applyHostBoundsAndVisibility();
     const onHideOrMin = () => {
-      if (this.hostWin && !this.hostWin.isDestroyed()) {
-        this.hostWin.hide();
-      }
+      this.hideMpvWindow();
     };
     const onShowOrRestore = () => {
-      setTimeout(() => this.applyHostBoundsAndVisibility(), 35);
+      setTimeout(() => this.applyHostBoundsAndVisibility(true), 45);
+    };
+    const onFocus = () => {
+      if (this.blurTimer) {
+        clearTimeout(this.blurTimer);
+        this.blurTimer = null;
+      }
+      this.applyHostBoundsAndVisibility(true);
+    };
+    const onBlur = () => {
+      if (this.blurTimer) clearTimeout(this.blurTimer);
+      // Short debounce so clicking directly on the MPV viewport doesn't drop ontop while focus returns
+      this.blurTimer = setTimeout(() => {
+        this.blurTimer = null;
+        if (!this.parentWin || this.parentWin.isDestroyed()) return;
+        if (!this.parentWin.isFocused() && !this.mpvWindowFocused && this.activeLoad) {
+          this.setMpvOntop(false);
+        }
+      }, 150);
     };
 
     const bind = (event: string, fn: () => void) => {
@@ -223,9 +271,15 @@ export class EmbeddedMpvController {
     bind('hide', onHideOrMin);
     bind('restore', onShowOrRestore);
     bind('show', onShowOrRestore);
+    bind('focus', onFocus);
+    bind('blur', onBlur);
   }
 
   private detachParentListeners(): void {
+    if (this.blurTimer) {
+      clearTimeout(this.blurTimer);
+      this.blurTimer = null;
+    }
     if (this.parentWin && !this.parentWin.isDestroyed()) {
       for (const { event, fn } of this.parentListeners) {
         (this.parentWin as unknown as { off: (e: string, cb: () => void) => void }).off(event, fn);
@@ -269,22 +323,13 @@ export class EmbeddedMpvController {
     return true;
   }
 
-  private applyHostBoundsAndVisibility(): void {
-    if (!this.hostWin || this.hostWin.isDestroyed()) return;
-    if (!this.parentWin || this.parentWin.isDestroyed()) {
-      this.hostWin.hide();
-      return;
-    }
-
-    const parentVisible =
-      this.parentWin.isVisible() && !this.parentWin.isMinimized();
+  private computePhysicalPlacement(): {
+    rect: EmbeddedMpvBounds;
+    monitorOrigin: { x: number; y: number };
+  } | null {
+    if (!this.parentWin || this.parentWin.isDestroyed()) return null;
     const b = this.lastDomBounds;
-    const hasRect = Boolean(b && b.width >= 32 && b.height >= 24);
-
-    if (!this.activeLoad || !this.desiredVisible || !parentVisible || !hasRect) {
-      this.hostWin.hide();
-      return;
-    }
+    if (!b || b.width < 32 || b.height < 24) return null;
 
     const cb = this.parentWin.getContentBounds();
     const zoom =
@@ -292,24 +337,78 @@ export class EmbeddedMpvController {
         ? this.parentWin.webContents.getZoomFactor() || 1
         : 1;
 
-    const screenX = cb.x + Math.round(b!.x * zoom);
-    const screenY = cb.y + Math.round(b!.y * zoom);
-    const screenW = Math.max(32, Math.round(b!.width * zoom));
-    const screenH = Math.max(24, Math.round(b!.height * zoom));
+    const screenX = cb.x + Math.round(b.x * zoom);
+    const screenY = cb.y + Math.round(b.y * zoom);
+    const screenW = Math.max(64, Math.round(b.width * zoom));
+    const screenH = Math.max(48, Math.round(b.height * zoom));
 
-    // Clamp strictly inside the parent content area so the child HWND never spills over borders
-    const clampedX = Math.max(cb.x, Math.min(cb.x + cb.width - 32, screenX));
-    const clampedY = Math.max(cb.y, Math.min(cb.y + cb.height - 24, screenY));
-    const clampedW = Math.max(32, Math.min(cb.x + cb.width - clampedX, screenW));
-    const clampedH = Math.max(24, Math.min(cb.y + cb.height - clampedY, screenH));
+    const clampedX = Math.max(cb.x, Math.min(cb.x + cb.width - 64, screenX));
+    const clampedY = Math.max(cb.y, Math.min(cb.y + cb.height - 48, screenY));
+    const clampedW = Math.max(64, Math.min(cb.x + cb.width - clampedX, screenW));
+    const clampedH = Math.max(48, Math.min(cb.y + cb.height - clampedY, screenH));
 
-    this.hostWin.setBounds({
+    const dipRect: EmbeddedMpvBounds = {
       x: clampedX,
       y: clampedY,
       width: clampedW,
       height: clampedH,
-    });
-    this.hostWin.showInactive();
+    };
+    const physRect = this.dipToScreenRectFn(this.parentWin, dipRect);
+    const monitorOrigin = this.getDisplayWorkAreaOriginFn(this.parentWin, dipRect);
+    return { rect: physRect, monitorOrigin };
+  }
+
+  private setMpvOntop(ontop: boolean): void {
+    if (!this.socket || this.socket.destroyed) return;
+    if (this.lastAppliedOntop === ontop) return;
+    this.lastAppliedOntop = ontop;
+    this.sendRaw(['set_property', 'ontop', ontop]);
+  }
+
+  private hideMpvWindow(): void {
+    if (!this.socket || this.socket.destroyed) return;
+    if (this.lastAppliedVisible === false) return;
+    this.lastAppliedVisible = false;
+    this.setMpvOntop(false);
+    this.sendRaw(['set_property', 'window-minimized', true]);
+  }
+
+  private applyHostBoundsAndVisibility(force = false): void {
+    if (!this.socket || this.socket.destroyed) return;
+    if (!this.parentWin || this.parentWin.isDestroyed()) {
+      this.hideMpvWindow();
+      return;
+    }
+
+    const parentVisible = this.parentWin.isVisible() && !this.parentWin.isMinimized();
+    const placement = this.computePhysicalPlacement();
+
+    if (!this.activeLoad || !this.desiredVisible || !parentVisible || !placement) {
+      this.hideMpvWindow();
+      return;
+    }
+
+    const { rect: physRect, monitorOrigin } = placement;
+    const rectKey = `${Math.round(physRect.x)},${Math.round(physRect.y)},${Math.round(physRect.width)}x${Math.round(physRect.height)}`;
+    const becomingVisible = this.lastAppliedVisible !== true;
+    if (becomingVisible || force) {
+      this.lastAppliedVisible = true;
+      this.sendRaw(['set_property', 'window-minimized', false]);
+    }
+
+    if (rectKey !== this.lastAppliedPhysicalRect || becomingVisible || force) {
+      // MPV's Win32 geometry is relative to whichever monitor the MPV window is currently on
+      const geom = formatMpvGeometry(physRect, this.currentMpvMonitorOrigin);
+      this.lastAppliedPhysicalRect = rectKey;
+      this.currentMpvMonitorOrigin = monitorOrigin;
+      this.sendRaw(['set_property', 'geometry', geom]);
+    }
+
+    const appActive =
+      typeof this.parentWin.isFocused === 'function'
+        ? this.parentWin.isFocused() || this.mpvWindowFocused
+        : true;
+    this.setMpvOntop(appActive);
   }
 
   private async ensureProcessReady(
@@ -335,27 +434,19 @@ export class EmbeddedMpvController {
         throw new Error('Main desktop window is unavailable for embedded MPV playback.');
       }
 
-      if (!this.hostWin || this.hostWin.isDestroyed()) {
-        this.hostWin = this.createHostWindowFn(this.parentWin);
-        this.hostWin.setIgnoreMouseEvents(true);
-      }
-
-      // Position briefly before spawning so MPV creates a valid non-zero D3D11 swapchain immediately
-      const cb = this.parentWin.getContentBounds();
-      this.hostWin.setBounds({
-        x: cb.x + 16,
-        y: cb.y + 48,
-        width: Math.max(320, this.lastDomBounds?.width || 640),
-        height: Math.max(180, this.lastDomBounds?.height || 360),
-      });
-
-      const wid = extractWin32Wid(this.hostWin.getNativeWindowHandle());
       const sessionToken = crypto.randomUUID().slice(0, 10);
       const pipePath = pipePathOverride || buildMpvPipePath(`embed-${sessionToken}`);
       this.pipePath = pipePath;
       this.activeExePath = detected.exePath;
 
-      const args = buildEmbeddedMpvArgs({ wid, pipePath });
+      // MPV spawns minimized on the primary monitor origin (0,0); applyHostBoundsAndVisibility()
+      // immediately positions it cleanly on whichever monitor VortixTV occupies.
+      this.lastAppliedPhysicalRect = '';
+      this.currentMpvMonitorOrigin = { x: 0, y: 0 };
+      this.lastAppliedVisible = false;
+      this.lastAppliedOntop = true;
+
+      const args = buildEmbeddedMpvArgs({ pipePath });
       const child = this.spawnFn(detected.exePath, args, {
         shell: false,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -379,7 +470,6 @@ export class EmbeddedMpvController {
           this.state.paused = true;
           this.state.updatedAt = Date.now();
           this.emitState();
-          this.applyHostBoundsAndVisibility();
         }
       });
 
@@ -387,7 +477,7 @@ export class EmbeddedMpvController {
       this.socket = sock;
       this.attachSocketListeners(sock);
 
-      // Observe rich telemetry properties over persistent named pipe
+      // Observe rich telemetry properties + window focus state over persistent named pipe
       const observedProps = [
         'time-pos',
         'duration',
@@ -401,6 +491,7 @@ export class EmbeddedMpvController {
         'video-bitrate',
         'frame-drop-count',
         'speed',
+        'focused',
       ];
       observedProps.forEach((prop, idx) => {
         this.sendRaw(['observe_property', idx + 1, prop]);
@@ -435,7 +526,7 @@ export class EmbeddedMpvController {
         updatedAt: Date.now(),
       };
       this.emitState();
-      this.applyHostBoundsAndVisibility();
+      this.applyHostBoundsAndVisibility(true);
 
       if (typeof req.volume === 'number') {
         await this.sendCommand(['set_property', 'volume', Math.max(0, Math.min(100, req.volume))]);
@@ -445,7 +536,11 @@ export class EmbeddedMpvController {
       }
       await this.sendCommand(['set_property', 'pause', false]);
       if (typeof req.playbackRate === 'number' && !req.isLive) {
-        await this.sendCommand(['set_property', 'speed', Math.max(0.5, Math.min(2, req.playbackRate))]);
+        await this.sendCommand([
+          'set_property',
+          'speed',
+          Math.max(0.5, Math.min(2, req.playbackRate)),
+        ]);
       } else {
         await this.sendCommand(['set_property', 'speed', 1]);
       }
@@ -462,18 +557,33 @@ export class EmbeddedMpvController {
         await this.sendCommand(['set_property', 'sub-delay', req.subDelaySec]);
       }
 
-      // Pass resume start position via MPV loadfile options (MPV 0.38+ takes index + options object or string)
       const loadOpts: Record<string, string> = {};
       if (!req.isLive && typeof req.resumeSec === 'number' && req.resumeSec > 1) {
         loadOpts.start = String(Math.round(req.resumeSec * 100) / 100);
       }
       if (Object.keys(loadOpts).length > 0) {
-        await this.sendCommand(['loadfile', req.proxyUrl, 'replace', -1, loadOpts]).catch(async () => {
-          // Fallback for older MPV builds expecting options as 4th string arg
-          await this.sendCommand(['loadfile', req.proxyUrl, 'replace', `start=${loadOpts.start}`]);
-        });
+        await this.sendCommand(['loadfile', req.proxyUrl, 'replace', -1, loadOpts]).catch(
+          async () => {
+            await this.sendCommand([
+              'loadfile',
+              req.proxyUrl,
+              'replace',
+              `start=${loadOpts.start}`,
+            ]);
+          }
+        );
       } else {
         await this.sendCommand(['loadfile', req.proxyUrl, 'replace']);
+      }
+
+      // Return keyboard focus to VortixTV mainWindow so ArrowLeft/ArrowRight, Space, F, Esc always work
+      if (this.parentWin && !this.parentWin.isDestroyed() && typeof this.parentWin.focus === 'function') {
+        setTimeout(() => {
+          if (this.parentWin && !this.parentWin.isDestroyed() && this.activeLoad) {
+            this.parentWin.focus();
+            this.applyHostBoundsAndVisibility(true);
+          }
+        }, 120);
       }
 
       return { ok: true, exePath };
@@ -484,7 +594,7 @@ export class EmbeddedMpvController {
       this.state.error = msg;
       this.state.updatedAt = Date.now();
       this.emitState();
-      this.applyHostBoundsAndVisibility();
+      this.hideMpvWindow();
       return { ok: false, error: msg };
     }
   }
@@ -495,7 +605,7 @@ export class EmbeddedMpvController {
     }
     this.activeLoad = false;
     this.desiredVisible = false;
-    this.applyHostBoundsAndVisibility();
+    this.hideMpvWindow();
     if (this.socket && !this.socket.destroyed) {
       await this.sendCommand(['stop']).catch(() => undefined);
     }
@@ -524,6 +634,11 @@ export class EmbeddedMpvController {
           return true;
         case 'seekBy':
           await this.sendCommand(['seek', command.deltaSec, 'relative']);
+          this.sendRaw([
+            'show-text',
+            `${command.deltaSec >= 0 ? '>> +' : '<< '}${Math.round(command.deltaSec)}s`,
+            1100,
+          ]);
           return true;
         case 'setVolume':
           await this.sendCommand([
@@ -558,7 +673,11 @@ export class EmbeddedMpvController {
           await this.sendCommand(['set_property', 'aid', command.trackId]);
           return true;
         case 'setSubtitleTrack':
-          await this.sendCommand(['set_property', 'sid', command.trackId === 'no' ? 'no' : command.trackId]);
+          await this.sendCommand([
+            'set_property',
+            'sid',
+            command.trackId === 'no' ? 'no' : command.trackId,
+          ]);
           return true;
         case 'addSubtitleFile':
           await this.sendCommand(['sub-add', command.filePath, 'select']);
@@ -621,14 +740,6 @@ export class EmbeddedMpvController {
       forceKillPid(pid);
     }
     this.cleanupProcess();
-    if (this.hostWin && !this.hostWin.isDestroyed()) {
-      try {
-        this.hostWin.destroy();
-      } catch {
-        // ignore
-      }
-    }
-    this.hostWin = null;
   }
 
   private cleanupProcess(): void {
@@ -646,6 +757,11 @@ export class EmbeddedMpvController {
     }
     this.child = null;
     this.pipePath = null;
+    this.lastAppliedPhysicalRect = '';
+    this.currentMpvMonitorOrigin = { x: 0, y: 0 };
+    this.lastAppliedVisible = null;
+    this.lastAppliedOntop = null;
+    this.mpvWindowFocused = false;
   }
 
   private async connectPipeWithBackoff(
@@ -729,6 +845,26 @@ export class EmbeddedMpvController {
       const data = msg.data;
       let changed = false;
 
+      if (name === 'focused' && typeof data === 'boolean') {
+        this.mpvWindowFocused = data;
+        if (data && this.activeLoad && this.parentWin && !this.parentWin.isDestroyed()) {
+          // Clicking the video surface bounces keyboard focus back to VortixTV so shortcuts keep working
+          if (typeof this.parentWin.focus === 'function') {
+            this.parentWin.focus();
+          }
+          this.setMpvOntop(true);
+        } else if (
+          !data &&
+          this.parentWin &&
+          !this.parentWin.isDestroyed() &&
+          typeof this.parentWin.isFocused === 'function' &&
+          !this.parentWin.isFocused()
+        ) {
+          this.setMpvOntop(false);
+        }
+        return;
+      }
+
       if (name === 'time-pos' && typeof data === 'number' && Number.isFinite(data)) {
         this.state.positionSec = data;
         if (this.activeLoad && this.state.state === 'loading') {
@@ -791,7 +927,7 @@ export class EmbeddedMpvController {
       this.state.state = this.state.paused ? 'paused' : 'playing';
       this.state.buffering = false;
       this.state.updatedAt = Date.now();
-      this.applyHostBoundsAndVisibility();
+      this.applyHostBoundsAndVisibility(true);
       this.emitState();
       return;
     }

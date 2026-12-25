@@ -398,6 +398,8 @@ export interface VortixDesktopApi {
     delete(id: string): Promise<boolean>;
     getPlayUrl(id: string): Promise<string | null>;
     browseDir(): Promise<string | null>;
+    openDir(): Promise<boolean>;
+    getDefaultDir(): Promise<string>;
     revealFile(id: string): Promise<boolean>;
     onStateChanged(callback: (recordings: DvrRecordingRecord[]) => void): () => void;
   };
@@ -411,12 +413,15 @@ export interface VortixDesktopApi {
       poster?: string;
       proxyUrl: string;
       ext?: string;
+      outputDir?: string;
     }): Promise<VodDownloadRecord>;
     pause(id: string): Promise<VodDownloadRecord | null>;
     resume(id: string, freshProxyUrl?: string): Promise<VodDownloadRecord | null>;
     delete(id: string): Promise<boolean>;
     getPlayUrl(id: string): Promise<string | null>;
     browseDir(): Promise<string | null>;
+    openDir(): Promise<boolean>;
+    getDefaultDir(): Promise<string>;
     revealFile(id: string): Promise<boolean>;
     onStateChanged(callback: (downloads: VodDownloadRecord[]) => void): () => void;
   };

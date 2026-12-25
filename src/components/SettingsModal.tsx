@@ -402,6 +402,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     Array<ChannelProbeResult & { name: string }>
   >([]);
   const [localUpdaterStatus, setLocalUpdaterStatus] = useState<AutoUpdateStatus | null>(null);
+  const [defaultDownloadsDir, setDefaultDownloadsDir] = useState<string>('');
+  const [defaultRecordingsDir, setDefaultRecordingsDir] = useState<string>('');
   const effectiveUpdaterStatus = localUpdaterStatus || updaterStatus || null;
 
   useEffect(() => {
@@ -448,6 +450,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         const urls = [activeProf.epgUrl, ...(activeProf.extraEpgUrls || [])].filter(Boolean);
         setXmltvUrlsText(urls.join('\n'));
       }
+      const bridge = getDesktopBridge();
+      void bridge?.downloads
+        ?.getDefaultDir?.()
+        .then((d) => setDefaultDownloadsDir(d || ''))
+        .catch(() => undefined);
+      void bridge?.dvr
+        ?.getDefaultDir?.()
+        .then((d) => setDefaultRecordingsDir(d || ''))
+        .catch(() => undefined);
       dlg.showModal();
     } else if (!open && dlg.open) {
       if (traktPollTimerRef.current) {
@@ -1006,6 +1017,142 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         checked={Boolean(settings.minimizeToTray)}
                         onChange={(next) => void onUpdateSettings({ minimizeToTray: next })}
                       />
+                    </SettingsGroup>
+
+                    <SettingsGroup title="Downloads & Recordings">
+                      <div className="p-4 space-y-3">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[13px] font-medium text-white">
+                              VOD Downloads Folder
+                            </div>
+                            <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
+                              Choose where offline movies and series episodes are saved on your PC.
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              data-vod-download-dir-btn="true"
+                              onClick={async () => {
+                                const dir = await getDesktopBridge()?.downloads.browseDir();
+                                if (dir) {
+                                  await onUpdateSettings({ downloadsDir: dir });
+                                  setStatusMsg(`VOD downloads folder set to: ${dir}`);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-white cursor-pointer"
+                              style={{ background: 'var(--accent-primary)' }}
+                            >
+                              <FolderOpen className="w-3.5 h-3.5" /> Choose Folder…
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void getDesktopBridge()?.downloads.openDir()}
+                              className="px-2.5 py-1.5 rounded-xl text-xs bg-white/5 hover:bg-white/15 border border-white/10 text-slate-200 cursor-pointer"
+                              title="Open VOD downloads folder in Explorer"
+                            >
+                              Open
+                            </button>
+                            {settings.downloadsDir && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await onUpdateSettings({ downloadsDir: '' });
+                                  setStatusMsg('VOD downloads folder reset to default.');
+                                }}
+                                className="p-1.5 rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-slate-300 cursor-pointer"
+                                title="Reset to default Downloads folder"
+                                aria-label="Reset VOD downloads folder to default"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <div
+                          data-vod-download-dir-path="true"
+                          className="px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-[11px] font-mono text-slate-300 truncate"
+                          title={
+                            settings.downloadsDir ||
+                            defaultDownloadsDir ||
+                            'Default Downloads\\VortixTV Downloads'
+                          }
+                        >
+                          {settings.downloadsDir ||
+                            defaultDownloadsDir ||
+                            'Default Downloads\\VortixTV Downloads'}
+                        </div>
+                      </div>
+
+                      <SettingsToggleRow
+                        title="Ask where to save before each VOD download"
+                        description="Prompt with a folder picker every time you click Download Offline on a movie or episode."
+                        checked={Boolean(settings.askDownloadFolder)}
+                        onChange={(next) => void onUpdateSettings({ askDownloadFolder: next })}
+                      />
+
+                      <div className="p-4 space-y-3">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[13px] font-medium text-white">
+                              DVR Recordings Folder
+                            </div>
+                            <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
+                              Choose where live TV .ts DVR recordings are stored.
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const dir = await getDesktopBridge()?.dvr.browseDir();
+                                if (dir) {
+                                  await onUpdateSettings({ recordingsDir: dir });
+                                  setStatusMsg(`DVR recordings folder set to: ${dir}`);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-white/10 hover:bg-white/20 border border-white/10 text-white cursor-pointer"
+                            >
+                              <FolderOpen className="w-3.5 h-3.5" /> Choose Folder…
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void getDesktopBridge()?.dvr.openDir()}
+                              className="px-2.5 py-1.5 rounded-xl text-xs bg-white/5 hover:bg-white/15 border border-white/10 text-slate-200 cursor-pointer"
+                              title="Open DVR recordings folder in Explorer"
+                            >
+                              Open
+                            </button>
+                            {settings.recordingsDir && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await onUpdateSettings({ recordingsDir: '' });
+                                  setStatusMsg('DVR recordings folder reset to default.');
+                                }}
+                                className="p-1.5 rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-slate-300 cursor-pointer"
+                                title="Reset to default Videos folder"
+                                aria-label="Reset DVR recordings folder to default"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <div
+                          className="px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-[11px] font-mono text-slate-300 truncate"
+                          title={
+                            settings.recordingsDir ||
+                            defaultRecordingsDir ||
+                            'Default Videos\\VortixTV Recordings'
+                          }
+                        >
+                          {settings.recordingsDir ||
+                            defaultRecordingsDir ||
+                            'Default Videos\\VortixTV Recordings'}
+                        </div>
+                      </div>
                     </SettingsGroup>
 
                     <SettingsGroup title="Channels & Clock">

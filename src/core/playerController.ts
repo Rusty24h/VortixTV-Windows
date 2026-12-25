@@ -198,6 +198,10 @@ export interface PlayerControllerCallbacks {
     failedSource: PlaybackSourceInput;
     reason: string;
   }) => Promise<boolean>;
+  onSilentAudioDetected?: (info: {
+    source: PlaybackSourceInput;
+    positionSec: number;
+  }) => void;
 }
 
 export interface PlayerControllerOptions {
@@ -263,6 +267,8 @@ export class PlayerController {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private liveWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
   private liveStallCheckTimer: ReturnType<typeof setInterval> | null = null;
+  private silentAudioTimer: ReturnType<typeof setInterval> | null = null;
+  private silentAudioTriggered = false;
   private lastLiveTimePos = -1;
   private lastLiveProgressAt = 0;
   private wasHealthyLive = false;
@@ -622,6 +628,7 @@ export class PlayerController {
     this.clearReconnectTimer();
     this.clearLiveWatchdog();
     this.clearLiveStallMonitor();
+    this.clearSilentAudioCheck();
     if (!isReconnect) {
       this.reconnectAttempts = 0;
       this.appliedPreferredTracksForId = '';
@@ -630,6 +637,7 @@ export class PlayerController {
       this.attemptedSameUrlHlsFallback = false;
       this.attemptedBackupChannelFailover = false;
       this.fallbackInFlight = false;
+      this.silentAudioTriggered = false;
     }
     if (this.activeEngine === 'mpv-embedded') {
       await this.bridge?.embeddedMpv?.stop().catch(() => undefined);
@@ -670,6 +678,9 @@ export class PlayerController {
       }
       this.armLiveWatchdog(source, this.activeEngine);
       this.startLiveStallMonitor(source);
+      if (this.activeEngine === 'html5' && !source.isLive) {
+        this.armHtml5SilentAudioCheck(this.videoEl, source);
+      }
     } catch (err) {
       // Fallback to native HTML5 <video> if MSE engine fails to initialize
       if (engine !== 'html5' && this.videoEl) {
@@ -677,6 +688,9 @@ export class PlayerController {
         this.activeEngine = 'html5';
         this.telemetry.engine = 'html5';
         await this.startHtml5Engine(this.videoEl, source);
+        if (!source.isLive) {
+          this.armHtml5SilentAudioCheck(this.videoEl, source);
+        }
       } else {
         const msg = err instanceof Error ? err.message : String(err);
         this.callbacks.onError?.({ message: msg, recoverable: false, engine: this.activeEngine });
@@ -700,6 +714,7 @@ export class PlayerController {
     this.clearReconnectTimer();
     this.clearLiveWatchdog();
     this.clearLiveStallMonitor();
+    this.clearSilentAudioCheck();
     if (!isReconnect) {
       this.reconnectAttempts = 0;
       this.appliedPreferredTracksForId = '';
@@ -708,6 +723,7 @@ export class PlayerController {
       this.attemptedSameUrlHlsFallback = false;
       this.attemptedBackupChannelFailover = false;
       this.fallbackInFlight = false;
+      this.silentAudioTriggered = false;
     }
     if (this.activeExternalPlayer) {
       await this.controlExternal({ action: 'stop' }).catch(() => undefined);
@@ -879,15 +895,68 @@ export class PlayerController {
     const safeSec = Math.max(0, positionSec);
     if (this.activeEngine === 'mpv-embedded') {
       await this.bridge?.embeddedMpv?.control({ action: 'seek', positionSec: safeSec });
+      this.telemetry.positionSec = safeSec;
+      this.emitTelemetry();
       return;
     }
     if (this.activeExternalPlayer) {
       await this.controlExternal({ action: 'seek', positionSec: safeSec });
+      this.telemetry.positionSec = safeSec;
+      this.emitTelemetry();
       return;
     }
     if (this.videoEl) {
       this.videoEl.currentTime = safeSec;
+      this.telemetry.positionSec = safeSec;
+      this.emitTelemetry();
     }
+  }
+
+  /**
+   * Relative seek (+/- seconds) reading live media clock directly so rapid ArrowLeft/ArrowRight
+   * taps stack accurately without waiting for telemetry polling.
+   */
+  public async seekRelative(deltaSec: number): Promise<number> {
+    if (this.activeEngine === 'mpv-embedded') {
+      const dur = this.telemetry.durationSec > 0 ? this.telemetry.durationSec : 0;
+      const base = Number.isFinite(this.telemetry.positionSec) ? this.telemetry.positionSec : 0;
+      const nextPos =
+        dur > 0
+          ? Math.max(0, Math.min(Math.max(0, dur - 0.5), base + deltaSec))
+          : Math.max(0, base + deltaSec);
+      await this.bridge?.embeddedMpv?.control({ action: 'seekBy', deltaSec });
+      this.telemetry.positionSec = nextPos;
+      this.emitTelemetry();
+      return nextPos;
+    }
+    if (this.activeExternalPlayer) {
+      const dur = this.telemetry.durationSec > 0 ? this.telemetry.durationSec : 0;
+      const base = Number.isFinite(this.telemetry.positionSec) ? this.telemetry.positionSec : 0;
+      const nextPos =
+        dur > 0
+          ? Math.max(0, Math.min(Math.max(0, dur - 0.5), base + deltaSec))
+          : Math.max(0, base + deltaSec);
+      await this.seek(nextPos);
+      return nextPos;
+    }
+    if (this.videoEl) {
+      const liveCur = Number.isFinite(this.videoEl.currentTime)
+        ? this.videoEl.currentTime
+        : this.telemetry.positionSec;
+      const dur =
+        Number.isFinite(this.videoEl.duration) && this.videoEl.duration > 0
+          ? this.videoEl.duration
+          : this.telemetry.durationSec;
+      const nextPos =
+        dur > 0
+          ? Math.max(0, Math.min(Math.max(0, dur - 0.25), liveCur + deltaSec))
+          : Math.max(0, liveCur + deltaSec);
+      this.videoEl.currentTime = nextPos;
+      this.telemetry.positionSec = nextPos;
+      this.emitTelemetry();
+      return nextPos;
+    }
+    return this.telemetry.positionSec;
   }
 
   public async setVolume(volume0To100: number): Promise<void> {
@@ -967,6 +1036,7 @@ export class PlayerController {
     this.clearReconnectTimer();
     this.clearLiveWatchdog();
     this.clearLiveStallMonitor();
+    this.clearSilentAudioCheck();
     this.reconnectAttempts = 0;
     this.wasHealthyLive = false;
     this.attemptedLiveFormatFallback = false;
@@ -1660,7 +1730,76 @@ export class PlayerController {
     }
   }
 
+  private clearSilentAudioCheck(): void {
+    if (this.silentAudioTimer) {
+      clearInterval(this.silentAudioTimer);
+      this.silentAudioTimer = null;
+    }
+  }
+
+  /**
+   * Detects VOD files (.mkv/.mp4) whose audio track is Dolby AC-3/E-AC-3/DTS/TrueHD
+   * which stock Chromium HTML5 <video> plays silently (webkitAudioDecodedByteCount stays 0).
+   */
+  private armHtml5SilentAudioCheck(video: HTMLVideoElement, source: PlaybackSourceInput): void {
+    this.clearSilentAudioCheck();
+    if (source.isLive) return;
+    let startPos = -1;
+    let silentTicks = 0;
+    let totalTicks = 0;
+
+    this.silentAudioTimer = setInterval(() => {
+      totalTicks += 1;
+      if (
+        totalTicks > 40 ||
+        this.activeEngine !== 'html5' ||
+        this.currentSource !== source ||
+        this.silentAudioTriggered
+      ) {
+        this.clearSilentAudioCheck();
+        return;
+      }
+      if (video.paused || video.readyState < 2 || video.videoWidth === 0) {
+        return;
+      }
+      const vAny = video as HTMLVideoElement & {
+        webkitAudioDecodedByteCount?: number;
+        webkitVideoDecodedByteCount?: number;
+      };
+      if (typeof vAny.webkitAudioDecodedByteCount !== 'number') {
+        this.clearSilentAudioCheck();
+        return;
+      }
+      if (vAny.webkitAudioDecodedByteCount > 0) {
+        this.clearSilentAudioCheck();
+        return;
+      }
+      const curTime = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+      if (startPos < 0 || curTime < startPos) {
+        startPos = curTime;
+      }
+      const advancedSec = curTime - startPos;
+      if (advancedSec >= 0.4 || (vAny.webkitVideoDecodedByteCount ?? 0) > 32768) {
+        silentTicks += 1;
+      }
+      if (silentTicks >= 4 && advancedSec >= 1.5) {
+        this.silentAudioTriggered = true;
+        this.clearSilentAudioCheck();
+        this.sampleVideoTelemetry();
+        void this.emitUnsupportedCodecNotice(
+          ['AC3/EAC3/DTS'],
+          'No audio decoded by built-in HTML5 player — Dolby/DTS surround track requires native MPV or VLC'
+        );
+        this.callbacks.onSilentAudioDetected?.({
+          source,
+          positionSec: curTime,
+        });
+      }
+    }, 500);
+  }
+
   private async stopWebPlayback(): Promise<void> {
+    this.clearSilentAudioCheck();
     if (this.videoEl && this.currentSource?.mediaId && !this.currentSource.isLive) {
       this.sampleVideoTelemetry();
       if (this.telemetry.positionSec > 1) {

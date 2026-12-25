@@ -9,11 +9,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   buildEmbeddedMpvArgs,
   EmbeddedMpvController,
-  extractWin32Wid,
-  type EmbeddedHostWindowLike,
+  formatMpvGeometry,
 } from '../electron/services/embeddedMpv';
 import { buildMpvPipePath } from '../electron/services/mpvPlayer';
 import { PlaybackProgressStore } from '../electron/services/progressStore';
+import { VodDownloaderService } from '../electron/services/vodDownloader';
+import { PlayerController } from '../src/core/playerController';
 import {
   isEpgPresetActive,
   MAX_EPG_SOURCE_URLS,
@@ -52,7 +53,7 @@ afterEach(async () => {
 });
 
 describe('v1.2.1 Features — Embedded MPV, Smart Failover, EPG Presets, Mini-Player & Local Watchlist', () => {
-  it('embeds MPV inside a child HWND via mock Windows Named Pipe IPC, scales bounds with UI zoom, and handles controls', async () => {
+  it('docks borderless D3D11 MPV via mock Windows Named Pipe IPC, scales physical geometry with UI zoom & DPI, and handles controls/occlusion', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vortix-embed-mpv-'));
     cleanupFns.push(() => fs.rm(dir, { recursive: true, force: true }).catch(() => undefined));
 
@@ -115,32 +116,28 @@ describe('v1.2.1 Features — Embedded MPV, Smart Failover, EPG Presets, Mini-Pl
         })
     );
 
-    const hwndBuf = Buffer.alloc(8);
-    hwndBuf.writeBigInt64LE(1234567n, 0);
-    expect(extractWin32Wid(hwndBuf)).toBe('1234567');
-
-    const argsSample = buildEmbeddedMpvArgs({ wid: '1234567', pipePath });
-    expect(argsSample).toContain('--wid=1234567');
+    expect(formatMpvGeometry({ x: 350, y: 150, width: 800, height: 450 })).toBe('800x450+350+150');
+    // Multi-monitor negative-X monitor uses explicit "+-X" left-anchored syntax (never right-aligned "-X")
+    expect(formatMpvGeometry({ x: -1720, y: 126, width: 1224, height: 644 }, { x: 0, y: 0 })).toBe(
+      '1224x644+-1720+126'
+    );
+    expect(
+      formatMpvGeometry({ x: -1500, y: 200, width: 500, height: 300 }, { x: -1920, y: 0 })
+    ).toBe('500x300+420+200');
+    const argsSample = buildEmbeddedMpvArgs({ pipePath });
+    expect(argsSample).toContain('--no-border');
+    expect(argsSample).toContain('--window-minimized=yes');
     expect(argsSample).toContain('--vo=gpu');
     expect(argsSample).toContain('--gpu-context=d3d11');
-    expect(argsSample).toContain('--idle=yes');
-
-    const hostLog: Array<{ op: string; payload?: unknown }> = [];
-    const fakeHost: EmbeddedHostWindowLike = {
-      isDestroyed: () => false,
-      getNativeWindowHandle: () => hwndBuf,
-      setBounds: (b) => hostLog.push({ op: 'setBounds', payload: b }),
-      setIgnoreMouseEvents: (v) => hostLog.push({ op: 'ignoreMouse', payload: v }),
-      showInactive: () => hostLog.push({ op: 'show' }),
-      hide: () => hostLog.push({ op: 'hide' }),
-      destroy: () => hostLog.push({ op: 'destroy' }),
-    };
+    expect(argsSample.some((a) => a.startsWith('--wid='))).toBe(false);
 
     const parentEmitter = new EventEmitter();
     const fakeParent = Object.assign(parentEmitter, {
       isDestroyed: () => false,
       isVisible: () => true,
       isMinimized: () => false,
+      isFocused: () => true,
+      focus: () => undefined,
       getContentBounds: () => ({ x: 100, y: 50, width: 1280, height: 720 }),
       webContents: { getZoomFactor: () => 1.25 },
     }) as unknown as BrowserWindow;
@@ -150,7 +147,7 @@ describe('v1.2.1 Features — Embedded MPV, Smart Failover, EPG Presets, Mini-Pl
     const ctrl = new EmbeddedMpvController({
       progressStore,
       onStateChange: (ev) => states.push(ev.state),
-      createHostWindow: () => fakeHost,
+      dipToScreenRect: (_win, r) => r,
       spawnFn: () => {
         const fakeChild = new EventEmitter() as ChildProcess;
         Object.defineProperty(fakeChild, 'exitCode', { value: null, writable: true });
@@ -185,14 +182,10 @@ describe('v1.2.1 Features — Embedded MPV, Smart Failover, EPG Presets, Mini-Pl
     expect(snap.audioCodec).toBe('eac3');
     expect(snap.positionSec).toBe(42.5);
 
-    // Zoom factor 1.25 scales DOM rect (200, 80, 640, 360) -> (250, 100, 800, 450) offset by parent (100, 50)
-    const lastBounds = hostLog.filter((l) => l.op === 'setBounds').pop()?.payload as {
-      x: number;
-      y: number;
-      width: number;
-      height: number;
-    };
-    expect(lastBounds).toEqual({ x: 350, y: 150, width: 800, height: 450 });
+    // Zoom factor 1.25 scales DOM rect (200, 80, 640, 360) -> (350, 150, 800, 450)
+    expect(
+      receivedCommands.some((c) => c[0] === 'set_property' && c[1] === 'geometry' && c[2] === '800x450+350+150')
+    ).toBe(true);
 
     // Controls forward cleanly over Named Pipe IPC
     expect(await ctrl.control({ action: 'pause' })).toBe(true);
@@ -201,9 +194,15 @@ describe('v1.2.1 Features — Embedded MPV, Smart Failover, EPG Presets, Mini-Pl
     expect(receivedCommands.some((c) => c[0] === 'set_property' && c[1] === 'pause' && c[2] === true)).toBe(true);
     expect(receivedCommands.some((c) => c[0] === 'seek' && c[1] === 120)).toBe(true);
 
-    // Occlusion hides native child HWND cleanly
+    // Occlusion hides native MPV window cleanly via window-minimized + ontop=false
     ctrl.setVisible(false);
-    expect(hostLog[hostLog.length - 1]?.op).toBe('hide');
+    await new Promise((r) => setTimeout(r, 40));
+    expect(
+      receivedCommands.some((c) => c[0] === 'set_property' && c[1] === 'window-minimized' && c[2] === true)
+    ).toBe(true);
+    expect(
+      receivedCommands.some((c) => c[0] === 'set_property' && c[1] === 'ontop' && c[2] === false)
+    ).toBe(true);
     expect(states).toContain('playing');
   });
 
@@ -332,5 +331,167 @@ describe('v1.2.1 Features — Embedded MPV, Smart Failover, EPG Presets, Mini-Pl
 
     const afterDelCustom = deleteCustomList('p1', created!.id);
     expect(afterDelCustom.some((l) => l.id === created!.id)).toBe(false);
+  });
+
+  it('supports rapid +/-10s relative seeking and detects silent HTML5 VOD audio for native MPV handoff', async () => {
+    const silentEvents: Array<{ positionSec: number }> = [];
+    const embeddedControls: unknown[] = [];
+
+    const controller = new PlayerController({
+      desktopBridge: {
+        detectPlayers: async () => ({
+          mpv: { player: 'mpv', found: true, exePath: 'C:\\mpv\\mpv.exe', source: 'bundled' },
+          vlc: { player: 'vlc', found: false, exePath: null, source: 'none' },
+        }),
+        browsePlayerExe: async () => null,
+        launchExternal: async () => {
+          throw new Error('not expected');
+        },
+        controlExternal: async () => true,
+        onPlaybackState: () => () => undefined,
+        playback: {
+          setKeepAwake: async () => true,
+          getProxyInfo: async () => ({ baseUrl: 'http://127.0.0.1:9', port: 9, token: 't' }),
+          buildProxyUrl: async () => 'http://127.0.0.1:9/stream',
+          abortStreams: async () => undefined,
+          getProgress: async () => null,
+          saveProgress: async (r) => ({ ...r, updatedAt: Date.now() }),
+          listProgress: async () => [],
+        },
+        embeddedMpv: {
+          load: async () => ({ ok: true, exePath: 'C:\\mpv\\mpv.exe' }),
+          stop: async () => true,
+          setBounds: async () => true,
+          setVisible: async () => true,
+          control: async (cmd) => {
+            embeddedControls.push(cmd);
+            return true;
+          },
+          getState: async () => ({
+            state: 'playing',
+            positionSec: 50,
+            durationSec: 3600,
+            paused: false,
+            buffering: false,
+            playbackRate: 1,
+            width: 1920,
+            height: 1080,
+            fps: 24,
+            bitrateKbps: 6000,
+            droppedFrames: 0,
+            videoCodec: 'hevc',
+            audioCodec: 'eac3',
+            tracks: [],
+            eof: false,
+            updatedAt: Date.now(),
+          }),
+          onStateChanged: () => () => undefined,
+        },
+      },
+      callbacks: {
+        onSilentAudioDetected: (info) => silentEvents.push({ positionSec: info.positionSec }),
+      },
+    });
+    cleanupFns.push(() => controller.destroy());
+
+    // Fake Chromium HTML5 <video> decoding video frames but 0 audio bytes (AC-3/EAC-3/DTS in MKV)
+    const listeners = new Map<string, Set<EventListener>>();
+    const fakeVideoObj = {
+      src: '',
+      currentTime: 0,
+      duration: 6000,
+      paused: false,
+      readyState: 4,
+      videoWidth: 1920,
+      videoHeight: 1080,
+      playbackRate: 1,
+      volume: 1,
+      webkitAudioDecodedByteCount: 0,
+      webkitVideoDecodedByteCount: 150000,
+      buffered: { length: 0, end: () => 0 },
+      addEventListener: (ev: string, fn: EventListener) => {
+        if (!listeners.has(ev)) listeners.set(ev, new Set());
+        listeners.get(ev)!.add(fn);
+      },
+      removeEventListener: (ev: string, fn: EventListener) => {
+        listeners.get(ev)?.delete(fn);
+      },
+      removeAttribute: () => undefined,
+      load: () => undefined,
+      play: async () => {
+        fakeVideoObj.paused = false;
+      },
+      pause: () => {
+        fakeVideoObj.paused = true;
+      },
+    };
+    const fakeVideo = fakeVideoObj as unknown as HTMLVideoElement & {
+      webkitAudioDecodedByteCount: number;
+      webkitVideoDecodedByteCount: number;
+    };
+
+    await controller.load(
+      {
+        proxyUrl: 'http://127.0.0.1:9999/movie.mkv',
+        originalUrl: 'http://cdn.test/movie.mkv',
+        mediaId: 'vod_silent_test',
+        title: 'Silent Dolby MKV',
+        isLive: false,
+      },
+      fakeVideo
+    );
+
+    // Rapid +10s, +10s, -10s relative skips on HTML5 video
+    expect(await controller.seekRelative(10)).toBe(10);
+    expect(await controller.seekRelative(10)).toBe(20);
+    expect(await controller.seekRelative(-10)).toBe(10);
+    expect(fakeVideo.currentTime).toBe(10);
+
+    // Advance video time realistically with webkitAudioDecodedByteCount staying 0 -> triggers handoff callback
+    for (let i = 0; i < 6; i += 1) {
+      fakeVideo.currentTime += 0.55;
+      await new Promise((r) => setTimeout(r, 450));
+      if (silentEvents.length > 0) break;
+    }
+    expect(silentEvents.length).toBe(1);
+    expect(silentEvents[0].positionSec).toBeGreaterThanOrEqual(11);
+
+    // Switch to embedded MPV and verify relative seek sends seekBy IPC command
+    await controller.loadEmbeddedMpv({
+      proxyUrl: 'http://127.0.0.1:9999/movie.mkv',
+      mediaId: 'vod_silent_test',
+      title: 'Silent Dolby MKV',
+      isLive: false,
+      resumeSec: 13,
+    });
+    await controller.seekRelative(10);
+    await controller.seekRelative(-10);
+    expect(embeddedControls).toContainEqual({ action: 'seekBy', deltaSec: 10 });
+    expect(embeddedControls).toContainEqual({ action: 'seekBy', deltaSec: -10 });
+  });
+
+  it('saves offline VOD downloads into a user-selected custom outputDir', async () => {
+    const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vortix-vod-dir-'));
+    const defaultDir = path.join(baseDir, 'default-downloads');
+    const customDir = path.join(baseDir, 'my-custom-movies');
+    cleanupFns.push(() => fs.rm(baseDir, { recursive: true, force: true }).catch(() => undefined));
+
+    const svc = new VodDownloaderService({
+      userDataDir: baseDir,
+      defaultDownloadsDir: defaultDir,
+      maxConcurrent: 0, // keep queued so no network fetch is attempted
+    });
+    expect(svc.getDefaultDirectory()).toBe(defaultDir);
+
+    const rec = await svc.enqueue({
+      mediaId: 'vod_custom_path_1',
+      title: 'Custom Folder Test Movie',
+      kind: 'vod',
+      proxyUrl: 'http://127.0.0.1:1/movie.mp4',
+      ext: 'mp4',
+      outputDir: customDir,
+    });
+    expect(path.dirname(rec.filePath)).toBe(customDir);
+    expect(rec.fileName).toBe('Custom Folder Test Movie.mp4');
   });
 });

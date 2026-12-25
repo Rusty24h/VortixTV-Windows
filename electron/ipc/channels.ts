@@ -126,6 +126,8 @@ export const IPC_CHANNELS = {
   DVR_DELETE: 'dvr:delete',
   DVR_GET_PLAY_URL: 'dvr:get-play-url',
   DVR_BROWSE_DIR: 'dvr:browse-dir',
+  DVR_OPEN_DIR: 'dvr:open-dir',
+  DVR_GET_DEFAULT_DIR: 'dvr:get-default-dir',
   DVR_REVEAL_FILE: 'dvr:reveal-file',
   DVR_STATE_CHANGED: 'dvr:state-changed',
 
@@ -136,6 +138,8 @@ export const IPC_CHANNELS = {
   DOWNLOADS_DELETE: 'downloads:delete',
   DOWNLOADS_GET_PLAY_URL: 'downloads:get-play-url',
   DOWNLOADS_BROWSE_DIR: 'downloads:browse-dir',
+  DOWNLOADS_OPEN_DIR: 'downloads:open-dir',
+  DOWNLOADS_GET_DEFAULT_DIR: 'downloads:get-default-dir',
   DOWNLOADS_REVEAL_FILE: 'downloads:reveal-file',
   DOWNLOADS_STATE_CHANGED: 'downloads:state-changed',
 
