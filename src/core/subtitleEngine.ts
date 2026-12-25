@@ -1,5 +1,5 @@
 import type React from 'react';
-import type { PlaybackTrack } from '../shared/types/playback';
+import type { EmbeddedMpvSubtitleStyle, PlaybackTrack } from '../shared/types/playback';
 import type { AppSettings, AspectRatioMode } from '../shared/types/profile';
 
 export interface SubtitleCue {
@@ -257,4 +257,42 @@ export function buildSubtitleCueStyle(settings?: AppSettings): React.CSSProperti
     backgroundColor: bgOpacity > 0 ? hexToRgba(bgHex, bgOpacity) : 'transparent',
     textShadow: edgeMap[edge] || edgeMap.outline,
   };
+}
+
+/**
+ * Maps VortixTV subtitle appearance settings to native Embedded MPV OSD/subtitle properties.
+ */
+export function buildEmbeddedMpvSubtitleStyle(settings?: AppSettings): EmbeddedMpvSubtitleStyle {
+  const sizePxMap: Record<string, number> = {
+    small: 36,
+    medium: 48,
+    large: 62,
+    xlarge: 76,
+  };
+  return {
+    fontSize: sizePxMap[settings?.subtitleSize || 'medium'] || 48,
+    color: settings?.subtitleColor || '#ffffff',
+    bgColor: settings?.subtitleBgColor || '#000000',
+    bgOpacity: settings?.subtitleBgOpacity ?? 68,
+    edge: settings?.subtitleEdge || 'outline',
+    position: settings?.subtitlePosition || 'bottom',
+  };
+}
+
+/**
+ * Strips IPTV catalog prefixes ("4K-TOP - ", "4K-EN - ", "[US]") so online subtitle search
+ * starts with a clean movie or series title.
+ */
+export function cleanSubtitleTitle(raw: string): string {
+  const s = String(raw || '')
+    .trim()
+    .replace(
+      /^(?:(?:4K|8K|UHD|FHD|HD|SD|EN|FR|DE|ES|IT|NL|PL|TR|AR|UK|US|PT|RU|TOP|VIP|NEW|SUBS|MULTI|RAW|DOC|KIDS|3D|HEVC|HDR)(?:[-_\s|:/]+(?:4K|8K|UHD|FHD|HD|SD|EN|FR|DE|ES|IT|NL|PL|TR|AR|UK|US|PT|RU|TOP|VIP|NEW|SUBS|MULTI|RAW|DOC|KIDS|3D|HEVC|HDR))*\s*(?:[-|:]|\|)\s*)+/i,
+      ''
+    )
+    .replace(/^(?:\[[^\]]{1,24}\]\s*)+/, '')
+    .replace(/\s*[·|]\s*S\d+E\d+.*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return s || String(raw || '').trim();
 }

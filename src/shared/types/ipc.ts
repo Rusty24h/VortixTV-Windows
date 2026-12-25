@@ -433,10 +433,27 @@ export interface VortixDesktopApi {
       query: string;
       language?: string;
       tmdbId?: number;
+      imdbId?: string;
+      kind?: 'vod' | 'series';
       seasonNum?: number;
       episodeNum?: number;
+      provider?: 'auto' | 'free' | 'opensubtitles';
     }): Promise<OpenSubtitleSearchResult[]>;
-    downloadOnline(fileId: number): Promise<{ fileName: string; text: string; encoding: string }>;
+    downloadOnline(
+      req:
+        | number
+        | {
+            fileId: number;
+            downloadUrl?: string;
+            fileName?: string;
+            source?: 'free' | 'opensubtitles';
+          }
+    ): Promise<{ fileName: string; text: string; encoding: string }>;
+    applyToEmbeddedMpv(req: {
+      text: string;
+      fileName?: string;
+      slot?: 'primary' | 'secondary';
+    }): Promise<boolean>;
   };
   updater: {
     getStatus(): Promise<AutoUpdateStatus>;

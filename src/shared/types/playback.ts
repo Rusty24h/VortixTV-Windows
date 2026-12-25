@@ -152,6 +152,15 @@ export interface EmbeddedMpvLoadRequest {
   customExePath?: string;
 }
 
+export interface EmbeddedMpvSubtitleStyle {
+  fontSize: number;
+  color: string;
+  bgColor: string;
+  bgOpacity: number;
+  edge: 'none' | 'shadow' | 'outline' | 'raised';
+  position: 'bottom' | 'raised' | 'top';
+}
+
 export type EmbeddedMpvControlCommand =
   | { action: 'play' }
   | { action: 'pause' }
@@ -168,7 +177,8 @@ export type EmbeddedMpvControlCommand =
   | { action: 'setSubDelay'; delaySec: number }
   | { action: 'setAudioTrack'; trackId: string | number }
   | { action: 'setSubtitleTrack'; trackId: string | number | 'no' }
-  | { action: 'addSubtitleFile'; filePath: string };
+  | { action: 'addSubtitleFile'; filePath: string; secondary?: boolean }
+  | { action: 'setSubtitleStyle'; style: EmbeddedMpvSubtitleStyle };
 
 export type EmbeddedMpvInputEvent =
   | { kind: 'mouse-move'; x: number; y: number }

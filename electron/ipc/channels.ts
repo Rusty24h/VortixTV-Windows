@@ -148,6 +148,7 @@ export const IPC_CHANNELS = {
   SUBTITLES_OPEN_LOCAL_FILE: 'subtitles:open-local-file',
   SUBTITLES_SEARCH_ONLINE: 'subtitles:search-online',
   SUBTITLES_DOWNLOAD_ONLINE: 'subtitles:download-online',
+  SUBTITLES_APPLY_EMBEDDED_MPV: 'subtitles:apply-embedded-mpv',
 
   // Auto-Updater, Full JSON / M3U Backups & Network/Channel Diagnostics
   UPDATER_GET_STATUS: 'updater:get-status',

@@ -40,7 +40,14 @@ import type {
   StreamTelemetrySnapshot,
   UnsupportedCodecNotice,
 } from '../shared/types/playback';
-import type { AppSettings, AspectRatioMode } from '../shared/types/profile';
+import type {
+  AppSettings,
+  AspectRatioMode,
+  SubtitleEdgeKind,
+  SubtitleFontKind,
+  SubtitlePositionKind,
+  SubtitleSizeKind,
+} from '../shared/types/profile';
 import { formatTimeSec, getDesktopBridge, type ActivePlaybackMedia } from '../core/desktopBridge';
 import {
   addVodBookmark,
@@ -55,7 +62,9 @@ import {
 } from '../core/cinemaHelpers';
 import {
   ASPECT_RATIO_MODES,
+  buildEmbeddedMpvSubtitleStyle,
   buildSubtitleCueStyle,
+  cleanSubtitleTitle,
   findActiveSubtitleText,
   getChannelAspectRatio,
   parseSubtitleCues,
@@ -142,6 +151,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const [hasOpenDialog, setHasOpenDialog] = useState(false);
   const [showTelemetry, setShowTelemetry] = useState(true);
   const [showTracksMenu, setShowTracksMenu] = useState(false);
+  const [tracksMenuTab, setTracksMenuTab] = useState<'subtitles' | 'style' | 'audio'>('subtitles');
   const [showSpeedMenu, setShowSpeedMenu] = useState(false);
   const [showBookmarksMenu, setShowBookmarksMenu] = useState(false);
   const [showSleepMenu, setShowSleepMenu] = useState(false);
@@ -170,6 +180,12 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const [secondarySub, setSecondarySub] = useState<LoadedExternalSubtitle | null>(null);
   const [subOffsetSec, setSubOffsetSec] = useState<number>(0);
   const [onlineSubQuery, setOnlineSubQuery] = useState<string>('');
+  const [onlineSubLang, setOnlineSubLang] = useState<string>(
+    settings?.preferredSubLang && settings.preferredSubLang !== 'off'
+      ? settings.preferredSubLang
+      : 'en'
+  );
+  const [onlineSubProvider, setOnlineSubProvider] = useState<'free' | 'opensubtitles'>('free');
   const [onlineSubResults, setOnlineSubResults] = useState<OpenSubtitleSearchResult[]>([]);
   const [onlineSubLoading, setOnlineSubLoading] = useState<boolean>(false);
   const [onlineSubErr, setOnlineSubErr] = useState<string>('');
@@ -193,6 +209,28 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   useEffect(() => {
     controller.configureRuntimePreferences({ aspectMode, subDelaySec: subOffsetSec });
   }, [controller, aspectMode, subOffsetSec]);
+
+  // Sync live subtitle styling (size, color, backdrop opacity, edge, position) into Embedded Native MPV
+  useEffect(() => {
+    if (!isEmbeddedMpv) return;
+    const bridge = getDesktopBridge();
+    if (!bridge?.embeddedMpv) return;
+    void bridge.embeddedMpv
+      .control({
+        action: 'setSubtitleStyle',
+        style: buildEmbeddedMpvSubtitleStyle(settings),
+      })
+      .catch(() => undefined);
+  }, [
+    isEmbeddedMpv,
+    media?.id,
+    settings?.subtitleSize,
+    settings?.subtitleColor,
+    settings?.subtitleBgColor,
+    settings?.subtitleBgOpacity,
+    settings?.subtitleEdge,
+    settings?.subtitlePosition,
+  ]);
 
   // Track any open modal <dialog> so native Embedded MPV HWND hides cleanly underneath modals
   useEffect(() => {
@@ -373,7 +411,10 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     setOnlineSubResults([]);
     setOnlineSubErr('');
     setSubOffsetSec(settings?.subtitleOffsetSec ?? 0);
-    setOnlineSubQuery(media?.seriesTitle || media?.title || '');
+    setOnlineSubQuery(cleanSubtitleTitle(media?.seriesTitle || media?.title || ''));
+    if (settings?.preferredSubLang && settings.preferredSubLang !== 'off') {
+      setOnlineSubLang(settings.preferredSubLang);
+    }
     setAspectMode(
       getChannelAspectRatio(media?.channelKey || media?.id, settings?.defaultAspectRatio || 'fit')
     );
@@ -393,40 +434,55 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       setEpisodeDrawerSeasonNum(media.seasonNum);
     }
 
-    // Optional OpenSubtitles auto-fetch on VOD/Series start
+    // Optional auto-fetch online subtitle on VOD/Series start (works free without any API key!)
     if (
       media &&
       (media.kind === 'vod' || media.kind === 'series') &&
-      settings?.openSubtitlesAutoFetch &&
-      settings?.openSubtitlesApiKey
+      settings?.openSubtitlesAutoFetch
     ) {
       const bridge = getDesktopBridge();
       if (bridge) {
         let cancelled = false;
         void bridge.subtitles
           .searchOnline({
-            query: media.seriesTitle || media.title,
+            query: cleanSubtitleTitle(media.seriesTitle || media.title),
             language:
               settings.preferredSubLang && settings.preferredSubLang !== 'off'
                 ? settings.preferredSubLang
                 : 'en',
             tmdbId: media.tmdbId,
+            imdbId: media.imdbId,
+            kind: media.kind,
             seasonNum: media.seasonNum,
             episodeNum: media.episodeNum,
+            provider: settings.openSubtitlesApiKey ? 'auto' : 'free',
           })
           .then(async (hits) => {
             if (cancelled || !hits.length) return;
-            const dl = await bridge.subtitles.downloadOnline(hits[0].fileId);
+            const first = hits[0];
+            const dl = await bridge.subtitles.downloadOnline({
+              fileId: first.fileId,
+              downloadUrl: first.downloadUrl,
+              fileName: first.fileName,
+              source: first.source,
+            });
             if (cancelled) return;
             const cues = parseSubtitleCues(dl.text);
             if (cues.length > 0) {
               setPrimarySub({
                 label: dl.fileName,
-                language: hits[0].language,
+                language: first.language,
                 encoding: dl.encoding,
                 cues,
               });
-              showQuickFeedback(`Auto-loaded subtitle: ${hits[0].language.toUpperCase()}`);
+              if (controller.getTelemetry().engine === 'mpv-embedded') {
+                void bridge.subtitles.applyToEmbeddedMpv({
+                  text: dl.text,
+                  fileName: dl.fileName,
+                  slot: 'primary',
+                });
+              }
+              showQuickFeedback(`Auto-loaded subtitle: ${first.language.toUpperCase()}`);
             }
           })
           .catch(() => undefined);
@@ -944,9 +1000,19 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     if (slot === 'secondary') {
       setSecondarySub(entry);
       onUpdateSettings?.({ dualSubtitlesEnabled: true });
+      if (isEmbeddedMpv) {
+        await bridge.subtitles
+          .applyToEmbeddedMpv({ text: loaded.text, fileName: loaded.fileName, slot: 'secondary' })
+          .catch(() => undefined);
+      }
       showQuickFeedback(`Secondary sub: ${loaded.fileName} (${loaded.encoding}, ${cues.length} cues)`);
     } else {
       setPrimarySub(entry);
+      if (isEmbeddedMpv) {
+        await bridge.subtitles
+          .applyToEmbeddedMpv({ text: loaded.text, fileName: loaded.fileName, slot: 'primary' })
+          .catch(() => undefined);
+      }
       showQuickFeedback(`Loaded subtitle: ${loaded.fileName} (${loaded.encoding}, ${cues.length} cues)`);
     }
   };
@@ -957,18 +1023,21 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     setOnlineSubLoading(true);
     setOnlineSubErr('');
     try {
+      const useApiKey = onlineSubProvider === 'opensubtitles' && Boolean(settings?.openSubtitlesApiKey);
       const hits = await bridge.subtitles.searchOnline({
         query: onlineSubQuery.trim(),
-        language:
-          settings?.preferredSubLang && settings.preferredSubLang !== 'off'
-            ? settings.preferredSubLang
-            : undefined,
+        language: onlineSubLang && onlineSubLang !== 'all' ? onlineSubLang : undefined,
         tmdbId: media?.tmdbId,
+        imdbId: media?.imdbId,
+        kind: media?.kind === 'series' ? 'series' : 'vod',
         seasonNum: media?.seasonNum,
         episodeNum: media?.episodeNum,
+        provider: useApiKey ? 'opensubtitles' : 'free',
       });
       setOnlineSubResults(hits);
-      if (hits.length === 0) setOnlineSubErr('No matching subtitles found.');
+      if (hits.length === 0) {
+        setOnlineSubErr('No matching subtitles found. Try simplifying the title or switching language to All.');
+      }
     } catch (err) {
       setOnlineSubErr(err instanceof Error ? err.message : String(err));
     } finally {
@@ -985,7 +1054,12 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     setOnlineSubLoading(true);
     setOnlineSubErr('');
     try {
-      const dl = await bridge.subtitles.downloadOnline(hit.fileId);
+      const dl = await bridge.subtitles.downloadOnline({
+        fileId: hit.fileId,
+        downloadUrl: hit.downloadUrl,
+        fileName: hit.fileName,
+        source: hit.source,
+      });
       const cues = parseSubtitleCues(dl.text);
       const entry: LoadedExternalSubtitle = {
         label: dl.fileName,
@@ -998,6 +1072,11 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         onUpdateSettings?.({ dualSubtitlesEnabled: true });
       } else {
         setPrimarySub(entry);
+      }
+      if (isEmbeddedMpv) {
+        await bridge.subtitles
+          .applyToEmbeddedMpv({ text: dl.text, fileName: dl.fileName, slot })
+          .catch(() => undefined);
       }
       setShowTracksMenu(false);
       showQuickFeedback(`Loaded ${hit.language.toUpperCase()} subtitle (${cues.length} cues)`);
@@ -2060,244 +2139,608 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                   <Subtitles className="w-4 h-4" />
                 </button>
                 {showTracksMenu && (
-                  <div className="absolute right-0 bottom-10 w-80 max-h-[420px] overflow-y-auto vtx-scroll rounded-xl border vtx-panel-strong p-3 shadow-2xl text-xs space-y-3 z-30">
-                    {/* Audio Night Mode & Audio Sync Delay */}
-                    <div className="space-y-2 pb-2.5 border-b border-white/10">
-                      <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                        Audio Tuning
-                      </div>
-                      <label className="flex items-center justify-between gap-2 cursor-pointer">
-                        <span className="text-slate-200">Night Mode (Compressor)</span>
-                        <input
-                          type="checkbox"
-                          checked={Boolean(settings?.audioNightMode)}
-                          onChange={(e) => {
-                            onUpdateSettings?.({ audioNightMode: e.target.checked });
-                            showQuickFeedback(
-                              e.target.checked ? 'Audio Night Mode: ON' : 'Audio Night Mode: OFF'
-                            );
-                          }}
-                          className="w-3.5 h-3.5 accent-purple-500 cursor-pointer"
-                        />
-                      </label>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-slate-300">Audio Sync</span>
-                        <div className="flex items-center gap-1">
+                  <div
+                    data-player-subtitles-menu="true"
+                    className="absolute right-0 bottom-10 w-[360px] max-w-[92vw] rounded-xl border vtx-panel-strong shadow-2xl text-xs z-30 overflow-hidden"
+                  >
+                    {/* Accessible 3-Tab Header: Subtitles | Style | Audio */}
+                    <div
+                      role="tablist"
+                      aria-label="Player subtitle and audio controls"
+                      className="vtx-tablist bg-black/35 px-1"
+                    >
+                      {(
+                        [
+                          { id: 'subtitles' as const, label: 'Subtitles' },
+                          { id: 'style' as const, label: 'Style' },
+                          { id: 'audio' as const, label: 'Audio' },
+                        ] as const
+                      ).map((tab, idx, arr) => {
+                        const selected = tracksMenuTab === tab.id;
+                        return (
                           <button
+                            key={tab.id}
+                            id={`vtx-player-tab-${tab.id}`}
                             type="button"
-                            onClick={() =>
-                              onUpdateSettings?.({
-                                audioDelayMs: Math.max(-500, (settings?.audioDelayMs || 0) - 50),
-                              })
-                            }
-                            className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[11px] cursor-pointer"
+                            role="tab"
+                            aria-selected={selected}
+                            tabIndex={selected ? 0 : -1}
+                            onClick={() => setTracksMenuTab(tab.id)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+                                e.preventDefault();
+                                const nextIdx =
+                                  (idx + (e.key === 'ArrowRight' ? 1 : -1) + arr.length) % arr.length;
+                                setTracksMenuTab(arr[nextIdx].id);
+                                document.getElementById(`vtx-player-tab-${arr[nextIdx].id}`)?.focus();
+                              }
+                            }}
+                            className="vtx-tab text-[11px] font-semibold text-center"
                           >
-                            -50ms
+                            {tab.label}
                           </button>
-                          <span className="w-14 text-center font-mono text-[11px] text-slate-200">
-                            {(settings?.audioDelayMs || 0) > 0 ? '+' : ''}
-                            {settings?.audioDelayMs || 0}ms
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onUpdateSettings?.({
-                                audioDelayMs: Math.min(2000, (settings?.audioDelayMs || 0) + 50),
-                              })
-                            }
-                            className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[11px] cursor-pointer"
-                          >
-                            +50ms
-                          </button>
-                        </div>
-                      </div>
+                        );
+                      })}
                     </div>
 
-                    {/* Built-in Stream Audio Tracks */}
-                    {telemetry.audioTracks.length > 0 && (
-                      <div className="space-y-1 pb-2.5 border-b border-white/10">
-                        <div className="text-[10px] font-semibold uppercase text-slate-400">
-                          Stream Audio Tracks
+                    <div className="max-h-[410px] overflow-y-auto vtx-scroll p-3">
+                      {/* TAB 1: SUBTITLES (Embedded, Local SRT/VTT, Dual, Offset & Free Online Search) */}
+                      <div
+                        role="tabpanel"
+                        aria-labelledby="vtx-player-tab-subtitles"
+                        hidden={tracksMenuTab !== 'subtitles'}
+                      >
+                        <div className="space-y-3">
+                          {/* Embedded Stream Subtitle Tracks */}
+                          {telemetry.subtitleTracks.length > 0 && (
+                            <div className="space-y-1 pb-2.5 border-b border-white/10">
+                              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                Embedded Subtitles
+                              </div>
+                              <div className="max-h-28 overflow-y-auto vtx-scroll space-y-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void controller.setSubtitleTrack('no');
+                                    setShowTracksMenu(false);
+                                  }}
+                                  className="w-full text-left px-2 py-1 rounded-md text-slate-300 hover:bg-white/10 cursor-pointer"
+                                >
+                                  Off
+                                </button>
+                                {telemetry.subtitleTracks.map((tr) => (
+                                  <button
+                                    key={`s_${tr.id}`}
+                                    type="button"
+                                    onClick={() => {
+                                      void controller.setSubtitleTrack(tr.id);
+                                      setShowTracksMenu(false);
+                                    }}
+                                    className={`w-full text-left px-2 py-1 rounded-md cursor-pointer ${
+                                      tr.selected
+                                        ? 'bg-white/20 text-white font-semibold'
+                                        : 'text-slate-300 hover:bg-white/10'
+                                    }`}
+                                  >
+                                    {tr.title || tr.lang || `Subtitle ${tr.id}`}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Local .SRT / .VTT Loader, Dual Subtitles & Sync Offset */}
+                          <div className="space-y-2 pb-2.5 border-b border-white/10">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                External Subtitles (.SRT / .VTT)
+                              </span>
+                              {(primarySub || secondarySub) && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPrimarySub(null);
+                                    setSecondarySub(null);
+                                    if (isEmbeddedMpv) {
+                                      void controller.setSubtitleTrack('no');
+                                    }
+                                  }}
+                                  className="text-[10px] text-red-300 hover:underline cursor-pointer"
+                                >
+                                  Clear
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="flex gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => void handleLoadLocalSubtitle('primary')}
+                                className="flex-1 px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer"
+                              >
+                                <FileText className="w-3 h-3" /> Load Primary
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleLoadLocalSubtitle('secondary')}
+                                className="flex-1 px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer"
+                              >
+                                <FileText className="w-3 h-3" /> Dual 2nd
+                              </button>
+                            </div>
+
+                            {primarySub && (
+                              <div className="text-[11px] text-emerald-300 truncate">
+                                Primary: {primarySub.label} ({primarySub.cues.length} cues)
+                              </div>
+                            )}
+                            {secondarySub && (
+                              <div className="text-[11px] text-cyan-300 truncate">
+                                Secondary: {secondarySub.label} ({secondarySub.cues.length} cues)
+                              </div>
+                            )}
+
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-slate-300">Sub Offset</span>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSubOffsetSec((s) => Math.max(-5, Math.round((s - 0.25) * 100) / 100))
+                                  }
+                                  className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[11px] cursor-pointer"
+                                >
+                                  -0.25s
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setSubOffsetSec(0)}
+                                  title="Click to reset offset to 0s"
+                                  className="w-12 text-center font-mono text-[11px] text-slate-200 hover:text-white cursor-pointer"
+                                >
+                                  {subOffsetSec > 0 ? '+' : ''}
+                                  {subOffsetSec.toFixed(2)}s
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSubOffsetSec((s) => Math.min(5, Math.round((s + 0.25) * 100) / 100))
+                                  }
+                                  className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[11px] cursor-pointer"
+                                >
+                                  +0.25s
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Free Keyless + OpenSubtitles Online Search */}
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                OpenSubtitles Online Search
+                              </span>
+                              <div className="inline-flex rounded-md border border-white/10 bg-black/40 p-0.5 text-[10px]">
+                                <button
+                                  type="button"
+                                  onClick={() => setOnlineSubProvider('free')}
+                                  className={`px-1.5 py-0.5 rounded font-semibold cursor-pointer ${
+                                    onlineSubProvider === 'free'
+                                      ? 'bg-emerald-500/25 text-emerald-200'
+                                      : 'text-slate-400 hover:text-white'
+                                  }`}
+                                >
+                                  Free (No Key)
+                                </button>
+                                {settings?.openSubtitlesApiKey && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setOnlineSubProvider('opensubtitles')}
+                                    className={`px-1.5 py-0.5 rounded font-semibold cursor-pointer ${
+                                      onlineSubProvider === 'opensubtitles'
+                                        ? 'bg-blue-500/25 text-blue-200'
+                                        : 'text-slate-400 hover:text-white'
+                                    }`}
+                                  >
+                                    API Key
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="flex gap-1">
+                              <input
+                                type="text"
+                                data-online-sub-input="true"
+                                value={onlineSubQuery}
+                                onChange={(e) => setOnlineSubQuery(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') void handleSearchOpenSubtitles();
+                                }}
+                                placeholder="Movie or episode title…"
+                                className="flex-1 min-w-0 px-2 py-1.5 rounded-lg bg-black/40 border border-white/15 text-[11px] text-white"
+                              />
+                              <select
+                                value={onlineSubLang}
+                                onChange={(e) => setOnlineSubLang(e.target.value)}
+                                aria-label="Online subtitle language"
+                                className="px-1.5 py-1.5 rounded-lg bg-black/45 border border-white/15 text-[11px] text-slate-200 cursor-pointer"
+                              >
+                                <option value="all" className="bg-slate-900">All</option>
+                                <option value="en" className="bg-slate-900">EN</option>
+                                <option value="ar" className="bg-slate-900">AR</option>
+                                <option value="fr" className="bg-slate-900">FR</option>
+                                <option value="es" className="bg-slate-900">ES</option>
+                                <option value="de" className="bg-slate-900">DE</option>
+                                <option value="it" className="bg-slate-900">IT</option>
+                                <option value="pt" className="bg-slate-900">PT</option>
+                                <option value="tr" className="bg-slate-900">TR</option>
+                                <option value="ru" className="bg-slate-900">RU</option>
+                                <option value="nl" className="bg-slate-900">NL</option>
+                                <option value="pl" className="bg-slate-900">PL</option>
+                              </select>
+                              <button
+                                type="button"
+                                data-online-sub-search-btn="true"
+                                disabled={onlineSubLoading}
+                                onClick={() => void handleSearchOpenSubtitles()}
+                                className="px-2.5 py-1.5 rounded-lg text-white cursor-pointer disabled:opacity-50"
+                                style={{ background: 'var(--accent-primary)' }}
+                                aria-label="Search OpenSubtitles"
+                              >
+                                <Search className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+
+                            {onlineSubLoading && (
+                              <div className="text-[11px] text-slate-400">Searching free subtitles…</div>
+                            )}
+                            {onlineSubErr && (
+                              <div className="text-[10px] text-amber-300">{onlineSubErr}</div>
+                            )}
+                            {onlineSubResults.length > 0 && (
+                              <div className="max-h-36 overflow-y-auto vtx-scroll space-y-1 pt-0.5">
+                                {onlineSubResults.slice(0, 12).map((hit) => (
+                                  <div
+                                    key={`${hit.fileId}_${hit.downloadUrl || ''}`}
+                                    className="px-2 py-1 rounded-md bg-white/5 hover:bg-white/10 flex items-center justify-between gap-1.5"
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleApplyOnlineSub(hit, 'primary')}
+                                      className="flex-1 min-w-0 text-left flex items-center justify-between gap-2 cursor-pointer"
+                                      title="Load as primary subtitle"
+                                    >
+                                      <span className="truncate text-[11px] text-slate-200">
+                                        {hit.release || hit.fileName}
+                                      </span>
+                                      <span className="text-[10px] font-mono uppercase text-blue-300 shrink-0">
+                                        {hit.language}
+                                      </span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleApplyOnlineSub(hit, 'secondary')}
+                                      className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[9px] font-semibold text-cyan-200 shrink-0 cursor-pointer"
+                                      title="Load as secondary dual subtitle"
+                                    >
+                                      +2nd
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
                         </div>
-                        {telemetry.audioTracks.map((tr) => (
-                          <button
-                            key={`a_${tr.id}`}
-                            type="button"
-                            onClick={() => {
-                              void controller.setAudioTrack(tr.id);
-                              setShowTracksMenu(false);
-                            }}
-                            className={`w-full text-left px-2 py-1 rounded-md cursor-pointer ${
-                              tr.selected
-                                ? 'bg-white/20 text-white font-semibold'
-                                : 'text-slate-300 hover:bg-white/10'
-                            }`}
-                          >
-                            {tr.title || tr.lang || `Audio ${tr.id}`}{' '}
-                            {tr.codec ? `(${tr.codec})` : ''}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-
-                    {/* Built-in Stream Subtitle Tracks */}
-                    {telemetry.subtitleTracks.length > 0 && (
-                      <div className="space-y-1 pb-2.5 border-b border-white/10">
-                        <div className="text-[10px] font-semibold uppercase text-slate-400">
-                          Embedded Subtitles
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void controller.setSubtitleTrack('no');
-                            setShowTracksMenu(false);
-                          }}
-                          className="w-full text-left px-2 py-1 rounded-md text-slate-300 hover:bg-white/10 cursor-pointer"
-                        >
-                          Off
-                        </button>
-                        {telemetry.subtitleTracks.map((tr) => (
-                          <button
-                            key={`s_${tr.id}`}
-                            type="button"
-                            onClick={() => {
-                              void controller.setSubtitleTrack(tr.id);
-                              setShowTracksMenu(false);
-                            }}
-                            className={`w-full text-left px-2 py-1 rounded-md cursor-pointer ${
-                              tr.selected
-                                ? 'bg-white/20 text-white font-semibold'
-                                : 'text-slate-300 hover:bg-white/10'
-                            }`}
-                          >
-                            {tr.title || tr.lang || `Subtitle ${tr.id}`}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-
-                    {/* External .SRT / .VTT Loader, Dual Subtitles & Sync Offset */}
-                    <div className="space-y-2 pb-2.5 border-b border-white/10">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[10px] font-semibold uppercase text-slate-400">
-                          External Subtitles (.SRT / .VTT)
-                        </span>
-                        {(primarySub || secondarySub) && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPrimarySub(null);
-                              setSecondarySub(null);
-                            }}
-                            className="text-[10px] text-red-300 hover:underline cursor-pointer"
-                          >
-                            Clear
-                          </button>
-                        )}
                       </div>
 
-                      <div className="flex gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => void handleLoadLocalSubtitle('primary')}
-                          className="flex-1 px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer"
-                        >
-                          <FileText className="w-3 h-3" /> Load Primary
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleLoadLocalSubtitle('secondary')}
-                          className="flex-1 px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer"
-                        >
-                          <FileText className="w-3 h-3" /> Dual 2nd
-                        </button>
-                      </div>
-
-                      {primarySub && (
-                        <div className="text-[11px] text-emerald-300 truncate">
-                          Primary: {primarySub.label} ({primarySub.cues.length} cues)
-                        </div>
-                      )}
-                      {secondarySub && (
-                        <div className="text-[11px] text-cyan-300 truncate">
-                          Secondary: {secondarySub.label} ({secondarySub.cues.length} cues)
-                        </div>
-                      )}
-
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-slate-300">Sub Offset</span>
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => setSubOffsetSec((s) => Math.max(-5, Math.round((s - 0.25) * 100) / 100))}
-                            className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[11px] cursor-pointer"
-                          >
-                            -0.25s
-                          </button>
-                          <span className="w-12 text-center font-mono text-[11px] text-slate-200">
-                            {subOffsetSec > 0 ? '+' : ''}
-                            {subOffsetSec.toFixed(2)}s
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setSubOffsetSec((s) => Math.min(5, Math.round((s + 0.25) * 100) / 100))}
-                            className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[11px] cursor-pointer"
-                          >
-                            +0.25s
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* OpenSubtitles Online Search */}
-                    <div className="space-y-1.5">
-                      <div className="text-[10px] font-semibold uppercase text-slate-400">
-                        OpenSubtitles Online Search
-                      </div>
-                      <div className="flex gap-1">
-                        <input
-                          type="text"
-                          value={onlineSubQuery}
-                          onChange={(e) => setOnlineSubQuery(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') void handleSearchOpenSubtitles();
-                          }}
-                          placeholder="Movie or episode title…"
-                          className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-black/40 border border-white/15 text-[11px] text-white"
-                        />
-                        <button
-                          type="button"
-                          disabled={onlineSubLoading}
-                          onClick={() => void handleSearchOpenSubtitles()}
-                          className="px-2 py-1 rounded-lg text-white cursor-pointer disabled:opacity-50"
-                          style={{ background: 'var(--accent-primary)' }}
-                          aria-label="Search OpenSubtitles"
-                        >
-                          <Search className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                      {onlineSubErr && (
-                        <div className="text-[10px] text-amber-300">{onlineSubErr}</div>
-                      )}
-                      {onlineSubResults.length > 0 && (
-                        <div className="max-h-32 overflow-y-auto vtx-scroll space-y-1 pt-1">
-                          {onlineSubResults.slice(0, 8).map((hit) => (
-                            <button
-                              key={hit.fileId}
-                              type="button"
-                              onClick={() => void handleApplyOnlineSub(hit, 'primary')}
-                              className="w-full text-left px-2 py-1 rounded-md bg-white/5 hover:bg-white/15 flex items-center justify-between gap-2 cursor-pointer"
+                      {/* TAB 2: LIVE IN-PLAYER SUBTITLE STYLING (Size, Font, Color, Edge, Position, Opacity) */}
+                      <div
+                        role="tabpanel"
+                        aria-labelledby="vtx-player-tab-style"
+                        hidden={tracksMenuTab !== 'style'}
+                      >
+                        <div className="space-y-3" data-player-subtitle-style-panel="true">
+                          {/* Compact Live Caption Preview */}
+                          <div className="h-14 rounded-lg border border-white/10 bg-gradient-to-br from-slate-900 to-black flex items-center justify-center px-2 overflow-hidden">
+                            <span
+                              className="px-2.5 py-0.5 rounded text-center leading-tight truncate max-w-full"
+                              style={subtitleCueStyle}
                             >
-                              <span className="truncate text-[11px] text-slate-200">
-                                {hit.release || hit.fileName}
+                              Subtitle Preview
+                            </span>
+                          </div>
+
+                          {/* Size */}
+                          <div className="space-y-1">
+                            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                              Text Size
+                            </div>
+                            <div className="grid grid-cols-4 gap-1">
+                              {(
+                                [
+                                  { id: 'small' as SubtitleSizeKind, label: 'Small' },
+                                  { id: 'medium' as SubtitleSizeKind, label: 'Medium' },
+                                  { id: 'large' as SubtitleSizeKind, label: 'Large' },
+                                  { id: 'xlarge' as SubtitleSizeKind, label: 'X-Large' },
+                                ] as const
+                              ).map((sz) => {
+                                const active = (settings?.subtitleSize || 'medium') === sz.id;
+                                return (
+                                  <button
+                                    key={sz.id}
+                                    type="button"
+                                    data-player-sub-size={sz.id}
+                                    onClick={() => {
+                                      onUpdateSettings?.({ subtitleSize: sz.id });
+                                      showQuickFeedback(`Subtitle Size: ${sz.label}`);
+                                    }}
+                                    className={`py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
+                                      active
+                                        ? 'text-white shadow'
+                                        : 'bg-white/5 hover:bg-white/15 text-slate-300'
+                                    }`}
+                                    style={active ? { background: 'var(--accent-primary)' } : undefined}
+                                  >
+                                    {sz.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          {/* Font Family */}
+                          <div className="space-y-1">
+                            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                              Font
+                            </div>
+                            <div className="grid grid-cols-4 gap-1">
+                              {(
+                                [
+                                  { id: 'sans' as SubtitleFontKind, label: 'Sans' },
+                                  { id: 'serif' as SubtitleFontKind, label: 'Serif' },
+                                  { id: 'mono' as SubtitleFontKind, label: 'Mono' },
+                                  { id: 'rounded' as SubtitleFontKind, label: 'Round' },
+                                ] as const
+                              ).map((f) => {
+                                const active = (settings?.subtitleFont || 'sans') === f.id;
+                                return (
+                                  <button
+                                    key={f.id}
+                                    type="button"
+                                    onClick={() => onUpdateSettings?.({ subtitleFont: f.id })}
+                                    className={`py-1 rounded-lg text-[11px] font-medium cursor-pointer transition-colors ${
+                                      active
+                                        ? 'bg-white/20 text-white font-semibold'
+                                        : 'bg-white/5 hover:bg-white/15 text-slate-300'
+                                    }`}
+                                  >
+                                    {f.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          {/* Text Color Swatches */}
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                              Color
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              {['#ffffff', '#fde047', '#67e8f9', '#86efac', '#fdba74', '#cbd5e1'].map(
+                                (hex) => (
+                                  <button
+                                    key={hex}
+                                    type="button"
+                                    onClick={() => onUpdateSettings?.({ subtitleColor: hex })}
+                                    className={`w-5 h-5 rounded-full border-2 cursor-pointer transition-transform ${
+                                      (settings?.subtitleColor || '#ffffff') === hex
+                                        ? 'border-blue-400 scale-110'
+                                        : 'border-white/25'
+                                    }`}
+                                    style={{ background: hex }}
+                                    aria-label={`Subtitle color ${hex}`}
+                                  />
+                                )
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Edge Style */}
+                          <div className="space-y-1">
+                            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                              Edge / Shadow
+                            </div>
+                            <div className="grid grid-cols-4 gap-1">
+                              {(
+                                [
+                                  { id: 'outline' as SubtitleEdgeKind, label: 'Outline' },
+                                  { id: 'shadow' as SubtitleEdgeKind, label: 'Shadow' },
+                                  { id: 'raised' as SubtitleEdgeKind, label: 'Raised' },
+                                  { id: 'none' as SubtitleEdgeKind, label: 'None' },
+                                ] as const
+                              ).map((ed) => {
+                                const active = (settings?.subtitleEdge || 'outline') === ed.id;
+                                return (
+                                  <button
+                                    key={ed.id}
+                                    type="button"
+                                    onClick={() => onUpdateSettings?.({ subtitleEdge: ed.id })}
+                                    className={`py-1 rounded-lg text-[11px] font-medium cursor-pointer transition-colors ${
+                                      active
+                                        ? 'bg-white/20 text-white font-semibold'
+                                        : 'bg-white/5 hover:bg-white/15 text-slate-300'
+                                    }`}
+                                  >
+                                    {ed.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          {/* Position */}
+                          <div className="space-y-1">
+                            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                              Position
+                            </div>
+                            <div className="grid grid-cols-3 gap-1">
+                              {(
+                                [
+                                  { id: 'bottom' as SubtitlePositionKind, label: 'Bottom' },
+                                  { id: 'raised' as SubtitlePositionKind, label: 'Raised' },
+                                  { id: 'top' as SubtitlePositionKind, label: 'Top' },
+                                ] as const
+                              ).map((pos) => {
+                                const active = (settings?.subtitlePosition || 'bottom') === pos.id;
+                                return (
+                                  <button
+                                    key={pos.id}
+                                    type="button"
+                                    onClick={() => onUpdateSettings?.({ subtitlePosition: pos.id })}
+                                    className={`py-1 rounded-lg text-[11px] font-medium cursor-pointer transition-colors ${
+                                      active
+                                        ? 'bg-white/20 text-white font-semibold'
+                                        : 'bg-white/5 hover:bg-white/15 text-slate-300'
+                                    }`}
+                                  >
+                                    {pos.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          {/* Background Opacity Slider */}
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                Background Box
                               </span>
-                              <span className="text-[10px] font-mono uppercase text-blue-300 shrink-0">
-                                {hit.language}
+                              <span className="font-mono text-slate-300">
+                                {settings?.subtitleBgOpacity ?? 68}%
                               </span>
-                            </button>
-                          ))}
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={95}
+                              step={5}
+                              value={settings?.subtitleBgOpacity ?? 68}
+                              onChange={(e) =>
+                                onUpdateSettings?.({ subtitleBgOpacity: Number(e.target.value) })
+                              }
+                              aria-label="Subtitle background opacity"
+                              className="w-full cursor-pointer"
+                            />
+                          </div>
+
+                          {/* Dual Subtitles Toggle */}
+                          <label className="flex items-center justify-between gap-2 pt-1 border-t border-white/10 cursor-pointer">
+                            <span className="text-slate-200 text-[11px]">Dual Subtitles</span>
+                            <input
+                              type="checkbox"
+                              checked={Boolean(settings?.dualSubtitlesEnabled)}
+                              onChange={(e) =>
+                                onUpdateSettings?.({ dualSubtitlesEnabled: e.target.checked })
+                              }
+                              className="w-3.5 h-3.5 accent-blue-500 cursor-pointer"
+                            />
+                          </label>
                         </div>
-                      )}
+                      </div>
+
+                      {/* TAB 3: AUDIO (Stream Audio Tracks, Night Mode, Audio Sync) */}
+                      <div
+                        role="tabpanel"
+                        aria-labelledby="vtx-player-tab-audio"
+                        hidden={tracksMenuTab !== 'audio'}
+                      >
+                        <div className="space-y-3">
+                          {telemetry.audioTracks.length > 0 && (
+                            <div className="space-y-1 pb-2.5 border-b border-white/10">
+                              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                Stream Audio Tracks
+                              </div>
+                              {telemetry.audioTracks.map((tr) => (
+                                <button
+                                  key={`a_${tr.id}`}
+                                  type="button"
+                                  onClick={() => {
+                                    void controller.setAudioTrack(tr.id);
+                                    setShowTracksMenu(false);
+                                  }}
+                                  className={`w-full text-left px-2 py-1 rounded-md cursor-pointer ${
+                                    tr.selected
+                                      ? 'bg-white/20 text-white font-semibold'
+                                      : 'text-slate-300 hover:bg-white/10'
+                                  }`}
+                                >
+                                  {tr.title || tr.lang || `Audio ${tr.id}`}{' '}
+                                  {tr.codec ? `(${tr.codec})` : ''}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          <div className="space-y-2.5">
+                            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                              Audio Tuning
+                            </div>
+                            <label className="flex items-center justify-between gap-2 cursor-pointer">
+                              <span className="text-slate-200">Night Mode (Compressor)</span>
+                              <input
+                                type="checkbox"
+                                checked={Boolean(settings?.audioNightMode)}
+                                onChange={(e) => {
+                                  onUpdateSettings?.({ audioNightMode: e.target.checked });
+                                  showQuickFeedback(
+                                    e.target.checked ? 'Audio Night Mode: ON' : 'Audio Night Mode: OFF'
+                                  );
+                                }}
+                                className="w-3.5 h-3.5 accent-purple-500 cursor-pointer"
+                              />
+                            </label>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-slate-300">Audio Sync</span>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateSettings?.({
+                                      audioDelayMs: Math.max(-500, (settings?.audioDelayMs || 0) - 50),
+                                    })
+                                  }
+                                  className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[11px] cursor-pointer"
+                                >
+                                  -50ms
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onUpdateSettings?.({ audioDelayMs: 0 })}
+                                  title="Click to reset audio sync"
+                                  className="w-14 text-center font-mono text-[11px] text-slate-200 hover:text-white cursor-pointer"
+                                >
+                                  {(settings?.audioDelayMs || 0) > 0 ? '+' : ''}
+                                  {settings?.audioDelayMs || 0}ms
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateSettings?.({
+                                      audioDelayMs: Math.min(2000, (settings?.audioDelayMs || 0) + 50),
+                                    })
+                                  }
+                                  className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[11px] cursor-pointer"
+                                >
+                                  +50ms
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
                     </div>
                   </div>
                 )}

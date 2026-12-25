@@ -8,6 +8,7 @@ import type {
   EmbeddedMpvInputEvent,
   EmbeddedMpvLoadRequest,
   EmbeddedMpvStateEvent,
+  EmbeddedMpvSubtitleStyle,
   PlaybackTrack,
 } from '../../src/shared/types/playback';
 import { buildMpvPipePath, detectMpvExecutable, type MpvSpawnFn } from './mpvPlayer';
@@ -750,7 +751,15 @@ export class EmbeddedMpvController {
           ]);
           return true;
         case 'addSubtitleFile':
-          await this.sendCommand(['sub-add', command.filePath, 'select']);
+          if (command.secondary) {
+            await this.sendCommand(['sub-add', command.filePath, 'auto']);
+            await this.sendCommand(['set_property', 'secondary-sid', 'auto']).catch(() => undefined);
+          } else {
+            await this.sendCommand(['sub-add', command.filePath, 'select']);
+          }
+          return true;
+        case 'setSubtitleStyle':
+          await this.applySubtitleStyle(command.style);
           return true;
         default:
           return false;
@@ -790,6 +799,29 @@ export class EmbeddedMpvController {
     } else {
       await this.sendCommand(['set_property', 'af', '']).catch(() => undefined);
     }
+  }
+
+  private async applySubtitleStyle(style: EmbeddedMpvSubtitleStyle): Promise<void> {
+    const fontSize = Math.max(20, Math.min(96, Math.round(style.fontSize || 48)));
+    const color = /^#[0-9a-f]{6}$/i.test(style.color) ? style.color : '#ffffff';
+    const bgHex = /^#[0-9a-f]{6}$/i.test(style.bgColor) ? style.bgColor.slice(1) : '000000';
+    const alphaByte = Math.max(0, Math.min(255, Math.round(((style.bgOpacity ?? 68) / 100) * 255)))
+      .toString(16)
+      .padStart(2, '0');
+    // MPV accepts #AARRGGBB for sub-back-color
+    const mpvBg = `#${alphaByte}${bgHex}`;
+    const borderSize = style.edge === 'outline' ? 2.6 : style.edge === 'raised' ? 1.5 : 0;
+    const shadowOff = style.edge === 'shadow' ? 2 : style.edge === 'raised' ? 1.5 : 0;
+    const subPos = style.position === 'top' ? 10 : style.position === 'raised' ? 84 : 96;
+
+    await Promise.allSettled([
+      this.sendCommand(['set_property', 'sub-font-size', fontSize]),
+      this.sendCommand(['set_property', 'sub-color', color]),
+      this.sendCommand(['set_property', 'sub-back-color', mpvBg]),
+      this.sendCommand(['set_property', 'sub-border-size', borderSize]),
+      this.sendCommand(['set_property', 'sub-shadow-offset', shadowOff]),
+      this.sendCommand(['set_property', 'sub-pos', subPos]),
+    ]);
   }
 
   public async dispose(): Promise<void> {

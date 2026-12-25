@@ -1,11 +1,15 @@
 import http from 'node:http';
+import zlib from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  cleanSubtitleSearchQuery,
   decodeSubtitleBytes,
   OpenSubtitlesService,
 } from '../electron/services/openSubtitlesService';
 import {
+  buildEmbeddedMpvSubtitleStyle,
   buildSubtitleCueStyle,
+  cleanSubtitleTitle,
   findActiveSubtitleText,
   matchPreferredTrack,
   normalizeLangCode,
@@ -143,5 +147,106 @@ with wrap
     const dl = await svc.download({ apiKey: 'test-key', fileId: 9001 });
     expect(dl.fileName).toBe('matrix.en.srt');
     expect(parseSubtitleCues(dl.text)[0].text).toBe('There is no spoon.');
+  });
+
+  it('cleans IPTV prefixes and searches/downloads free subtitles without any API key (plain & gzip)', async () => {
+    expect(cleanSubtitleSearchQuery('4K-TOP - Clayface (2026)')).toEqual({
+      title: 'Clayface',
+      year: '2026',
+      seasonNum: undefined,
+      episodeNum: undefined,
+    });
+    expect(cleanSubtitleTitle('4K-EN - Inception (2010)')).toBe('Inception (2010)');
+
+    const mpvStyle = buildEmbeddedMpvSubtitleStyle({
+      theme: 'blue',
+      surfaceTheme: 'liquid-glass',
+      uiFontSize: 'normal',
+      uiEffectsMode: 'full',
+      language: 'en',
+      streamFormat: 'auto',
+      epgFuzzyEnabled: true,
+      subtitleSize: 'xlarge',
+      subtitleColor: '#fde047',
+      subtitlePosition: 'top',
+      subtitleBgOpacity: 50,
+    });
+    expect(mpvStyle.fontSize).toBe(76);
+    expect(mpvStyle.position).toBe('top');
+    expect(mpvStyle.color).toBe('#fde047');
+
+    server = http.createServer((req, res) => {
+      const addr = server!.address() as { port: number };
+      const base = `http://127.0.0.1:${addr.port}`;
+      if (req.url?.startsWith('/catalog/movie/top/search=')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            metas: [{ id: 'tt1375666', imdb_id: 'tt1375666', name: 'Inception', releaseInfo: '2010' }],
+          })
+        );
+        return;
+      }
+      if (req.url === '/subtitles/movie/tt1375666.json') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            subtitles: [
+              { id: '101', lang: 'eng', url: `${base}/sub/en.srt` },
+              { id: '102', lang: 'ara', url: `${base}/sub/ar.srt.gz` },
+            ],
+          })
+        );
+        return;
+      }
+      if (req.url === '/sub/en.srt') {
+        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('1\n00:00:01,000 --> 00:00:03,000\nFree keyless English subtitle!\n');
+        return;
+      }
+      if (req.url === '/sub/ar.srt.gz') {
+        const gz = zlib.gzipSync(
+          Buffer.from('1\n00:00:02,000 --> 00:00:04,000\nترجمة عربية مجانية\n', 'utf8')
+        );
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+        res.end(gz);
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', () => resolve()));
+    const { port } = server.address() as { port: number };
+    const mockBase = `http://127.0.0.1:${port}`;
+
+    const svc = new OpenSubtitlesService({
+      cinemetaBaseUrl: mockBase,
+      freeSubsBaseUrl: mockBase,
+      legacyOsBaseUrl: mockBase,
+    });
+
+    // Zero API key -> automatically uses free keyless search!
+    const enHits = await svc.search({ query: '4K-EN - Inception (2010)', language: 'en' });
+    expect(enHits).toHaveLength(1);
+    expect(enHits[0].source).toBe('free');
+    expect(enHits[0].language).toBe('en');
+
+    const enDl = await svc.download({
+      fileId: enHits[0].fileId,
+      downloadUrl: enHits[0].downloadUrl,
+      fileName: enHits[0].fileName,
+    });
+    expect(parseSubtitleCues(enDl.text)[0].text).toBe('Free keyless English subtitle!');
+
+    // Gzipped Arabic subtitle also auto-decompresses without any API key
+    const arHits = await svc.search({ query: 'Inception', language: 'ar', provider: 'free' });
+    expect(arHits).toHaveLength(1);
+    const arDl = await svc.download({
+      fileId: arHits[0].fileId,
+      downloadUrl: arHits[0].downloadUrl,
+      fileName: arHits[0].fileName,
+    });
+    expect(parseSubtitleCues(arDl.text)[0].text).toBe('ترجمة عربية مجانية');
   });
 });

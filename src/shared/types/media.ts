@@ -184,6 +184,8 @@ export interface OpenSubtitleSearchResult {
   downloadCount: number;
   hearingImpaired: boolean;
   fps?: number;
+  downloadUrl?: string;
+  source?: 'free' | 'opensubtitles';
 }
 
 export interface TraktDeviceAuthStart {

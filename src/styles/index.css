@@ -326,6 +326,39 @@ select {
     max-width: calc(100vw - 32px);
     max-height: calc(100vh - 48px);
   }
+
+  /* Accessible single-row tablist with non-color-only border indicator */
+  .vtx-tablist {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  }
+
+  .vtx-tab {
+    position: relative;
+    flex: 1 0 auto;
+    white-space: nowrap;
+    padding: 0.5rem 0.75rem;
+    color: rgb(148, 163, 184);
+    transition: color 150ms ease;
+    cursor: pointer;
+  }
+
+  .vtx-tab:hover {
+    color: #ffffff;
+  }
+
+  .vtx-tab[aria-selected="true"] {
+    color: #ffffff;
+  }
+
+  .vtx-tab[aria-selected="true"]::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 0;
+    border-block-end: 2px solid var(--accent-primary);
+  }
 }
 
 dialog.vtx-dialog:modal {

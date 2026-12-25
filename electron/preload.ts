@@ -147,6 +147,7 @@ const CHANNELS: typeof MainIpcChannels = {
   SUBTITLES_OPEN_LOCAL_FILE: 'subtitles:open-local-file',
   SUBTITLES_SEARCH_ONLINE: 'subtitles:search-online',
   SUBTITLES_DOWNLOAD_ONLINE: 'subtitles:download-online',
+  SUBTITLES_APPLY_EMBEDDED_MPV: 'subtitles:apply-embedded-mpv',
 
   UPDATER_GET_STATUS: 'updater:get-status',
   UPDATER_CHECK: 'updater:check',
@@ -346,7 +347,8 @@ const vortixDesktopApi: VortixDesktopApi = {
   subtitles: {
     openLocalFile: () => ipcRenderer.invoke(CHANNELS.SUBTITLES_OPEN_LOCAL_FILE),
     searchOnline: (req) => ipcRenderer.invoke(CHANNELS.SUBTITLES_SEARCH_ONLINE, req),
-    downloadOnline: (fileId) => ipcRenderer.invoke(CHANNELS.SUBTITLES_DOWNLOAD_ONLINE, fileId),
+    downloadOnline: (req) => ipcRenderer.invoke(CHANNELS.SUBTITLES_DOWNLOAD_ONLINE, req),
+    applyToEmbeddedMpv: (req) => ipcRenderer.invoke(CHANNELS.SUBTITLES_APPLY_EMBEDDED_MPV, req),
   },
   updater: {
     getStatus: () => ipcRenderer.invoke(CHANNELS.UPDATER_GET_STATUS),

@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
@@ -1079,8 +1080,11 @@ export function registerIpcHandlers(services: BackendServices): void {
         query: string;
         language?: string;
         tmdbId?: number;
+        imdbId?: string;
+        kind?: 'vod' | 'series';
         seasonNum?: number;
         episodeNum?: number;
+        provider?: 'auto' | 'free' | 'opensubtitles';
       }
     ) => {
       const settings = await services.profileStore.getSettings();
@@ -1091,13 +1095,56 @@ export function registerIpcHandlers(services: BackendServices): void {
     }
   );
 
-  ipcMain.handle(IPC_CHANNELS.SUBTITLES_DOWNLOAD_ONLINE, async (_e, fileId: number) => {
-    const settings = await services.profileStore.getSettings();
-    return services.openSubtitles.download({
-      apiKey: settings.openSubtitlesApiKey || '',
-      fileId,
-    });
-  });
+  ipcMain.handle(
+    IPC_CHANNELS.SUBTITLES_DOWNLOAD_ONLINE,
+    async (
+      _e,
+      req:
+        | number
+        | {
+            fileId: number;
+            downloadUrl?: string;
+            fileName?: string;
+            source?: 'free' | 'opensubtitles';
+          }
+    ) => {
+      const settings = await services.profileStore.getSettings();
+      if (typeof req === 'number') {
+        return services.openSubtitles.download({
+          apiKey: settings.openSubtitlesApiKey || '',
+          fileId: req,
+        });
+      }
+      return services.openSubtitles.download({
+        apiKey: settings.openSubtitlesApiKey || '',
+        fileId: req.fileId,
+        downloadUrl: req.downloadUrl,
+        fileName: req.fileName,
+        source: req.source,
+      });
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.SUBTITLES_APPLY_EMBEDDED_MPV,
+    async (
+      _e,
+      req: { text: string; fileName?: string; slot?: 'primary' | 'secondary' }
+    ) => {
+      if (!req?.text || !services.embeddedMpv.isActive()) return false;
+      const subDir = path.join(os.tmpdir(), 'vortix-subs');
+      await fs.mkdir(subDir, { recursive: true });
+      const rawName = String(req.fileName || 'subtitle.srt').replace(/[<>:"/\\|?*\x00-\x1F]+/g, '_');
+      const ext = /\.(?:vtt|ass|ssa|srt)$/i.test(rawName) ? '' : '.srt';
+      const outPath = path.join(subDir, `${Date.now()}_${rawName.slice(0, 80)}${ext}`);
+      await fs.writeFile(outPath, `\uFEFF${req.text}`, 'utf8');
+      return services.embeddedMpv.control({
+        action: 'addSubtitleFile',
+        filePath: outPath,
+        secondary: req.slot === 'secondary',
+      });
+    }
+  );
 
   // In-App GitHub Auto-Updater
   ipcMain.handle(IPC_CHANNELS.UPDATER_GET_STATUS, () => services.updater.getStatus());
