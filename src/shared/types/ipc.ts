@@ -33,6 +33,7 @@ import type {
   DetectedPlayersResult,
   EmbeddedMpvBounds,
   EmbeddedMpvControlCommand,
+  EmbeddedMpvInputEvent,
   EmbeddedMpvLoadRequest,
   EmbeddedMpvStateEvent,
   ExternalControlRequest,
@@ -205,6 +206,7 @@ export interface VortixDesktopApi {
     control(command: EmbeddedMpvControlCommand): Promise<boolean>;
     getState(): Promise<EmbeddedMpvStateEvent>;
     onStateChanged(callback: (event: EmbeddedMpvStateEvent) => void): () => void;
+    onInput(callback: (event: EmbeddedMpvInputEvent) => void): () => void;
   };
   stalker: {
     authenticate(profile: PortalProfile): Promise<StalkerAuthResult>;

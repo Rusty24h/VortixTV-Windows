@@ -448,6 +448,11 @@ if (!singleInstanceLock) {
           mainWindow.webContents.send(IPC_CHANNELS.EMBEDDED_MPV_STATE_CHANGED, evt);
         }
       },
+      onInput: (evt) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send(IPC_CHANNELS.EMBEDDED_MPV_INPUT, evt);
+        }
+      },
     });
 
     catalogIndex = new CatalogIndexClient({

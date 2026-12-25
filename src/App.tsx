@@ -280,6 +280,7 @@ export const App: React.FC = () => {
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>('general');
   const [channelDrawerOpen, setChannelDrawerOpen] = useState(false);
   const [episodesDrawerOpen, setEpisodesDrawerOpen] = useState(false);
+  const [vodExitWatchNonce, setVodExitWatchNonce] = useState(0);
   const [playbackEndedNonce, setPlaybackEndedNonce] = useState(0);
   const [quickCleanKind, setQuickCleanKind] = useState<'live' | 'vod' | 'series' | null>(null);
   const [catalogPrefsRev, setCatalogPrefsRev] = useState(0);
@@ -1351,6 +1352,10 @@ export const App: React.FC = () => {
           drmMeta: media.drmMeta,
         };
         const wouldUseHtml5 = selectWebEngine(sourceInput) === 'html5';
+        const knownUnsupportedVodAudio = Boolean(
+          media.audioCodec &&
+            /\b(?:ac-?3|ec-?3|eac-?3|dts[ce+]?|truehd|mlp|dca)\b/i.test(media.audioCodec)
+        );
         const canUseBuiltInMpv =
           Boolean(detectedPlayersRef.current?.mpv.found) &&
           (settings.mpvWindowMode || 'embedded') === 'embedded';
@@ -1365,9 +1370,9 @@ export const App: React.FC = () => {
             title: media.title,
             resumeSec: media.kind === 'live' ? 0 : media.resumeSec,
           });
-        } else if (wouldUseHtml5 && canUseBuiltInMpv && !opts?.allowHtml5) {
-          // Never route VOD/Series (.mkv/.mp4) onto silent bare HTML5 <video> when built-in native MPV is ready;
-          // Live TV (.ts/.m3u8) stays on mpegts.js / hls.js + WASM Dolby audio bridge in Web mode.
+        } else if (wouldUseHtml5 && knownUnsupportedVodAudio && canUseBuiltInMpv && !opts?.allowHtml5) {
+          // Only route VODs whose audio codec is AC-3 / E-AC-3 / DTS / TrueHD straight to built-in native MPV;
+          // AAC/MP3/Opus and unknown VODs start in HTML5 (with automatic silent-audio handoff if AC-3/DTS is found).
           await controller.loadEmbeddedMpv(sourceInput);
         } else {
           await controller.load(sourceInput);
@@ -1914,6 +1919,7 @@ export const App: React.FC = () => {
         tmdbId: meta?.tmdbId,
         imdbId: meta?.imdbId,
         year: meta?.year || item.year,
+        audioCodec: meta?.audioCodec,
       };
       await startPlayback(mediaObj, playerOverride);
       sendTraktScrobble('start', mediaObj, 0);
@@ -2337,6 +2343,25 @@ export const App: React.FC = () => {
           { allowHtml5: true }
         );
       }}
+      onBack={
+        activeMedia &&
+        (activeMedia.kind === 'vod' ||
+          activeMedia.kind === 'series' ||
+          (activeTab === 'downloads' && offlineTheaterOpen))
+          ? () => {
+              sendTraktScrobble('stop');
+              void controller.stop().then(() => refreshProgress());
+              setActiveMedia(null);
+              setUnsupportedCodec(null);
+              setEpisodesDrawerOpen(false);
+              if (activeTab === 'downloads') {
+                setOfflineTheaterOpen(false);
+              } else {
+                setVodExitWatchNonce((n) => n + 1);
+              }
+            }
+          : undefined
+      }
       embeddedMpvOccluded={Boolean(
         settingsOpen ||
           commandPaletteOpen ||
@@ -2681,6 +2706,7 @@ export const App: React.FC = () => {
                 setActiveMedia(null);
                 setUnsupportedCodec(null);
               }}
+              exitWatchNonce={vodExitWatchNonce}
               onShowToast={showToast}
               onDownloadVod={(item) => void handleDownloadVod(item)}
               onDownloadEpisode={(s, ep) => void handleDownloadEpisode(s, ep)}

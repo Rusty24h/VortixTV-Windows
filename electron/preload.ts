@@ -3,6 +3,7 @@ import type { IpcRendererEvent } from 'electron';
 import type { VortixDesktopApi } from '../src/shared/types/ipc';
 import type { DvrRecordingRecord, VodDownloadRecord } from '../src/shared/types/media';
 import type {
+  EmbeddedMpvInputEvent,
   EmbeddedMpvStateEvent,
   ExternalPlaybackStateEvent,
 } from '../src/shared/types/playback';
@@ -47,6 +48,7 @@ const CHANNELS: typeof MainIpcChannels = {
   EMBEDDED_MPV_CONTROL: 'embedded-mpv:control',
   EMBEDDED_MPV_GET_STATE: 'embedded-mpv:get-state',
   EMBEDDED_MPV_STATE_CHANGED: 'embedded-mpv:state-changed',
+  EMBEDDED_MPV_INPUT: 'embedded-mpv:input',
 
   STALKER_AUTHENTICATE: 'stalker:authenticate',
   STALKER_GET_GENRES: 'stalker:get-genres',
@@ -211,6 +213,7 @@ const vortixDesktopApi: VortixDesktopApi = {
     control: (command) => ipcRenderer.invoke(CHANNELS.EMBEDDED_MPV_CONTROL, command),
     getState: () => ipcRenderer.invoke(CHANNELS.EMBEDDED_MPV_GET_STATE),
     onStateChanged: createPushSubscriber<EmbeddedMpvStateEvent>(CHANNELS.EMBEDDED_MPV_STATE_CHANGED),
+    onInput: createPushSubscriber<EmbeddedMpvInputEvent>(CHANNELS.EMBEDDED_MPV_INPUT),
   },
   stalker: {
     authenticate: (profile) => ipcRenderer.invoke(CHANNELS.STALKER_AUTHENTICATE, profile),

@@ -78,6 +78,7 @@ export interface ActivePlaybackMedia {
   sourceSeries?: CatalogItem;
   seriesSeasons?: SeriesSeason[];
   currentEpisode?: SeriesEpisode;
+  audioCodec?: string;
 }
 
 /**

@@ -173,6 +173,7 @@ export interface RichMediaMetadata {
   status?: string;
   tmdbUrl?: string;
   similarTitles?: string[];
+  audioCodec?: string;
 }
 
 export interface OpenSubtitleSearchResult {

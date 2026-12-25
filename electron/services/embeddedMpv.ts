@@ -5,6 +5,7 @@ import { screen, type BrowserWindow } from 'electron';
 import type {
   EmbeddedMpvBounds,
   EmbeddedMpvControlCommand,
+  EmbeddedMpvInputEvent,
   EmbeddedMpvLoadRequest,
   EmbeddedMpvStateEvent,
   PlaybackTrack,
@@ -15,6 +16,7 @@ import type { PlaybackProgressStore } from './progressStore';
 export interface EmbeddedMpvControllerOptions {
   progressStore?: PlaybackProgressStore;
   onStateChange?: (event: EmbeddedMpvStateEvent) => void;
+  onInput?: (event: EmbeddedMpvInputEvent) => void;
   spawnFn?: MpvSpawnFn;
   dipToScreenRect?: (win: BrowserWindow, rect: EmbeddedMpvBounds) => EmbeddedMpvBounds;
   getDisplayWorkAreaOrigin?: (win: BrowserWindow, dipRect: EmbeddedMpvBounds) => { x: number; y: number };
@@ -57,7 +59,6 @@ export function buildEmbeddedMpvArgs(opts: { pipePath: string }): string[] {
     '--osd-level=1',
     '--osd-font-size=32',
     '--input-default-bindings=no',
-    '--input-vo-keyboard=no',
     '--cursor-autohide=no',
     '--ytdl=no',
     '--vo=gpu',
@@ -140,6 +141,7 @@ function createInitialState(): EmbeddedMpvStateEvent {
 export class EmbeddedMpvController {
   private readonly progressStore?: PlaybackProgressStore;
   private readonly onStateChange?: (event: EmbeddedMpvStateEvent) => void;
+  private readonly onInput?: (event: EmbeddedMpvInputEvent) => void;
   private readonly spawnFn: MpvSpawnFn;
   private readonly dipToScreenRectFn: (
     win: BrowserWindow,
@@ -170,6 +172,9 @@ export class EmbeddedMpvController {
   private desiredVisible = false;
   private activeLoad = false;
   private mpvWindowFocused = false;
+  private lastMouseX = -9999;
+  private lastMouseY = -9999;
+  private lastMouseEmitAt = 0;
   private blurTimer: ReturnType<typeof setTimeout> | null = null;
   private lastPersistedAt = 0;
   private nextReqId = 100;
@@ -182,6 +187,7 @@ export class EmbeddedMpvController {
   constructor(opts: EmbeddedMpvControllerOptions = {}) {
     this.progressStore = opts.progressStore;
     this.onStateChange = opts.onStateChange;
+    this.onInput = opts.onInput;
     this.spawnFn =
       opts.spawnFn ??
       ((command, args, spawnOpts) =>
@@ -492,10 +498,42 @@ export class EmbeddedMpvController {
         'frame-drop-count',
         'speed',
         'focused',
+        'mouse-pos',
       ];
       observedProps.forEach((prop, idx) => {
         this.sendRaw(['observe_property', idx + 1, prop]);
       });
+
+      // Forward essential player keys & mouse clicks over Named Pipe IPC so fullscreen Esc / Back / Arrows / Space
+      // work immediately even when Windows OS focus is on the MPV video surface (zero Alt-Tab needed).
+      const keyBindings: Array<[string, string]> = [
+        ['ESC', 'Escape'],
+        ['BS', 'Backspace'],
+        ['SPACE', 'Space'],
+        ['LEFT', 'ArrowLeft'],
+        ['Shift+LEFT', 'Shift+ArrowLeft'],
+        ['RIGHT', 'ArrowRight'],
+        ['Shift+RIGHT', 'Shift+ArrowRight'],
+        ['f', 'f'],
+        ['F', 'f'],
+        ['a', 'a'],
+        ['A', 'a'],
+        ['c', 'c'],
+        ['C', 'c'],
+        ['e', 'e'],
+        ['E', 'e'],
+        ['g', 'g'],
+        ['G', 'g'],
+        ['[', '['],
+        [']', ']'],
+        ['b', 'b'],
+        ['B', 'b'],
+        ['MBTN_LEFT', 'Click'],
+        ['MBTN_LEFT_DBL', 'DblClick'],
+      ];
+      for (const [mpvKey, token] of keyBindings) {
+        this.sendRaw(['keybind', mpvKey, `script-message vortix-key ${token}`]);
+      }
 
       return detected.exePath;
     })();
@@ -840,10 +878,47 @@ export class EmbeddedMpvController {
     }
 
     const evt = String(msg.event || '');
+    if (evt === 'client-message' && Array.isArray(msg.args) && msg.args[0] === 'vortix-key') {
+      const token = String(msg.args[1] || '');
+      if (token === 'Click') {
+        this.onInput?.({ kind: 'click' });
+      } else if (token === 'DblClick') {
+        this.onInput?.({ kind: 'dblclick' });
+      } else if (token.startsWith('Shift+')) {
+        this.onInput?.({ kind: 'key', key: token.slice(6), shiftKey: true });
+      } else if (token) {
+        if (
+          (token === 'Escape' || token === 'Backspace') &&
+          this.parentWin &&
+          !this.parentWin.isDestroyed() &&
+          typeof this.parentWin.focus === 'function'
+        ) {
+          this.parentWin.focus();
+        }
+        this.onInput?.({ kind: 'key', key: token });
+      }
+      return;
+    }
+
     if (evt === 'property-change') {
       const name = String(msg.name || '');
       const data = msg.data;
       let changed = false;
+
+      if (name === 'mouse-pos' && data && typeof data === 'object') {
+        const mp = data as { x?: number; y?: number; hover?: boolean };
+        if (mp.hover && typeof mp.x === 'number' && typeof mp.y === 'number') {
+          const dist = Math.hypot(mp.x - this.lastMouseX, mp.y - this.lastMouseY);
+          const now = Date.now();
+          if (dist >= 6 && now - this.lastMouseEmitAt >= 100) {
+            this.lastMouseX = mp.x;
+            this.lastMouseY = mp.y;
+            this.lastMouseEmitAt = now;
+            this.onInput?.({ kind: 'mouse-move', x: mp.x, y: mp.y });
+          }
+        }
+        return;
+      }
 
       if (name === 'focused' && typeof data === 'boolean') {
         this.mpvWindowFocused = data;

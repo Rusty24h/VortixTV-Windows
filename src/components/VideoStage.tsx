@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  ArrowLeft,
   Bookmark,
   BookmarkPlus,
   Check,
@@ -75,6 +76,7 @@ interface VideoStageProps {
   detectedPlayers: DetectedPlayersResult | null;
   onFallbackToExternal: (player?: ExternalPlayerKind, opts?: { forceExternalWindow?: boolean }) => void;
   onSwitchToWeb?: () => void;
+  onBack?: () => void;
   embeddedMpvOccluded?: boolean;
   onStop: () => void;
   onReturnToLive?: () => void;
@@ -111,6 +113,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   detectedPlayers,
   onFallbackToExternal,
   onSwitchToWeb,
+  onBack,
   embeddedMpvOccluded = false,
   onStop,
   onReturnToLive,
@@ -625,6 +628,24 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         return;
       }
 
+      // F -> Toggle Fullscreen
+      if (key === 'f') {
+        e.preventDefault();
+        void toggleFullscreen();
+        return;
+      }
+
+      // Backspace -> Exit Fullscreen first, or Back out of VOD/Series Theater
+      if (e.key === 'Backspace') {
+        e.preventDefault();
+        if (document.fullscreenElement) {
+          void document.exitFullscreen().catch(() => undefined);
+        } else if (onBack) {
+          onBack();
+        }
+        return;
+      }
+
       // ArrowLeft / ArrowRight -> Skip -10s / +10s (Shift for +/-30s) on VOD, Series, Catch-Up, Offline & Time-Shift
       if (
         (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
@@ -733,6 +754,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     telemetry.positionSec,
     settings?.keymap,
     controller,
+    onBack,
   ]);
 
   // Wake fullscreen controls when window regains focus (e.g. clicking inside Embedded MPV canvas)
@@ -742,6 +764,85 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     window.addEventListener('focus', onWinFocus);
     return () => window.removeEventListener('focus', onWinFocus);
   }, [isFullscreen, isEmbeddedMpv]);
+
+  // Receive forwarded mouse movement, clicks & keyboard shortcuts directly from Embedded MPV IPC
+  // so fullscreen Escape / Back / Arrows / Space / Double-click & mouse wake ALWAYS work without Alt-Tab
+  useEffect(() => {
+    if (!isEmbeddedMpv || !media) return;
+    const unsub = getDesktopBridge()?.embeddedMpv?.onInput?.((evt) => {
+      if (evt.kind === 'mouse-move') {
+        if (document.fullscreenElement) {
+          setWakeNonce((n) => n + 1);
+        }
+        return;
+      }
+      if (evt.kind === 'click') {
+        if (document.fullscreenElement) {
+          setWakeNonce((n) => n + 1);
+        } else {
+          if (telemetry.paused) void controller.play();
+          else void controller.pause();
+        }
+        return;
+      }
+      if (evt.kind === 'dblclick') {
+        void toggleFullscreen();
+        return;
+      }
+      if (evt.kind === 'key') {
+        if (document.fullscreenElement) {
+          setWakeNonce((n) => n + 1);
+        }
+        if (evt.key === 'Escape' || evt.key === 'Backspace') {
+          if (document.fullscreenElement) {
+            void document.exitFullscreen().catch(() => undefined);
+          } else if (onBack) {
+            onBack();
+          }
+          return;
+        }
+        if (evt.key === 'f' || evt.key === 'F') {
+          void toggleFullscreen();
+          return;
+        }
+        if (evt.key === 'Space') {
+          if (telemetry.paused) {
+            void controller.play();
+            showQuickFeedback('Play');
+          } else {
+            void controller.pause();
+            showQuickFeedback('Paused');
+          }
+          return;
+        }
+        if (
+          (evt.key === 'ArrowLeft' || evt.key === 'ArrowRight') &&
+          (isVodOrSeries || !isLive || telemetry.durationSec > 10)
+        ) {
+          const stepSec = evt.shiftKey ? 30 : 10;
+          const delta = evt.key === 'ArrowRight' ? stepSec : -stepSec;
+          void controller.seekRelative(delta).then((targetSec) => {
+            showQuickFeedback(
+              `${delta > 0 ? '⏩ +' : '⏪ -'}${stepSec}s · ${formatTimeSec(targetSec)}`
+            );
+          });
+          return;
+        }
+        // Forward remaining single-key shortcuts (a, b, c, e, g, [, ]) cleanly to window
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: evt.key, bubbles: true }));
+      }
+    });
+    return () => unsub?.();
+  }, [
+    isEmbeddedMpv,
+    media,
+    isLive,
+    isVodOrSeries,
+    telemetry.paused,
+    telemetry.durationSec,
+    controller,
+    onBack,
+  ]);
 
   const handleStageMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!isFullscreen) return;
@@ -951,6 +1052,33 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         >
           <div className="min-w-0 pointer-events-auto">
             <div className="flex items-center gap-2">
+              {isFullscreen && onBack && (
+                <button
+                  type="button"
+                  data-fullscreen-back-btn="true"
+                  onClick={async () => {
+                    if (document.fullscreenElement) {
+                      await document.exitFullscreen().catch(() => undefined);
+                    }
+                    onBack();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-white/15 hover:bg-white/25 border border-white/20 text-white cursor-pointer shrink-0"
+                  title="Exit fullscreen and go back (Esc / Backspace)"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" /> Back
+                </button>
+              )}
+              {isFullscreen && !onBack && (
+                <button
+                  type="button"
+                  data-fullscreen-exit-btn="true"
+                  onClick={() => void document.exitFullscreen().catch(() => undefined)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-white/15 hover:bg-white/25 border border-white/20 text-white cursor-pointer shrink-0"
+                  title="Exit Fullscreen (Esc / F)"
+                >
+                  <Minimize className="w-3.5 h-3.5" /> Exit Fullscreen
+                </button>
+              )}
               {isArchive ? (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500 text-slate-950 uppercase tracking-wide shrink-0">
                   <RotateCcw className="w-2.5 h-2.5" /> CATCH-UP

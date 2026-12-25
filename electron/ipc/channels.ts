@@ -38,6 +38,7 @@ export const IPC_CHANNELS = {
   EMBEDDED_MPV_CONTROL: 'embedded-mpv:control',
   EMBEDDED_MPV_GET_STATE: 'embedded-mpv:get-state',
   EMBEDDED_MPV_STATE_CHANGED: 'embedded-mpv:state-changed',
+  EMBEDDED_MPV_INPUT: 'embedded-mpv:input',
 
   // Stalker / Ministra
   STALKER_AUTHENTICATE: 'stalker:authenticate',

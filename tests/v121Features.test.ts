@@ -144,9 +144,11 @@ describe('v1.2.1 Features — Embedded MPV, Smart Failover, EPG Presets, Mini-Pl
 
     const progressStore = new PlaybackProgressStore(dir);
     const states: string[] = [];
+    const inputEvents: unknown[] = [];
     const ctrl = new EmbeddedMpvController({
       progressStore,
       onStateChange: (ev) => states.push(ev.state),
+      onInput: (ev) => inputEvents.push(ev),
       dipToScreenRect: (_win, r) => r,
       spawnFn: () => {
         const fakeChild = new EventEmitter() as ChildProcess;
@@ -203,6 +205,21 @@ describe('v1.2.1 Features — Embedded MPV, Smart Failover, EPG Presets, Mini-Pl
     expect(
       receivedCommands.some((c) => c[0] === 'set_property' && c[1] === 'ontop' && c[2] === false)
     ).toBe(true);
+
+    // Fullscreen keybind & mouse-pos forwarding over Named Pipe IPC (zero Alt-Tab needed)
+    expect(
+      receivedCommands.some((c) => c[0] === 'keybind' && c[1] === 'ESC' && c[2] === 'script-message vortix-key Escape')
+    ).toBe(true);
+    const serverSock = activeServerSocket as net.Socket | null;
+    serverSock?.write(
+      `${JSON.stringify({ event: 'property-change', name: 'mouse-pos', data: { x: 420, y: 210, hover: true } })}\n`
+    );
+    serverSock?.write(
+      `${JSON.stringify({ event: 'client-message', args: ['vortix-key', 'Escape'] })}\n`
+    );
+    await new Promise((r) => setTimeout(r, 40));
+    expect(inputEvents).toContainEqual({ kind: 'mouse-move', x: 420, y: 210 });
+    expect(inputEvents).toContainEqual({ kind: 'key', key: 'Escape' });
     expect(states).toContain('playing');
   });
 
@@ -386,6 +403,7 @@ describe('v1.2.1 Features — Embedded MPV, Smart Failover, EPG Presets, Mini-Pl
             updatedAt: Date.now(),
           }),
           onStateChanged: () => () => undefined,
+          onInput: () => () => undefined,
         },
       },
       callbacks: {

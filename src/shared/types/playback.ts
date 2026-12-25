@@ -170,6 +170,12 @@ export type EmbeddedMpvControlCommand =
   | { action: 'setSubtitleTrack'; trackId: string | number | 'no' }
   | { action: 'addSubtitleFile'; filePath: string };
 
+export type EmbeddedMpvInputEvent =
+  | { kind: 'mouse-move'; x: number; y: number }
+  | { kind: 'click' }
+  | { kind: 'dblclick' }
+  | { kind: 'key'; key: string; shiftKey?: boolean };
+
 export interface EmbeddedMpvStateEvent {
   state: 'idle' | 'loading' | 'playing' | 'paused' | 'buffering' | 'ended' | 'error';
   mediaId?: string;

@@ -111,6 +111,7 @@ interface VodSeriesBrowserProps {
     seasons?: SeriesSeason[]
   ) => void;
   onExitWatch?: () => void;
+  exitWatchNonce?: number;
   onShowToast?: (msg: string) => void;
   onDownloadVod?: (item: CatalogItem) => void;
   onDownloadEpisode?: (series: CatalogItem, ep: SeriesEpisode) => void;
@@ -151,6 +152,7 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
   onPlayVod,
   onPlayEpisode,
   onExitWatch,
+  exitWatchNonce = 0,
   onShowToast,
   onDownloadVod,
   onDownloadEpisode,
@@ -280,6 +282,17 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
     onConsumedPendingSelection?.();
   }, [pendingSelection, mode, progressRecords, preferredPlayer, onPlayVod, onConsumedPendingSelection]);
 
+  // Allow parent (e.g. VideoStage fullscreen Back button or Embedded MPV Esc/Backspace) to step out of watch theater
+  const lastExitNonceRef = useRef(exitWatchNonce);
+  useEffect(() => {
+    if (exitWatchNonce !== lastExitNonceRef.current) {
+      lastExitNonceRef.current = exitWatchNonce;
+      if (viewState === 'watch') {
+        setViewState(selectedItem ? 'details' : 'browse');
+      }
+    }
+  }, [exitWatchNonce, viewState, selectedItem]);
+
   // Esc steps cleanly: Watch Theater -> Full-Screen Details -> Full-Screen Poster Grid
   useEffect(() => {
     if (viewState === 'browse') return;
@@ -339,6 +352,14 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
       }
 
       if (cancelled) return;
+      // Extract audio codec from Xtream get_vod_info (e.g. "eac3", "ac3", "dts", "aac") so HTML5 stays default for AAC
+      const infoObj = (portalInfo?.info as Record<string, unknown> | undefined) ?? undefined;
+      const audioObj = (infoObj?.audio as Record<string, unknown> | undefined) ?? undefined;
+      const portalAudioCodec =
+        (typeof audioObj?.codec_name === 'string' && audioObj.codec_name) ||
+        (typeof audioObj?.codec_long_name === 'string' && audioObj.codec_long_name) ||
+        '';
+
       const enriched = await bridge.metadata
         .enrich({
           kind: mode,
@@ -349,7 +370,19 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
         .catch(() => null);
 
       if (!cancelled) {
-        setRichMeta(enriched);
+        if (enriched) {
+          setRichMeta(portalAudioCodec ? { ...enriched, audioCodec: portalAudioCodec } : enriched);
+        } else if (portalAudioCodec) {
+          setRichMeta({
+            source: 'portal',
+            title: selectedItem.name,
+            genres: [],
+            cast: [],
+            audioCodec: portalAudioCodec,
+          });
+        } else {
+          setRichMeta(null);
+        }
       }
     };
 
