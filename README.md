@@ -27,7 +27,7 @@
   - [🎬 Playback, Dolby E-AC-3 Audio & External Players](#-playback-dolby-e-ac-3-audio--external-players)
   - [🍿 Full-Screen Cinema VOD & Binge Controls](#-full-screen-cinema-vod--binge-controls)
   - [📅 Smart EPG, Catch-Up, Scheduled DVR & Multi-View](#-smart-epg-catch-up-scheduled-dvr--multi-view)
-  - [👤 Netflix-Style Profiles, Avatars & VTX1 Sync](#-netflix-style-profiles-avatars--vtx1-sync)
+  - [👤 Profiles, Avatars & VTX1 Sync](#-profiles-avatars--vtx1-sync)
   - [🛠️ Desktop System Tools & Diagnostics](#️-desktop-system-tools--diagnostics)
 - [⬇️ Quick Start — Install on Windows (Recommended)](#️-quick-start--install-on-windows-recommended)
 - [💻 Run & Build from Source (Developers)](#-run--build-from-source-developers)
@@ -116,7 +116,7 @@ npm run fetch:mpv
 npm run dev
 ```
 
-### 4. Run Typecheck & Automated Tests (19 Suites / 57 Tests)
+### 4. Run Typecheck & Automated Tests (20 Suites / 61 Tests)
 ```powershell
 npm run typecheck
 npm test
@@ -181,6 +181,7 @@ VortixTV-Windows/
 │       ├── tmdbService.ts           # TMDB v3/v4 metadata & recommendations enrichment
 │       ├── traktService.ts          # Trakt.tv Device Auth & scrobbling
 │       ├── diagnosticsService.ts    # Speed benchmark, HTTP dead-channel prober & Favorites .m3u export
+│       ├── appUpdateService.ts      # Public GitHub Releases auto-updater & NSIS differential self-updater
 │       ├── profileStore.ts          # Persisted profiles, settings, favorites, history, scrypt PIN & JSON backups
 │       └── vtxSync.ts               # Tizen-compatible VTX1: sync encoder/decoder
 ├── src/
@@ -194,7 +195,7 @@ VortixTV-Windows/
 │   ├── i18n/                        # 43 localized languages with RTL support
 │   └── shared/types/                # Shared TypeScript contracts across Electron & renderer
 ├── scripts/fetch-mpv.mjs            # Helper to fetch official Windows x64 mpv.exe into resources/mpv/
-├── tests/                           # 19 Vitest suites (57 automated tests)
+├── tests/                           # 20 Vitest suites (61 automated tests)
 └── electron-builder.yml             # Windows x64 NSIS + Portable packaging & GitHub auto-updater config
 ```
 

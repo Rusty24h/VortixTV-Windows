@@ -222,7 +222,7 @@ dialog.vtx-dialog::backdrop {
   overscroll-behavior: contain;
 }
 
-/* Exact VortixTV Netflix-Style "Who's watching?" Full-Screen Profile Switcher */
+/* Exact VortixTV "Who's watching?" Full-Screen Profile Switcher */
 dialog#profile-picker-modal.profile-picker-backdrop {
   position: fixed;
   inset: 0;

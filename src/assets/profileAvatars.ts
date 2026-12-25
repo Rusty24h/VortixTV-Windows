@@ -17,7 +17,7 @@ function svgDataUri(svg: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
-// Netflix "The Classics" inspired crisp shaded geometric character avatars
+// "The Classics" crisp shaded geometric character avatars
 const CLASSIC_CRIMSON = svgDataUri(
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
     <defs>

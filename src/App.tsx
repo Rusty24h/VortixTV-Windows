@@ -2501,7 +2501,7 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* IPTVnator-style Floating Update Notification Card */}
+      {/* Floating Update Notification Card */}
       {updaterStatus &&
         (updaterStatus.state === 'available' || updaterStatus.state === 'downloaded') &&
         updaterStatus.availableVersion &&

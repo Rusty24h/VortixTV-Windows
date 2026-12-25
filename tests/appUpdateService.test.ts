@@ -50,7 +50,7 @@ class FakeElectronUpdater extends EventEmitter implements ElectronUpdaterLike {
   }
 }
 
-describe('IPTVnator-Style AppUpdateService', () => {
+describe('AppUpdateService', () => {
   it('compares semantic versions accurately', () => {
     expect(compareSemver('1.2.0', '1.1.0')).toBeGreaterThan(0);
     expect(compareSemver('v1.1.0', '1.1.0')).toBe(0);

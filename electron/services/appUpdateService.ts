@@ -139,7 +139,7 @@ export interface AppUpdateServiceOptions {
 }
 
 /**
- * IPTVnator-inspired Electron Auto-Update Service:
+ * Electron Auto-Update Service:
  * - Applies explicit GitHub feed configuration (`setFeedURL` + `channel='latest'` + `allowDowngrade=false`)
  *   before every check (including optional token for private GitHub repos).
  * - Uses `electron-updater` for installed Windows NSIS builds (`supportedSelfUpdate: true`),

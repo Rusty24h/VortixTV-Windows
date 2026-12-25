@@ -640,7 +640,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 fallbackIdx: pIdx,
                               })
                             }
-                            title="Change Profile Avatar (Netflix-style gallery)"
+                            title="Change Profile Avatar"
                             aria-label={`Change avatar for ${prof.name}`}
                             className="group relative w-10 h-10 rounded-[6px] overflow-hidden border border-white/20 hover:border-white shrink-0 cursor-pointer"
                           >
@@ -2043,7 +2043,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {activeTab === 'system' && (
               <div className="space-y-5 min-w-0">
-                {/* 1. In-App Auto-Updater (IPTVnator-style GitHub Releases + NSIS Self-Update) */}
+                {/* 1. In-App Auto-Updater (GitHub Releases + NSIS Self-Update) */}
                 <div className="p-4 rounded-xl border border-white/10 bg-white/5 space-y-3 min-w-0 overflow-hidden">
                   <div className="flex items-start justify-between gap-3 min-w-0">
                     <div className="min-w-0 flex-1">

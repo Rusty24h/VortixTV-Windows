@@ -51,7 +51,7 @@ export const AvatarPickerModal: React.FC<AvatarPickerModalProps> = ({
     >
       {open && (
         <div className="flex flex-col max-h-[84vh]">
-          {/* Netflix-style Top Header: Back + Edit Profile / Choose Icon + Current Avatar Preview */}
+          {/* Top Header: Back + Edit Profile / Choose Icon + Current Avatar Preview */}
           <div className="px-6 py-4 border-b border-white/10 flex items-center justify-between gap-4">
             <div className="flex items-center gap-3 min-w-0">
               <button
@@ -92,7 +92,7 @@ export const AvatarPickerModal: React.FC<AvatarPickerModalProps> = ({
             </div>
           </div>
 
-          {/* Netflix-style Categorized Avatar Rows */}
+          {/* Categorized Avatar Rows */}
           <div className="flex-1 overflow-y-auto vtx-scroll p-6 space-y-6">
             {AVATAR_COLLECTIONS.map((col) => (
               <section key={col.title} className="space-y-3">

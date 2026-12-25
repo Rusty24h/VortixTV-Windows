@@ -379,7 +379,7 @@ if (!singleInstanceLock) {
 
     mainWindow = createMainWindow();
 
-    // Forward-only startup update check matching IPTVnator (honors checkUpdatesOnStartup setting)
+    // Forward-only startup update check (honors checkUpdatesOnStartup setting)
     if (app.isPackaged && !process.argv.includes('--smoke-test')) {
       void appUpdateService.checkOnStartup().catch(() => undefined);
     }

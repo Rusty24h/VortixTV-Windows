@@ -196,7 +196,7 @@ async function waitForCdpTarget(port, timeoutMs = 20000) {
       shellCheck
     );
 
-    // 4. Exact Netflix-Sized "Who's Watching?" Profile Picker + Avatar Gallery
+    // 4. Full-Screen "Who's Watching?" Profile Picker + Avatar Gallery
     const pickerCheck = await cdp.eval(`(async () => {
       document.querySelector('header button[title="Profiles"]')?.click();
       await new Promise((r) => setTimeout(r, 200));
@@ -218,12 +218,12 @@ async function waitForCdpTarget(port, timeoutMs = 20000) {
       };
     })()`);
     record(
-      '04. Netflix-Sized Profile Picker & Keyboard Nav',
+      '04. Profile Picker & Keyboard Nav',
       pickerCheck.opened && pickerCheck.imgsLoaded && pickerCheck.manageFocused && pickerCheck.boxPx >= 110 && pickerCheck.boxPx <= 156,
       pickerCheck
     );
 
-    // 5. Netflix Avatar Gallery in Settings -> Profiles (switch & restore)
+    // 5. Profile Avatar Gallery in Settings -> Profiles (switch & restore)
     const avatarGalleryCheck = await cdp.eval(`(async () => {
       Array.from(document.querySelectorAll('button')).find((b) => /^Settings$/i.test((b.getAttribute('aria-label') || '').trim()))?.click();
       await new Promise((r) => setTimeout(r, 300));
@@ -244,7 +244,7 @@ async function waitForCdpTarget(port, timeoutMs = 20000) {
       };
     })()`);
     record(
-      '05. Netflix Avatar Gallery (3D Studio + Classics)',
+      '05. Profile Avatar Gallery (3D Studio + Classics)',
       avatarGalleryCheck.hasStudio && avatarGalleryCheck.hasClassics && avatarGalleryCheck.loadedCount >= 12,
       avatarGalleryCheck
     );
