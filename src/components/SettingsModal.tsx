@@ -2185,7 +2185,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </button>
                   </div>
 
-                  <div className="pt-2.5 border-t border-white/10 space-y-2.5">
+                  <div className="pt-2.5 border-t border-white/10">
                     <label className="flex items-center justify-between gap-2 text-xs text-slate-200 cursor-pointer">
                       <span>Check for updates automatically on startup</span>
                       <input
@@ -2197,23 +2197,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         className="w-4 h-4 accent-blue-500 cursor-pointer"
                       />
                     </label>
-
-                    <div className="space-y-1">
-                      <label className="text-[11px] font-medium text-slate-300 block">
-                        GitHub Token (Optional — only needed while repo is Private)
-                      </label>
-                      <input
-                        type="password"
-                        value={settings.githubUpdateToken || ''}
-                        onChange={(e) =>
-                          void onUpdateSettings({
-                            githubUpdateToken: e.target.value.trim() || undefined,
-                          })
-                        }
-                        placeholder="github_pat_... (leave empty for public repositories)"
-                        className="w-full px-3 py-1.5 rounded-lg text-xs font-mono bg-black/40 border border-white/15 text-white placeholder:text-slate-500"
-                      />
-                    </div>
                   </div>
                 </div>
 

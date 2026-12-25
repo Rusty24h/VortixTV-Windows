@@ -11,8 +11,6 @@ export interface UpdaterFeedOptions {
   provider: 'github';
   owner: string;
   repo: string;
-  private?: boolean;
-  token?: string;
 }
 
 export interface ElectronUpdaterLike {
@@ -83,17 +81,15 @@ export function compareSemver(a: string, b: string): number {
  * Strips giant HTTP header/cookie dumps from electron-updater errors into crisp,
  * single-line human-readable messages that never break UI layout.
  */
-export function sanitizeUpdaterError(err: unknown, hasToken = false): string {
+export function sanitizeUpdaterError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err || '');
   const compact = raw.replace(/\s+/g, ' ').trim();
 
   if (/\b404\b/.test(compact) || /releases\.atom/i.test(compact) || /No published versions/i.test(compact)) {
-    return hasToken
-      ? 'GitHub returned HTTP 404. Verify your GitHub token has read access to this repository.'
-      : 'Cannot access GitHub Releases (HTTP 404 — repository is private). Make the repo public or enter a GitHub token below.';
+    return 'GitHub Releases not reachable yet (HTTP 404). Automatic updates activate once the repository is public.';
   }
   if (/\b401\b|\b403\b|Unauthorized|Bad credentials/i.test(compact)) {
-    return 'GitHub authentication failed (HTTP 401/403). Check your GitHub token or rate limit.';
+    return 'GitHub temporarily rate-limited or rejected the update check (HTTP 403). Try again later.';
   }
   if (/ENOTFOUND|ECONNREFUSED|ETIMEDOUT|ERR_INTERNET_DISCONNECTED|fetch failed|network/i.test(compact)) {
     return 'Unable to reach GitHub Releases — please check your internet connection.';
@@ -138,7 +134,6 @@ export interface AppUpdateServiceOptions {
   env?: NodeJS.ProcessEnv;
   updater?: ElectronUpdaterLike | null;
   fetcher?: ReleaseFetcherLike;
-  getToken: () => Promise<string | undefined>;
   getCheckOnStartup: () => Promise<boolean>;
   onStatusChange: (status: AutoUpdateStatus) => void;
 }
@@ -158,7 +153,6 @@ export class AppUpdateService {
   private readonly fetcher: ReleaseFetcherLike;
   private status: AutoUpdateStatus;
   private checkInFlight: Promise<AutoUpdateStatus> | null = null;
-  private lastTokenUsed = false;
 
   constructor(private readonly options: AppUpdateServiceOptions) {
     this.currentVersion = normalizeVersion(options.currentVersion) || '1.0.0';
@@ -232,7 +226,7 @@ export class AppUpdateService {
       await this.updater.downloadUpdate();
       return { ok: true };
     } catch (err) {
-      const msg = sanitizeUpdaterError(err, this.lastTokenUsed);
+      const msg = sanitizeUpdaterError(err);
       this.publish({ state: 'error', message: msg });
       return { ok: false, error: msg };
     }
@@ -248,7 +242,7 @@ export class AppUpdateService {
     } catch (err) {
       this.publish({
         state: 'error',
-        message: sanitizeUpdaterError(err, this.lastTokenUsed),
+        message: sanitizeUpdaterError(err),
       });
       return false;
     }
@@ -312,27 +306,24 @@ export class AppUpdateService {
       this.publish({
         state: 'error',
         checkedAt: Date.now(),
-        message: sanitizeUpdaterError(err, this.lastTokenUsed),
+        message: sanitizeUpdaterError(err),
       });
     });
   }
 
   private async runCheck(): Promise<AutoUpdateStatus> {
-    const token = String((await this.options.getToken().catch(() => '')) || '').trim();
-    this.lastTokenUsed = Boolean(token);
-
     this.publish({
       state: 'checking',
       message: 'Checking GitHub Releases…',
     });
 
     try {
-      // 1. Check GitHub Releases REST API first (fast, returns clean release notes, works for Portable & private+token)
-      const latest = await this.fetchLatestGitHubRelease(token || undefined);
+      // 1. Check GitHub Releases REST API first (fast, returns clean release notes, works for Portable too)
+      const latest = await this.fetchLatestGitHubRelease();
 
       // 2. If NSIS self-update is supported and GitHub found a newer release (or to drive native differential download)
       if (this.updater) {
-        this.applyFeedConfig(this.updater, token || undefined);
+        this.applyFeedConfig(this.updater);
         if (latest && compareSemver(latest.version, this.currentVersion) <= 0) {
           this.publish({
             state: 'not-available',
@@ -389,29 +380,24 @@ export class AppUpdateService {
       this.publish({
         state: 'error',
         checkedAt: Date.now(),
-        message: sanitizeUpdaterError(err, this.lastTokenUsed),
+        message: sanitizeUpdaterError(err),
       });
       return this.getStatus();
     }
   }
 
-  private applyFeedConfig(updater: ElectronUpdaterLike, token?: string): void {
-    const feed: UpdaterFeedOptions = {
+  private applyFeedConfig(updater: ElectronUpdaterLike): void {
+    updater.setFeedURL({
       provider: 'github',
       owner: VORTIX_GITHUB_OWNER,
       repo: VORTIX_GITHUB_REPO,
-    };
-    if (token) {
-      feed.private = true;
-      feed.token = token;
-    }
-    updater.setFeedURL(feed);
+    });
     updater.allowPrerelease = false;
     updater.channel = 'latest';
     updater.allowDowngrade = false;
   }
 
-  private async fetchLatestGitHubRelease(token?: string): Promise<{
+  private async fetchLatestGitHubRelease(): Promise<{
     version: string;
     name: string;
     body: string;
@@ -421,9 +407,6 @@ export class AppUpdateService {
       Accept: 'application/vnd.github+json',
       'User-Agent': `VortixTV-Windows/${this.currentVersion}`,
     };
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
-    }
 
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 10_000);

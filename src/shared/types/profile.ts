@@ -143,7 +143,6 @@ export interface AppSettings {
   lastBackupAt?: number;
   keymap?: Partial<AppKeymap>;
   checkUpdatesOnStartup?: boolean;
-  githubUpdateToken?: string;
 }
 
 export interface PortalAccountStatus {

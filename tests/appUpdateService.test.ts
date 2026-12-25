@@ -61,32 +61,30 @@ describe('IPTVnator-Style AppUpdateService', () => {
   it('sanitizes giant electron-updater 404 header/cookie dumps into clean single-line messages', () => {
     const rawDump =
       'HttpError: 404 "method: GET url: https://github.com/Rusty24h/VortixTV-Windows/releases.atom\\nPlease double check that your authentication token is correct. Headers: {\\"set-cookie\\": [\\"_gh_sess=secret123\\"]}"';
-    const cleanNoToken = sanitizeUpdaterError(new Error(rawDump), false);
-    expect(cleanNoToken).not.toContain('_gh_sess');
-    expect(cleanNoToken).not.toContain('Headers:');
-    expect(cleanNoToken).toContain('HTTP 404');
-    expect(cleanNoToken).toContain('private');
-
-    const cleanWithToken = sanitizeUpdaterError(new Error(rawDump), true);
-    expect(cleanWithToken).toContain('token');
-    expect(cleanWithToken).not.toContain('_gh_sess');
+    const clean = sanitizeUpdaterError(new Error(rawDump));
+    expect(clean).not.toContain('_gh_sess');
+    expect(clean).not.toContain('Headers:');
+    expect(clean).toContain('HTTP 404');
+    expect(clean).toContain('public');
   });
 
-  it('checks GitHub Releases API cleanly for Portable builds (available, up-to-date, and private 404)', async () => {
+  it('checks GitHub Releases API cleanly for Portable builds (available, up-to-date, and 404)', async () => {
     const emitted: AutoUpdateStatus[] = [];
-    const fetcher = vi.fn(async (_url: string, init?: { headers?: Record<string, string> }) => {
-      if (!init?.headers?.Authorization) {
+    let mode: '404' | 'newer' | 'same' = '404';
+    const fetcher = vi.fn(async () => {
+      if (mode === '404') {
         return { ok: false, status: 404, statusText: 'Not Found', json: async () => ({}) };
       }
+      const tag = mode === 'newer' ? 'v1.2.0' : 'v1.1.0';
       return {
         ok: true,
         status: 200,
         json: async () => [
           {
-            tag_name: 'v1.2.0',
-            name: 'VortixTV v1.2.0',
+            tag_name: tag,
+            name: `VortixTV ${tag}`,
             body: '## Highlights\n- New features',
-            html_url: 'https://github.com/Rusty24h/VortixTV-Windows/releases/tag/v1.2.0',
+            html_url: `https://github.com/Rusty24h/VortixTV-Windows/releases/tag/${tag}`,
             draft: false,
             prerelease: false,
           },
@@ -94,27 +92,27 @@ describe('IPTVnator-Style AppUpdateService', () => {
       };
     });
 
-    let token: string | undefined;
     const svc = new AppUpdateService({
       currentVersion: '1.1.0',
       isPackaged: true,
       platform: 'win32',
       env: { PORTABLE_EXECUTABLE_DIR: 'C:\\Portable' },
       fetcher,
-      getToken: async () => token,
       getCheckOnStartup: async () => true,
       onStatusChange: (s) => emitted.push(s),
     });
 
     expect(svc.getStatus().supportedSelfUpdate).toBe(false);
 
-    // Without token on private repo -> clean sanitized error (no raw headers)
     const errRes = await svc.checkForUpdates();
     expect(errRes.state).toBe('error');
     expect(errRes.message).toContain('HTTP 404');
 
-    // With token -> finds v1.2.0 + release notes + GitHub tag URL
-    token = 'ghp_test_token';
+    mode = 'same';
+    const sameRes = await svc.checkForUpdates();
+    expect(sameRes.state).toBe('not-available');
+
+    mode = 'newer';
     const okRes = await svc.checkForUpdates();
     expect(okRes.state).toBe('available');
     expect(okRes.availableVersion).toBe('1.2.0');
@@ -149,7 +147,6 @@ describe('IPTVnator-Style AppUpdateService', () => {
       env: {},
       updater: fakeUpdater,
       fetcher,
-      getToken: async () => 'ghp_private_ok',
       getCheckOnStartup: async () => true,
       onStatusChange: (s) => statuses.push(s),
     });
@@ -160,8 +157,6 @@ describe('IPTVnator-Style AppUpdateService', () => {
       provider: 'github',
       owner: 'Rusty24h',
       repo: 'VortixTV-Windows',
-      private: true,
-      token: 'ghp_private_ok',
     });
     expect(fakeUpdater.channel).toBe('latest');
     expect(fakeUpdater.allowDowngrade).toBe(false);

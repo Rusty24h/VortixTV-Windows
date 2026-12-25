@@ -340,7 +340,6 @@ if (!singleInstanceLock) {
       isPackaged: app.isPackaged,
       resourcesPath: process.resourcesPath,
       updater: autoUpdater as unknown as ElectronUpdaterLike,
-      getToken: async () => (await profileStore.getSettings()).githubUpdateToken,
       getCheckOnStartup: async () =>
         (await profileStore.getSettings()).checkUpdatesOnStartup !== false,
       onStatusChange: (status) => {
