@@ -273,14 +273,14 @@ async function waitForCdpTarget(port, timeoutMs = 20000) {
       document.querySelector('button[aria-label="Close Settings"]')?.click();
       await new Promise((r) => setTimeout(r, 200));
       return {
-        hasStudio: /3D Studio Characters/i.test(txt),
-        hasClassics: /The Classics/i.test(txt),
+        hasHeroes: /Originals & Heroes/i.test(txt),
+        hasAnimals: /Animal Friends/i.test(txt),
         loadedCount: imgs.filter((i) => i.complete && i.naturalWidth > 0).length,
       };
     })()`);
     record(
-      '05. Profile Avatar Gallery (3D Studio + Classics)',
-      avatarGalleryCheck.hasStudio && avatarGalleryCheck.hasClassics && avatarGalleryCheck.loadedCount >= 12,
+      '05. Profile Avatar Gallery (22 High-DPI 3D Studio Avatars)',
+      avatarGalleryCheck.hasHeroes && avatarGalleryCheck.hasAnimals && avatarGalleryCheck.loadedCount >= 22,
       avatarGalleryCheck
     );
 

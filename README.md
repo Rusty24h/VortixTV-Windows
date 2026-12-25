@@ -68,7 +68,7 @@
 
 ### 👤 Profiles, Avatars & VTX1 Sync
 - **Full-Screen "Who's watching?" Picker:** Keyboard & mouse navigable profile switcher with `ACTIVE` & provider badges (`STALKER`/`XTREAM`/`M3U`) and optional launch-on-startup mode.
-- **Categorized Avatar Gallery:** Choose from **3D Studio Characters** (`Astronaut`, `Cyber Bot`, `Cinema Panda`, `Baby Dragon`) and **The Classics** (`Crimson`, `Cobalt`, `Cool Shades`, `Neon Visor`, `Emerald`, `Cinema Star`, `Shadow Ninja`, `Kids Rainbow`) directly inside **Settings → Profiles**.
+- **3D Studio Avatar Gallery:** Choose from **22 high-DPI 3D studio character portraits** (*Originals & Heroes*: `Bot`, `Panda`, `Ghost`, `Alien`, `Ninja`, `Knight`, `Wizard` · *Animal Friends*: `Fox`, `Cat`, `Shiba`, `Owl`, `Wolf`, `Tiger`, `Lion`, `Koala`, `Penguin`, `Raccoon`, `Bunny`, `Bear`, `Corgi`, `Sloth`, `Frog`) directly inside **Settings → Profiles**.
 - **Tizen-Compatible `VTX1:` Sync Codes:** Import/export profiles, favorites, and themes seamlessly between VortixTV on Samsung Tizen TVs and VortixTV for Windows.
 - **Liquid Glass, Classic Dark & Black OLED Themes + UI Scale:** Visual theme selector cards, 7 VortixTV accent palettes, native **UI Scale (`85%–150%`)**, text size & cover density controls, **Show titles under covers** toggle, **Lite Effects** & **Reduce Motion**, **43 localized languages** with automatic RTL support, and adult / 18+ categories locked by default with `scrypt`-hashed **Parental PIN (`0000`)**.
 

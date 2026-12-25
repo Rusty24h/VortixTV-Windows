@@ -2458,7 +2458,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 Profile Avatar: {getProfileAvatar(avatarIdxInput).label}
                               </div>
                               <div className="text-[11px] text-slate-400">
-                                {PROFILE_AVATARS.length} studio &amp; classic icons available
+                                {PROFILE_AVATARS.length} high-DPI 3D studio avatars available
                               </div>
                             </div>
                           </div>
