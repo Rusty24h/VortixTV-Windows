@@ -12,7 +12,7 @@ interface PersistedProgressFile {
  */
 export class PlaybackProgressStore {
   private readonly filePath: string;
-  private loaded = false;
+  private loadPromise: Promise<void> | null = null;
   private records = new Map<string, PlaybackProgressRecord>();
   private writeChain: Promise<void> = Promise.resolve();
 
@@ -20,22 +20,25 @@ export class PlaybackProgressStore {
     this.filePath = path.join(userDataDir, 'playback-progress.json');
   }
 
-  private async ensureLoaded(): Promise<void> {
-    if (this.loaded) return;
-    this.loaded = true;
-    try {
-      const raw = await fs.readFile(this.filePath, 'utf8');
-      const parsed = JSON.parse(raw) as Partial<PersistedProgressFile>;
-      if (parsed?.records && typeof parsed.records === 'object') {
-        for (const [k, rec] of Object.entries(parsed.records)) {
-          if (rec && typeof rec.mediaId === 'string') {
-            this.records.set(k, rec);
+  private ensureLoaded(): Promise<void> {
+    if (!this.loadPromise) {
+      this.loadPromise = (async () => {
+        try {
+          const raw = await fs.readFile(this.filePath, 'utf8');
+          const parsed = JSON.parse(raw) as Partial<PersistedProgressFile>;
+          if (parsed?.records && typeof parsed.records === 'object') {
+            for (const [k, rec] of Object.entries(parsed.records)) {
+              if (rec && typeof rec.mediaId === 'string') {
+                this.records.set(k, rec);
+              }
+            }
           }
+        } catch {
+          // File not created yet
         }
-      }
-    } catch {
-      // File not created yet
+      })();
     }
+    return this.loadPromise;
   }
 
   private persist(): Promise<void> {

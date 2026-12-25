@@ -623,23 +623,25 @@ async function waitForCdpTarget(port, timeoutMs = 20000) {
       await new Promise((r) => setTimeout(r, 250));
       const hasHistView = /Watch History|History/i.test(document.body.innerText);
 
-      // Ctrl+K Command Palette search
+      // Ctrl+K Global Search with dedicated All / Live TV / Movies / Series tabs
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
       await new Promise((r) => setTimeout(r, 200));
-      const inp = document.querySelector('dialog[open] input');
+      const palDlg = document.querySelector('dialog[aria-labelledby="command-palette-title"][open]');
+      const scopeTabCount = palDlg?.querySelectorAll('[role="tab"]').length || 0;
+      const inp = palDlg?.querySelector('#vtx-cmd-search');
       const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
       setter.call(inp, 'Sky Sport');
       inp.dispatchEvent(new Event('input', { bubbles: true }));
       await new Promise((r) => setTimeout(r, 450));
-      const paletteHits = document.querySelectorAll('dialog[aria-labelledby="command-palette-title"][open] .vtx-scroll button').length;
+      const paletteHits = palDlg?.querySelectorAll('[role="tabpanel"] button').length || 0;
       document.querySelector('button[aria-label="Close command palette"]')?.click();
       await new Promise((r) => setTimeout(r, 200));
 
-      return { hasMultiView, hasFavView, hasHistView, paletteHits };
+      return { hasMultiView, hasFavView, hasHistView, paletteHits, scopeTabCount };
     })()`);
     record(
-      '15. Multi-View (M), Favorites, History & Ctrl+K 300k Search',
-      viewsCheck.hasMultiView && viewsCheck.hasFavView && viewsCheck.hasHistView && viewsCheck.paletteHits >= 5,
+      '15. Multi-View (M), Favorites, History & Ctrl+K 4-Tab Search',
+      viewsCheck.hasMultiView && viewsCheck.hasFavView && viewsCheck.hasHistView && viewsCheck.paletteHits >= 5 && viewsCheck.scopeTabCount === 4,
       viewsCheck
     );
 

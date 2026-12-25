@@ -115,6 +115,16 @@ describe('Group 5 — System Tools, Backups, M3U Export, Clock/Keymap & Network 
         expect(restoredSettings.theme).toBe('cyan');
         expect(restoredSettings.clockFormat).toBe('12h');
         expect(restoredSettings.startupMode).toBe('profile-picker');
+
+        // Verify cold-boot concurrent Promise.all([listProfiles, getSettings]) has no race condition
+        const coldStore = new ProfileStore(tmpDirB);
+        const [coldProfs, coldSettings] = await Promise.all([
+          coldStore.listProfiles(),
+          coldStore.getSettings(),
+        ]);
+        expect(coldProfs.profiles).toHaveLength(1);
+        expect(coldSettings.theme).toBe('cyan');
+        expect(coldSettings.clockFormat).toBe('12h');
       } finally {
         await fs.rm(tmpDirB, { recursive: true, force: true });
       }

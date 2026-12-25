@@ -90,7 +90,7 @@ export class DvrRecorderService {
   private readonly defaultDir: string;
   private readonly onStateChange?: (recordings: DvrRecordingRecord[]) => void;
 
-  private loaded = false;
+  private loadPromise: Promise<void> | null = null;
   private records: DvrRecordingRecord[] = [];
   private readonly active = new Map<string, ActiveCapture>();
 
@@ -100,21 +100,24 @@ export class DvrRecorderService {
     this.onStateChange = opts.onStateChange;
   }
 
-  private async ensureLoaded(): Promise<void> {
-    if (this.loaded) return;
-    this.loaded = true;
-    try {
-      const raw = await fsp.readFile(this.storePath, 'utf8');
-      const parsed = JSON.parse(raw) as DvrRecordingRecord[];
-      if (Array.isArray(parsed)) {
-        // Any recording left in 'recording' state from an abrupt crash becomes 'stopped'
-        this.records = parsed.map((r) =>
-          r.status === 'recording' ? { ...r, status: 'stopped', endedAt: r.endedAt || Date.now() } : r
-        );
-      }
-    } catch {
-      this.records = [];
+  private ensureLoaded(): Promise<void> {
+    if (!this.loadPromise) {
+      this.loadPromise = (async () => {
+        try {
+          const raw = await fsp.readFile(this.storePath, 'utf8');
+          const parsed = JSON.parse(raw) as DvrRecordingRecord[];
+          if (Array.isArray(parsed)) {
+            // Any recording left in 'recording' state from an abrupt crash becomes 'stopped'
+            this.records = parsed.map((r) =>
+              r.status === 'recording' ? { ...r, status: 'stopped', endedAt: r.endedAt || Date.now() } : r
+            );
+          }
+        } catch {
+          this.records = [];
+        }
+      })();
     }
+    return this.loadPromise;
   }
 
   private async persist(): Promise<void> {

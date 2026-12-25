@@ -49,7 +49,7 @@ export class VodDownloaderService {
   private readonly maxConcurrent: number;
   private readonly onStateChange?: (downloads: VodDownloadRecord[]) => void;
 
-  private loaded = false;
+  private loadPromise: Promise<void> | null = null;
   private records: VodDownloadRecord[] = [];
   private readonly active = new Map<string, ActiveDownloadHandle>();
 
@@ -60,21 +60,24 @@ export class VodDownloaderService {
     this.onStateChange = opts.onStateChange;
   }
 
-  private async ensureLoaded(): Promise<void> {
-    if (this.loaded) return;
-    this.loaded = true;
-    try {
-      const raw = await fsp.readFile(this.storePath, 'utf8');
-      const parsed = JSON.parse(raw) as VodDownloadRecord[];
-      if (Array.isArray(parsed)) {
-        // Any download that was in-flight when app exited comes back paused (resumable!)
-        this.records = parsed.map((r) =>
-          r.status === 'downloading' ? { ...r, status: 'paused', speedBps: 0 } : r
-        );
-      }
-    } catch {
-      this.records = [];
+  private ensureLoaded(): Promise<void> {
+    if (!this.loadPromise) {
+      this.loadPromise = (async () => {
+        try {
+          const raw = await fsp.readFile(this.storePath, 'utf8');
+          const parsed = JSON.parse(raw) as VodDownloadRecord[];
+          if (Array.isArray(parsed)) {
+            // Any download that was in-flight when app exited comes back paused (resumable!)
+            this.records = parsed.map((r) =>
+              r.status === 'downloading' ? { ...r, status: 'paused', speedBps: 0 } : r
+            );
+          }
+        } catch {
+          this.records = [];
+        }
+      })();
     }
+    return this.loadPromise;
   }
 
   private async persist(): Promise<void> {

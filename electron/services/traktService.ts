@@ -123,7 +123,7 @@ export class TraktService {
 
   public async pollDeviceAuth(
     clientId: string,
-    clientSecret: string,
+    clientSecret: string | undefined,
     deviceCode: string
   ): Promise<
     TraktDeviceAuthPollResult & {
@@ -131,15 +131,21 @@ export class TraktService {
       refreshToken?: string;
     }
   > {
+    const cleanSecret = String(clientSecret || '').trim();
+    const tokenBody: Record<string, unknown> = {
+      code: deviceCode,
+      client_id: clientId.trim(),
+    };
+    // New Trakt developer apps use PKCE and are not issued a client_secret;
+    // omitting client_secret completely is required for those apps.
+    if (cleanSecret) {
+      tokenBody.client_secret = cleanSecret;
+    }
     const { status, data } = await this.request(
       'POST',
       '/oauth/device/token',
       { clientId },
-      {
-        code: deviceCode,
-        client_id: clientId.trim(),
-        client_secret: clientSecret.trim(),
-      }
+      tokenBody
     );
 
     if (status === 400) return { status: 'pending' };
@@ -214,7 +220,7 @@ export class TraktService {
     const body = {
       ...this.buildTraktMediaPayload(media),
       progress: clamped,
-      app_version: '1.0.0',
+      app_version: '1.1.1',
     };
     const { status } = await this.request('POST', `/scrobble/${action}`, creds, body);
     return { ok: status >= 200 && status < 300, status };

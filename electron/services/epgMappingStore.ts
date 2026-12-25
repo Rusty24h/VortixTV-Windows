@@ -18,29 +18,32 @@ function makeCompositeKey(channelKey: string, profileId?: string): string {
  */
 export class EpgMappingStore {
   private readonly filePath: string;
-  private loaded = false;
+  private loadPromise: Promise<void> | null = null;
   private mappings = new Map<string, EpgChannelMapping>();
 
   constructor(userDataDir: string) {
     this.filePath = path.join(userDataDir, 'epg-mappings.json');
   }
 
-  private async ensureLoaded(): Promise<void> {
-    if (this.loaded) return;
-    this.loaded = true;
-    try {
-      const raw = await fs.readFile(this.filePath, 'utf8');
-      const parsed = JSON.parse(raw) as Partial<PersistedMappingFile>;
-      if (parsed && parsed.mappings && typeof parsed.mappings === 'object') {
-        for (const [k, entry] of Object.entries(parsed.mappings)) {
-          if (entry && entry.channelKey && entry.epgChannelId) {
-            this.mappings.set(k, entry);
+  private ensureLoaded(): Promise<void> {
+    if (!this.loadPromise) {
+      this.loadPromise = (async () => {
+        try {
+          const raw = await fs.readFile(this.filePath, 'utf8');
+          const parsed = JSON.parse(raw) as Partial<PersistedMappingFile>;
+          if (parsed && parsed.mappings && typeof parsed.mappings === 'object') {
+            for (const [k, entry] of Object.entries(parsed.mappings)) {
+              if (entry && entry.channelKey && entry.epgChannelId) {
+                this.mappings.set(k, entry);
+              }
+            }
           }
+        } catch {
+          // file does not exist yet or is empty
         }
-      }
-    } catch {
-      // file does not exist yet or is empty
+      })();
     }
+    return this.loadPromise;
   }
 
   private async persist(): Promise<void> {

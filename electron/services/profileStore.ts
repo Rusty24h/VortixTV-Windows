@@ -94,7 +94,7 @@ const VALID_SURFACES = new Set<SurfaceTheme>(['liquid-glass', 'classic-dark']);
 
 export class ProfileStore {
   private readonly filePath: string;
-  private loaded = false;
+  private loadPromise: Promise<void> | null = null;
   private state: PersistedAppState = {
     version: 1,
     profiles: [],
@@ -109,28 +109,31 @@ export class ProfileStore {
     this.filePath = path.join(userDataDir, 'vortix-state.json');
   }
 
-  private async ensureLoaded(): Promise<void> {
-    if (this.loaded) return;
-    this.loaded = true;
-    try {
-      const raw = await fs.readFile(this.filePath, 'utf8');
-      const parsed = JSON.parse(raw) as Partial<PersistedAppState>;
-      if (parsed && typeof parsed === 'object') {
-        this.state = {
-          version: 1,
-          profiles: Array.isArray(parsed.profiles) ? parsed.profiles : [],
-          activeProfileId: String(parsed.activeProfileId || ''),
-          settings: { ...DEFAULT_SETTINGS, ...(parsed.settings || {}) },
-          storage: parsed.storage && typeof parsed.storage === 'object' ? parsed.storage : {},
-          favorites: Array.isArray(parsed.favorites) ? parsed.favorites : [],
-          history: Array.isArray(parsed.history) ? parsed.history : [],
-          parentalPinHash:
-            typeof parsed.parentalPinHash === 'string' ? parsed.parentalPinHash : undefined,
-        };
-      }
-    } catch {
-      // first launch
+  private ensureLoaded(): Promise<void> {
+    if (!this.loadPromise) {
+      this.loadPromise = (async () => {
+        try {
+          const raw = await fs.readFile(this.filePath, 'utf8');
+          const parsed = JSON.parse(raw) as Partial<PersistedAppState>;
+          if (parsed && typeof parsed === 'object') {
+            this.state = {
+              version: 1,
+              profiles: Array.isArray(parsed.profiles) ? parsed.profiles : [],
+              activeProfileId: String(parsed.activeProfileId || ''),
+              settings: { ...DEFAULT_SETTINGS, ...(parsed.settings || {}) },
+              storage: parsed.storage && typeof parsed.storage === 'object' ? parsed.storage : {},
+              favorites: Array.isArray(parsed.favorites) ? parsed.favorites : [],
+              history: Array.isArray(parsed.history) ? parsed.history : [],
+              parentalPinHash:
+                typeof parsed.parentalPinHash === 'string' ? parsed.parentalPinHash : undefined,
+            };
+          }
+        } catch {
+          // first launch
+        }
+      })();
     }
+    return this.loadPromise;
   }
 
   private async persist(): Promise<void> {

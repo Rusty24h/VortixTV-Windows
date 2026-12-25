@@ -470,8 +470,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const bridge = getDesktopBridge();
     const cid = traktClientIdInput.trim();
     const csec = traktClientSecretInput.trim();
-    if (!bridge || !cid || !csec) {
-      setTraktStatus('Enter both your Trakt Client ID and Client Secret first.');
+    if (!bridge || !cid) {
+      setTraktStatus('Enter your Trakt Client ID first.');
       return;
     }
     setTraktStatus('Requesting Trakt activation code…');
@@ -483,7 +483,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const intervalMs = Math.max(4000, (started.interval || 5) * 1000);
       traktPollTimerRef.current = setInterval(() => {
         void bridge.trakt
-          .pollDeviceAuth({ clientId: cid, clientSecret: csec, deviceCode: started.deviceCode })
+          .pollDeviceAuth({
+            clientId: cid,
+            clientSecret: csec || undefined,
+            deviceCode: started.deviceCode,
+          })
           .then(async (poll) => {
             if (poll.status === 'authorized') {
               if (traktPollTimerRef.current) {
@@ -1721,17 +1725,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         watched, and sync to your Trakt Watchlist via Device Auth.
                       </p>
                     </div>
-                    <span
-                      className={`px-2.5 py-1 rounded-full text-[11px] font-semibold shrink-0 ${
-                        settings.traktToken
-                          ? 'bg-emerald-500/20 text-emerald-300'
-                          : 'bg-white/10 text-slate-400'
-                      }`}
-                    >
-                      {settings.traktToken
-                        ? `Connected (@${settings.traktUser || 'user'})`
-                        : 'Not Connected'}
-                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void getDesktopBridge()?.app.openExternal(
+                            'https://developer.trakt.tv/apps'
+                          )
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] bg-white/10 hover:bg-white/15 text-slate-200 cursor-pointer"
+                      >
+                        <ExternalLink className="w-3 h-3" /> Developer Apps
+                      </button>
+                      <span
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-semibold ${
+                          settings.traktToken
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'bg-white/10 text-slate-400'
+                        }`}
+                      >
+                        {settings.traktToken
+                          ? `Connected (@${settings.traktUser || 'user'})`
+                          : 'Not Connected'}
+                      </span>
+                    </div>
                   </div>
 
                   {settings.traktToken ? (
@@ -1769,7 +1786,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           type="password"
                           value={traktClientSecretInput}
                           onChange={(e) => setTraktClientSecretInput(e.target.value)}
-                          placeholder="Trakt Client Secret"
+                          placeholder="Trakt Client Secret (optional for PKCE apps)"
                           className="px-3 py-1.5 rounded-lg text-xs font-mono bg-black/35 border border-white/15 text-white"
                         />
                       </div>

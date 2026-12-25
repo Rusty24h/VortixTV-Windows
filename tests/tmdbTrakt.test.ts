@@ -201,8 +201,12 @@ describe('TMDB & Trakt Services — title cleaning, rich metadata, trailers, dev
     const start = await trakt.startDeviceAuth('cid_1');
     expect(start.userCode).toBe('VTX-9000');
 
-    const poll1 = await trakt.pollDeviceAuth('cid_1', 'csec_1', start.deviceCode);
+    const poll1 = await trakt.pollDeviceAuth('cid_1', undefined, start.deviceCode);
     expect(poll1.status).toBe('pending');
+    // Verify client_secret is completely omitted for secret-less PKCE apps
+    const firstTokenReq = receivedPaths.find((r) => r.path === '/oauth/device/token');
+    expect(firstTokenReq?.body.client_id).toBe('cid_1');
+    expect('client_secret' in (firstTokenReq?.body || {})).toBe(false);
 
     const poll2 = await trakt.pollDeviceAuth('cid_1', 'csec_1', start.deviceCode);
     expect(poll2.status).toBe('authorized');

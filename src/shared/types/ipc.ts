@@ -337,7 +337,7 @@ export interface VortixDesktopApi {
     startDeviceAuth(clientId: string): Promise<TraktDeviceAuthStart>;
     pollDeviceAuth(req: {
       clientId: string;
-      clientSecret: string;
+      clientSecret?: string;
       deviceCode: string;
     }): Promise<TraktDeviceAuthPollResult>;
     disconnect(): Promise<boolean>;

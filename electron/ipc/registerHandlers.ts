@@ -89,6 +89,8 @@ const ALLOWED_EXTERNAL_HOSTS = new Set([
   'youtu.be',
   'trakt.tv',
   'www.trakt.tv',
+  'auth.trakt.tv',
+  'developer.trakt.tv',
   'themoviedb.org',
   'www.themoviedb.org',
 ]);
@@ -746,7 +748,7 @@ export function registerIpcHandlers(services: BackendServices): void {
     IPC_CHANNELS.TRAKT_POLL_DEVICE_AUTH,
     async (
       _e,
-      req: { clientId: string; clientSecret: string; deviceCode: string }
+      req: { clientId: string; clientSecret?: string; deviceCode: string }
     ) => {
       const res = await services.trakt.pollDeviceAuth(
         req.clientId,
@@ -754,9 +756,10 @@ export function registerIpcHandlers(services: BackendServices): void {
         req.deviceCode
       );
       if (res.status === 'authorized' && res.accessToken) {
+        const cleanSecret = String(req.clientSecret || '').trim();
         await services.profileStore.updateSettings({
           traktClientId: req.clientId.trim(),
-          traktClientSecret: req.clientSecret.trim(),
+          traktClientSecret: cleanSecret || undefined,
           traktToken: res.accessToken,
           traktRefreshToken: res.refreshToken,
           traktUser: res.username,
@@ -1057,6 +1060,21 @@ export function registerIpcHandlers(services: BackendServices): void {
     async (event, profileId?: string) => {
       const win = getSenderWindow(event);
       const favs = await services.profileStore.listFavorites(profileId);
+      const m3uText = buildFavoritesM3u(favs);
+      const exportedCount = (m3uText.match(/^#EXTINF:/gm) || []).length;
+      if (favs.length === 0) {
+        return {
+          ok: false,
+          error: 'No favorites saved for this profile yet. Star channels or movies first.',
+        };
+      }
+      if (exportedCount === 0) {
+        return {
+          ok: false,
+          error:
+            'None of the saved favorites have direct HTTP stream URLs for M3U export (Stalker & Series entries require portal playback).',
+        };
+      }
       const res = await dialog.showSaveDialog(win ?? undefined!, {
         title: 'Export Favorites Playlist (.m3u)',
         defaultPath: 'vortixtv-favorites.m3u',
@@ -1066,9 +1084,8 @@ export function registerIpcHandlers(services: BackendServices): void {
         return { ok: false, canceled: true };
       }
       try {
-        const m3uText = buildFavoritesM3u(favs);
         await fs.writeFile(res.filePath, m3uText, 'utf8');
-        return { ok: true, filePath: res.filePath, count: favs.length };
+        return { ok: true, filePath: res.filePath, count: exportedCount };
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
