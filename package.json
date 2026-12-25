@@ -40,6 +40,7 @@
     "@audio/decode-eac3": "^1.0.0",
     "electron-updater": "^6.8.11",
     "hls.js": "^1.7.5",
+    "koffi": "^3.5.1",
     "lucide-react": "^1.96.0",
     "mpegts.js": "^1.8.2",
     "react": "^19.3.1",

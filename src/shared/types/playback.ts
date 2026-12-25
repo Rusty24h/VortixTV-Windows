@@ -130,11 +130,29 @@ export interface UnsupportedCodecNotice {
   suggestedPlayers: ExternalPlayerKind[];
 }
 
+export interface EmbeddedMpvCutout {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface EmbeddedMpvBounds {
   x: number;
   y: number;
   width: number;
   height: number;
+  cutouts?: EmbeddedMpvCutout[];
+}
+
+export type HdrToneMappingMode = 'auto' | 'bt.2446a' | 'hable' | 'clip';
+
+export interface VideoPictureSettings {
+  deinterlace: boolean;
+  hdrToneMapping: HdrToneMappingMode;
+  brightness: number;
+  contrast: number;
+  saturation: number;
 }
 
 export interface EmbeddedMpvLoadRequest {
@@ -149,6 +167,7 @@ export interface EmbeddedMpvLoadRequest {
   audioDelayMs?: number;
   subDelaySec?: number;
   playbackRate?: number;
+  picture?: VideoPictureSettings;
   customExePath?: string;
 }
 
@@ -178,7 +197,8 @@ export type EmbeddedMpvControlCommand =
   | { action: 'setAudioTrack'; trackId: string | number }
   | { action: 'setSubtitleTrack'; trackId: string | number | 'no' }
   | { action: 'addSubtitleFile'; filePath: string; secondary?: boolean }
-  | { action: 'setSubtitleStyle'; style: EmbeddedMpvSubtitleStyle };
+  | { action: 'setSubtitleStyle'; style: EmbeddedMpvSubtitleStyle }
+  | { action: 'setPictureSettings'; picture: VideoPictureSettings };
 
 export type EmbeddedMpvInputEvent =
   | { kind: 'mouse-move'; x: number; y: number }

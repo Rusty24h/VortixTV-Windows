@@ -159,6 +159,21 @@ export function findDueScheduledDvrJobs(
   );
 }
 
+/**
+ * Finds active scheduled or currently-recording DVR jobs whose time window overlaps the candidate slot.
+ */
+export function findScheduledDvrConflicts(
+  jobs: ScheduledDvrJob[],
+  candidate: { id?: string; channelId: string; startSec: number; stopSec: number }
+): ScheduledDvrJob[] {
+  const candidateId = candidate.id || buildProgramSlotKey(candidate.channelId, candidate.startSec);
+  return jobs.filter((j) => {
+    if (j.id === candidateId) return false;
+    if (j.status !== 'scheduled' && j.status !== 'recording') return false;
+    return j.startSec < candidate.stopSec && candidate.startSec < j.stopSec;
+  });
+}
+
 // --- Keyword Watchlist Rules (Auto-Record & Auto-Tune) ---
 
 export function listWatchlistRules(): DvrWatchlistRule[] {

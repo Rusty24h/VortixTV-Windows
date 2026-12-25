@@ -171,6 +171,7 @@ export interface VortixDesktopApi {
     getUserDataPath(): Promise<string>;
     onOpenPlaylistFile(callback: (filePath: string) => void): () => void;
     openExternal(url: string): Promise<boolean>;
+    notify(req: { title: string; body: string }): Promise<boolean>;
   };
   window: {
     minimize(): Promise<void>;
@@ -416,11 +417,21 @@ export interface VortixDesktopApi {
       proxyUrl: string;
       ext?: string;
       outputDir?: string;
+      downloadSidecarSub?: boolean;
+      subtitleQuery?: string;
+      subtitleLanguage?: string;
+      seasonNum?: number;
+      episodeNum?: number;
+      tmdbId?: number;
+      imdbId?: string;
     }): Promise<VodDownloadRecord>;
     pause(id: string): Promise<VodDownloadRecord | null>;
     resume(id: string, freshProxyUrl?: string): Promise<VodDownloadRecord | null>;
     delete(id: string): Promise<boolean>;
     getPlayUrl(id: string): Promise<string | null>;
+    getSidecarSubtitle(
+      id: string
+    ): Promise<{ fileName: string; text: string; encoding: string } | null>;
     browseDir(): Promise<string | null>;
     openDir(): Promise<boolean>;
     getDefaultDir(): Promise<string>;

@@ -22,6 +22,7 @@ import type {
   PlaybackTrack,
   StreamTelemetrySnapshot,
   UnsupportedCodecNotice,
+  VideoPictureSettings,
   WebPlayerEngine,
 } from '../shared/types/playback';
 
@@ -284,6 +285,13 @@ export class PlayerController {
   private audioDelayMs = 0;
   private subDelaySec = 0;
   private aspectMode: 'fit' | '16:9' | 'zoom' | 'stretch' = 'fit';
+  private pictureSettings: VideoPictureSettings = {
+    deinterlace: false,
+    hdrToneMapping: 'auto',
+    brightness: 0,
+    contrast: 0,
+    saturation: 0,
+  };
   private currentVolume = 100;
   private currentMuted = false;
 
@@ -344,6 +352,7 @@ export class PlayerController {
     audioDelayMs?: number;
     subDelaySec?: number;
     aspectMode?: 'fit' | '16:9' | 'zoom' | 'stretch';
+    picture?: VideoPictureSettings;
   }): void {
     if (typeof prefs.autoReconnectEnabled === 'boolean') {
       this.autoReconnectEnabled = prefs.autoReconnectEnabled;
@@ -390,6 +399,25 @@ export class PlayerController {
           });
         }
       }
+    }
+    if (prefs.picture) {
+      this.setPictureSettings(prefs.picture);
+    }
+  }
+
+  public setPictureSettings(picture: VideoPictureSettings): void {
+    this.pictureSettings = {
+      deinterlace: Boolean(picture.deinterlace),
+      hdrToneMapping: picture.hdrToneMapping || 'auto',
+      brightness: Math.max(-50, Math.min(50, Math.round(picture.brightness || 0))),
+      contrast: Math.max(-50, Math.min(50, Math.round(picture.contrast || 0))),
+      saturation: Math.max(-50, Math.min(50, Math.round(picture.saturation || 0))),
+    };
+    if (this.activeEngine === 'mpv-embedded') {
+      void this.bridge?.embeddedMpv?.control({
+        action: 'setPictureSettings',
+        picture: this.pictureSettings,
+      });
     }
   }
 
@@ -766,6 +794,7 @@ export class PlayerController {
       audioDelayMs: this.audioDelayMs,
       subDelaySec: this.subDelaySec,
       playbackRate: source.isLive ? 1 : this.telemetry.playbackRate || 1,
+      picture: this.pictureSettings,
     });
     if (!res.ok) {
       const errMsg = res.error || 'Failed to start embedded MPV';

@@ -1,15 +1,22 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { createPortal } from 'react-dom';
 import type {
   CatalogCategory,
   CatalogItem,
-  DvrRecordingRecord,
   EpgChannelMapping,
   EpgProgram,
   RichMediaMetadata,
   SeriesEpisode,
   SeriesSeason,
-  VodDownloadRecord,
 } from './shared/types/media';
 import type { EpgNowNextEntry } from './shared/types/ipc';
 import type {
@@ -40,33 +47,16 @@ import {
 import {
   addWatchlistRule,
   deleteWatchlistRule,
-  evaluateWatchlistRulesForChannel,
-  findDueReminders,
-  findDueScheduledDvrJobs,
   getPlaylistAutoUpdateIntervalMs,
   isAutoRefreshDue,
-  listEpgReminders,
-  listScheduledDvrJobs,
-  listWatchlistRules,
   markAutoRefreshed,
-  markReminderTriggered,
   removeEpgReminder,
   removeScheduledDvrJob,
-  toggleEpgReminder,
-  toggleScheduledDvrJob,
   toggleWatchlistRule,
-  updateScheduledDvrStatus,
-  type DvrWatchlistRule,
-  type EpgReminder,
-  type ScheduledDvrJob,
 } from './core/epgScheduler';
 import { findBackupChannels, normalizeChannelTitleForBackup } from './core/liveFailover';
 import { PlayerController, selectWebEngine } from './core/playerController';
-import {
-  isBackupOverdue,
-  resolveKeymap,
-  setPreferredClockFormat,
-} from './core/systemTools';
+import { isBackupOverdue, setPreferredClockFormat } from './core/systemTools';
 import {
   createCustomList,
   deleteCustomList,
@@ -78,22 +68,71 @@ import {
   type LocalMediaList,
 } from './core/watchlistStore';
 import { applyDocumentLanguage, loadLocale, translate } from './i18n';
-import { CommandPalette } from './components/CommandPalette';
-import { DownloadsDvrView } from './components/DownloadsDvrView';
-import { EpgGridModal } from './components/EpgGridModal';
+import { useAppKeyboardShortcuts } from './hooks/useAppKeyboardShortcuts';
+import { useDownloadsAndDvr } from './hooks/useDownloadsAndDvr';
+import { useEpgAutomation } from './hooks/useEpgAutomation';
+import { AppOverlays } from './components/AppOverlays';
 import { FloatingMiniPlayer } from './components/FloatingMiniPlayer';
 import { HomeHubView } from './components/HomeHubView';
-import { LibraryView } from './components/LibraryView';
 import { LiveTvWorkspace } from './components/LiveTvWorkspace';
-import { MultiViewWorkspace } from './components/MultiViewWorkspace';
 import { PinLockDialog } from './components/PinLockDialog';
-import { ProfilePickerModal } from './components/ProfilePickerModal';
-import { QuickCleanModal } from './components/QuickCleanModal';
-import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
 import { TitleBar } from './components/TitleBar';
 import { VideoStage } from './components/VideoStage';
-import { VodSeriesBrowser } from './components/VodSeriesBrowser';
+
+// Lazy-loaded heavy modals & secondary workspaces for fast startup and lean initial chunk,
+// with zero-Suspense synchronous render once idle-preloaded (avoids React 19's ~300ms Suspense throttle)
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function lazyWithPreload<T extends React.ComponentType<any>>(
+  loader: () => Promise<{ default: T }>
+) {
+  let Resolved: T | null = null;
+  let promise: Promise<{ default: T }> | null = null;
+  const load = () => {
+    if (!promise) {
+      promise = loader().then((mod) => {
+        Resolved = mod.default;
+        return mod;
+      });
+    }
+    return promise;
+  };
+  const LazyComp = lazy(load);
+  return Object.assign(
+    function PreloadableLazy(props: React.ComponentProps<T>) {
+      return Resolved ? React.createElement(Resolved, props) : React.createElement(LazyComp, props);
+    },
+    { preload: load }
+  );
+}
+
+const CommandPalette = lazyWithPreload(() =>
+  import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette }))
+);
+const DownloadsDvrView = lazyWithPreload(() =>
+  import('./components/DownloadsDvrView').then((m) => ({ default: m.DownloadsDvrView }))
+);
+const EpgGridModal = lazyWithPreload(() =>
+  import('./components/EpgGridModal').then((m) => ({ default: m.EpgGridModal }))
+);
+const LibraryView = lazyWithPreload(() =>
+  import('./components/LibraryView').then((m) => ({ default: m.LibraryView }))
+);
+const MultiViewWorkspace = lazyWithPreload(() =>
+  import('./components/MultiViewWorkspace').then((m) => ({ default: m.MultiViewWorkspace }))
+);
+const ProfilePickerModal = lazyWithPreload(() =>
+  import('./components/ProfilePickerModal').then((m) => ({ default: m.ProfilePickerModal }))
+);
+const QuickCleanModal = lazyWithPreload(() =>
+  import('./components/QuickCleanModal').then((m) => ({ default: m.QuickCleanModal }))
+);
+const SettingsModal = lazyWithPreload(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
+const VodSeriesBrowser = lazyWithPreload(() =>
+  import('./components/VodSeriesBrowser').then((m) => ({ default: m.VodSeriesBrowser }))
+);
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: 'blue',
@@ -260,8 +299,6 @@ export const App: React.FC = () => {
   const [localLists, setLocalLists] = useState<LocalMediaList[]>(() => getProfileLists('default'));
   const [history, setHistory] = useState<WatchHistoryEntry[]>([]);
   const triedBackupIdsRef = useRef<Set<string>>(new Set());
-  const [dvrRecordings, setDvrRecordings] = useState<DvrRecordingRecord[]>([]);
-  const [vodDownloads, setVodDownloads] = useState<VodDownloadRecord[]>([]);
   const [offlineTheaterOpen, setOfflineTheaterOpen] = useState(false);
   const [parentalUnlocked, setParentalUnlocked] = useState(false);
   const [pinDialogOpen, setPinDialogOpen] = useState(false);
@@ -289,18 +326,6 @@ export const App: React.FC = () => {
   const [updaterStatus, setUpdaterStatus] = useState<AutoUpdateStatus | null>(null);
   const [updateBannerDismissedVer, setUpdateBannerDismissedVer] = useState<string>('');
   const startupModeHandledRef = useRef(false);
-  const [epgReminders, setEpgReminders] = useState<EpgReminder[]>(() => listEpgReminders());
-  const [scheduledDvrJobs, setScheduledDvrJobs] = useState<ScheduledDvrJob[]>(() =>
-    listScheduledDvrJobs()
-  );
-  const [watchlistRules, setWatchlistRules] = useState<DvrWatchlistRule[]>(() =>
-    listWatchlistRules()
-  );
-  const [activeReminderBanner, setActiveReminderBanner] = useState<{
-    reminder: EpgReminder;
-    countdownSec: number;
-  } | null>(null);
-  const [activeLiveProgramMap, setActiveLiveProgramMap] = useState<Record<string, EpgProgram>>({});
   const [accountStatusByProfile, setAccountStatusByProfile] = useState<
     Record<string, PortalAccountStatus>
   >({});
@@ -1258,20 +1283,6 @@ export const App: React.FC = () => {
     void loadAppState();
   }, [loadAppState]);
 
-  // Subscribe to Live DVR Recording & Offline VOD Download status streams
-  useEffect(() => {
-    const bridge = getDesktopBridge();
-    if (!bridge) return;
-    void bridge.dvr.list().then(setDvrRecordings).catch(() => undefined);
-    void bridge.downloads.list().then(setVodDownloads).catch(() => undefined);
-    const unsubDvr = bridge.dvr.onStateChanged(setDvrRecordings);
-    const unsubDl = bridge.downloads.onStateChanged(setVodDownloads);
-    return () => {
-      unsubDvr();
-      unsubDl();
-    };
-  }, []);
-
   // Handle OS file-associated .m3u/.m3u8 opened via double-click
   useEffect(() => {
     const bridge = getDesktopBridge();
@@ -1291,77 +1302,44 @@ export const App: React.FC = () => {
     });
   }, [loadAppState, syncProfileCatalog]);
 
-  // Global keyboard shortcuts: Ctrl+K (Search), Ctrl+=/-/0 (UI Scale), G (EPG), C (Channels), E (Episodes), M (Multi-View)
+  // After initial paint settles, preload lazy chunks in idle background
+  // so startup stays lean (342 kB entry) while first click on any modal/view opens synchronously (<30ms)
   useEffect(() => {
-    const applyScaleStep = (nextScale: number) => {
-      const clamped = Math.max(85, Math.min(150, Math.round(nextScale)));
-      setSettings((s) => ({ ...s, uiScale: clamped }));
-      const bridge = getDesktopBridge();
-      if (bridge) {
-        void bridge.profiles.updateSettings({ uiScale: clamped }).then((saved) => setSettings(saved));
-      }
-      showToast(`UI Scale: ${clamped}%`);
+    const warm = () => {
+      void SettingsModal.preload();
+      void CommandPalette.preload();
+      void QuickCleanModal.preload();
+      void DownloadsDvrView.preload();
+      void EpgGridModal.preload();
+      void ProfilePickerModal.preload();
+      void VodSeriesBrowser.preload();
+      void LibraryView.preload();
+      void MultiViewWorkspace.preload();
     };
+    const timer = setTimeout(() => {
+      if (typeof window.requestIdleCallback === 'function') {
+        window.requestIdleCallback(warm, { timeout: 1500 });
+      } else {
+        warm();
+      }
+    }, 900);
+    return () => clearTimeout(timer);
+  }, []);
 
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'F11') {
-        e.preventDefault();
-        void getDesktopBridge()?.window.toggleFullscreen();
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setCommandPaletteOpen((v) => !v);
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
-        if (e.key === '=' || e.key === '+') {
-          e.preventDefault();
-          applyScaleStep((settingsRef.current.uiScale || 100) + 10);
-          return;
-        }
-        if (e.key === '-' || e.key === '_') {
-          e.preventDefault();
-          applyScaleStep((settingsRef.current.uiScale || 100) - 10);
-          return;
-        }
-        if (e.key === '0') {
-          e.preventDefault();
-          applyScaleStep(100);
-          return;
-        }
-      }
-      const target = e.target as HTMLElement | null;
-      const inInput =
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable);
-      if (inInput || settingsOpen || commandPaletteOpen || profilePickerOpen) return;
-
-      const km = resolveKeymap(settingsRef.current.keymap);
-      const key = e.key.toLowerCase();
-      if (key === km.epg && !e.ctrlKey && !e.altKey) {
-        e.preventDefault();
-        setEpgGridOpen((v) => !v);
-      } else if (key === km.channels && !e.ctrlKey && !e.altKey) {
-        e.preventDefault();
-        setChannelDrawerOpen((v) => !v);
-      } else if (key === km.episodes && !e.ctrlKey && !e.altKey) {
-        if (activeMediaRef.current?.kind === 'series') {
-          e.preventDefault();
-          setEpisodesDrawerOpen((v) => !v);
-        }
-      } else if (key === km.multiview && !e.ctrlKey && !e.altKey) {
-        e.preventDefault();
-        setEpgGridOpen(false);
-        setActiveTab((t) => (t === 'multiview' ? 'live' : 'multiview'));
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [settingsOpen, commandPaletteOpen, profilePickerOpen, showToast]);
+  useAppKeyboardShortcuts({
+    settingsRef,
+    activeMediaRef,
+    settingsOpen,
+    commandPaletteOpen,
+    profilePickerOpen,
+    setSettings,
+    setCommandPaletteOpen,
+    setEpgGridOpen,
+    setChannelDrawerOpen,
+    setEpisodesDrawerOpen,
+    setActiveTab,
+    showToast,
+  });
 
   const startPlayback = useCallback(
     async (
@@ -1526,139 +1504,22 @@ export const App: React.FC = () => {
     setPinDialogOpen(true);
   }, []);
 
-  const recordingChannelIdSet = useMemo(
-    () => new Set(dvrRecordings.filter((r) => r.status === 'recording').map((r) => r.channelId)),
-    [dvrRecordings]
-  );
-
-  const handleToggleRecordChannel = useCallback(
-    async (channel: CatalogItem) => {
-      const bridge = getDesktopBridge();
-      if (!bridge) return;
-      const activeRec = dvrRecordings.find(
-        (r) => r.status === 'recording' && r.channelId === channel.id
-      );
-      if (activeRec) {
-        await bridge.dvr.stop(activeRec.id);
-        showToast(`Stopped recording "${channel.name}".`);
-        return;
-      }
-      try {
-        const { proxyUrl } = await resolveStreamToProxy(channel.cmd, {
-          drmMeta: channel.drmMeta,
-          isLive: false,
-          cmd: channel.cmd,
-          streamType: 'itv',
-          multiView: true,
-        });
-        await bridge.dvr.start({
-          channelId: channel.id,
-          channelName: channel.name,
-          profileId: activeProfileId || undefined,
-          proxyUrl,
-        });
-        showToast(`Recording "${channel.name}" (.ts) started.`);
-      } catch (err) {
-        showToast(`Recording error: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    },
-    [activeProfileId, dvrRecordings, resolveStreamToProxy, showToast]
-  );
-
-  const handleBrowseDownloadsDir = useCallback(async () => {
-    const bridge = getDesktopBridge();
-    if (!bridge) return null;
-    const dir = await bridge.downloads.browseDir();
-    if (dir) {
-      setSettings((s) => ({ ...s, downloadsDir: dir }));
-      showToast(`VOD download folder set to: ${dir}`);
-    }
-    return dir;
-  }, [showToast]);
-
-  const handleDownloadVod = useCallback(
-    async (item: CatalogItem) => {
-      const bridge = getDesktopBridge();
-      if (!bridge) return;
-      try {
-        let outputDir = settingsRef.current.downloadsDir || undefined;
-        if (settingsRef.current.askDownloadFolder) {
-          const picked = await bridge.downloads.browseDir();
-          if (!picked) return;
-          outputDir = picked;
-          setSettings((s) => ({ ...s, downloadsDir: picked }));
-        }
-        const { proxyUrl, originalUrl } = await resolveStreamToProxy(item.cmd, {
-          drmMeta: item.drmMeta,
-          isLive: false,
-          cmd: item.cmd,
-          streamType: 'vod',
-        });
-        const extMatch = originalUrl.match(/\.([a-z0-9]{2,4})(?:[?#]|$)/i);
-        await bridge.downloads.start({
-          mediaId: item.id,
-          title: item.name,
-          kind: 'vod',
-          profileId: activeProfileId || undefined,
-          poster: item.poster,
-          proxyUrl,
-          ext: item.ext || extMatch?.[1] || 'mp4',
-          outputDir,
-        });
-        showToast(
-          outputDir
-            ? `Queued offline download: "${item.name}" → ${outputDir}`
-            : `Queued offline download: "${item.name}"`
-        );
-      } catch (err) {
-        showToast(`Download error: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    },
-    [activeProfileId, resolveStreamToProxy, showToast]
-  );
-
-  const handleDownloadEpisode = useCallback(
-    async (series: CatalogItem, ep: SeriesEpisode) => {
-      const bridge = getDesktopBridge();
-      if (!bridge) return;
-      try {
-        let outputDir = settingsRef.current.downloadsDir || undefined;
-        if (settingsRef.current.askDownloadFolder) {
-          const picked = await bridge.downloads.browseDir();
-          if (!picked) return;
-          outputDir = picked;
-          setSettings((s) => ({ ...s, downloadsDir: picked }));
-        }
-        const { proxyUrl, originalUrl } = await resolveStreamToProxy(ep.cmd, {
-          drmMeta: ep.drmMeta || series.drmMeta,
-          isLive: false,
-          cmd: ep.cmd,
-          streamType: 'series',
-          seriesNum: ep.seriesNum,
-        });
-        const extMatch = originalUrl.match(/\.([a-z0-9]{2,4})(?:[?#]|$)/i);
-        const dlTitle = `${series.name} - S${ep.seasonNum}E${ep.episodeNum} - ${ep.title}`;
-        await bridge.downloads.start({
-          mediaId: ep.id,
-          title: dlTitle,
-          kind: 'series',
-          profileId: activeProfileId || undefined,
-          poster: series.poster,
-          proxyUrl,
-          ext: ep.ext || extMatch?.[1] || 'mp4',
-          outputDir,
-        });
-        showToast(
-          outputDir
-            ? `Queued episode download: S${ep.seasonNum}E${ep.episodeNum} → ${outputDir}`
-            : `Queued episode download: S${ep.seasonNum}E${ep.episodeNum}`
-        );
-      } catch (err) {
-        showToast(`Download error: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    },
-    [activeProfileId, resolveStreamToProxy, showToast]
-  );
+  const {
+    dvrRecordings,
+    vodDownloads,
+    recordingChannelIdSet,
+    handleToggleRecordChannel,
+    handleBrowseDownloadsDir,
+    handleDownloadVod,
+    handleDownloadEpisode,
+    handleDownloadSeason,
+  } = useDownloadsAndDvr({
+    activeProfileId,
+    settingsRef,
+    setSettings,
+    resolveStreamToProxy,
+    showToast,
+  });
 
   const resolveMultiViewStream = useCallback(
     async (channel: CatalogItem) =>
@@ -1673,7 +1534,14 @@ export const App: React.FC = () => {
   );
 
   const handlePlayLocalMedia = useCallback(
-    async (title: string, subtitle: string, playUrl: string, fileName: string, mediaId: string) => {
+    async (
+      title: string,
+      subtitle: string,
+      playUrl: string,
+      fileName: string,
+      mediaId: string,
+      offlineDownloadId?: string
+    ) => {
       setActiveTab('downloads');
       setOfflineTheaterOpen(true);
       await startPlayback({
@@ -1683,6 +1551,7 @@ export const App: React.FC = () => {
         subtitle,
         proxyUrl: playUrl,
         originalUrl: fileName,
+        offlineDownloadId,
       });
     },
     [startPlayback]
@@ -2130,201 +1999,36 @@ export const App: React.FC = () => {
     }
   }, [pendingMediaSelection, handlePlayChannel]);
 
-  // Group 4: EPG Reminders, Scheduled DVR Jobs, Keyword Watchlist Rules & Live Restart
-  const reminderSlotIdSet = useMemo(
-    () => new Set(epgReminders.map((r) => r.id)),
-    [epgReminders]
-  );
-  const scheduledDvrSlotIdSet = useMemo(
-    () => new Set(scheduledDvrJobs.map((j) => j.id)),
-    [scheduledDvrJobs]
-  );
-
-  const handleToggleProgramReminder = useCallback(
-    (channel: CatalogItem, program: EpgProgram) => {
-      const res = toggleEpgReminder({
-        profileId: activeProfileId || 'default',
-        channelId: channel.id,
-        channelName: channel.name,
-        programTitle: program.title,
-        startSec: program.startSec,
-        stopSec: program.stopSec,
-        autoTune: true,
-      });
-      setEpgReminders(res.reminders);
-      showToast(
-        res.added
-          ? `Reminder set: "${program.title}" on ${channel.name} (auto-tune)`
-          : `Removed reminder for "${program.title}"`
-      );
-    },
-    [activeProfileId, showToast]
-  );
-
-  const handleToggleProgramScheduledDvr = useCallback(
-    (channel: CatalogItem, program: EpgProgram) => {
-      const res = toggleScheduledDvrJob({
-        profileId: activeProfileId || 'default',
-        channelId: channel.id,
-        channelName: channel.name,
-        programTitle: program.title,
-        startSec: program.startSec,
-        stopSec: program.stopSec,
-      });
-      setScheduledDvrJobs(res.jobs);
-      showToast(
-        res.added
-          ? `Scheduled DVR recording: "${program.title}" on ${channel.name}`
-          : `Cancelled scheduled recording for "${program.title}"`
-      );
-    },
-    [activeProfileId, showToast]
-  );
-
-  const handleActiveProgramsLoaded = useCallback(
-    (channel: CatalogItem, programs: EpgProgram[]) => {
-      const nowSec = Math.floor(Date.now() / 1000);
-      const current = programs.find((p) => p.startSec <= nowSec && p.stopSec > nowSec);
-      if (current) {
-        setActiveLiveProgramMap((prev) => ({ ...prev, [channel.id]: current }));
-      }
-      const evalRes = evaluateWatchlistRulesForChannel(
-        activeProfileId || 'default',
-        channel,
-        programs,
-        nowSec
-      );
-      if (evalRes.scheduledJobs > 0 || evalRes.addedReminders > 0) {
-        setScheduledDvrJobs(listScheduledDvrJobs());
-        setEpgReminders(listEpgReminders());
-        showToast(
-          `Watchlist matched on ${channel.name}: +${evalRes.scheduledJobs} DVR, +${evalRes.addedReminders} reminders`
-        );
-      }
-    },
-    [activeProfileId, showToast]
-  );
-
-  const findChannelById = useCallback(
-    async (channelId: string, channelName: string): Promise<CatalogItem | null> => {
-      const direct =
-        liveChannels.find((c) => c.id === channelId) ||
-        favoriteLiveItems.find((c) => c.id === channelId) ||
-        mergedLiveChannels?.find((c) => c.id === channelId);
-      if (direct) return direct;
-      const bridge = getDesktopBridge();
-      if (!bridge || !activeProfileId) return null;
-      const res = await bridge.catalog
-        .search({ profileId: activeProfileId, query: channelName, kinds: ['live'], limit: 10 })
-        .catch(() => ({ items: [] as CatalogItem[] }));
-      return res.items.find((c) => c.id === channelId) || res.items[0] || null;
-    },
-    [liveChannels, favoriteLiveItems, mergedLiveChannels, activeProfileId]
-  );
-
-  // Background 5-second scheduler loop for EPG Auto-Tune Reminders & Scheduled DVR Jobs
-  useEffect(() => {
-    const tick = async () => {
-      const nowSec = Math.floor(Date.now() / 1000);
-      const dueReminders = findDueReminders(listEpgReminders(), nowSec, 15);
-      if (dueReminders.length > 0) {
-        const first = dueReminders[0];
-        setEpgReminders(markReminderTriggered(first.id));
-        setActiveReminderBanner({ reminder: first, countdownSec: 15 });
-      }
-
-      const dueJobs = findDueScheduledDvrJobs(listScheduledDvrJobs(), nowSec);
-      if (dueJobs.length > 0) {
-        const bridge = getDesktopBridge();
-        if (!bridge) return;
-        for (const job of dueJobs) {
-          setScheduledDvrJobs(updateScheduledDvrStatus(job.id, 'recording'));
-          const ch = await findChannelById(job.channelId, job.channelName);
-          if (!ch) {
-            setScheduledDvrJobs(updateScheduledDvrStatus(job.id, 'missed'));
-            continue;
-          }
-          try {
-            const { proxyUrl } = await resolveStreamToProxy(ch.cmd, {
-              drmMeta: ch.drmMeta,
-              isLive: false,
-              cmd: ch.cmd,
-              streamType: 'itv',
-              multiView: true,
-            });
-            const durationLimitSec = Math.max(60, Math.floor(job.stopSec - nowSec));
-            await bridge.dvr.start({
-              channelId: ch.id,
-              channelName: `${ch.name} - ${job.programTitle}`,
-              profileId: activeProfileId || undefined,
-              proxyUrl,
-              durationLimitSec,
-            });
-            showToast(`Scheduled DVR started: "${job.programTitle}" on ${ch.name}`);
-          } catch {
-            setScheduledDvrJobs(updateScheduledDvrStatus(job.id, 'missed'));
-          }
-        }
-      }
-    };
-
-    const timer = setInterval(() => void tick(), 5000);
-    return () => clearInterval(timer);
-  }, [activeProfileId, findChannelById, resolveStreamToProxy, showToast]);
-
-  // Countdown tick for active Auto-Tune Reminder Banner
-  useEffect(() => {
-    if (!activeReminderBanner) return;
-    if (activeReminderBanner.countdownSec <= 0) {
-      const rem = activeReminderBanner.reminder;
-      setActiveReminderBanner(null);
-      if (rem.autoTune) {
-        void findChannelById(rem.channelId, rem.channelName).then((ch) => {
-          if (ch) {
-            setActiveTab('live');
-            void handlePlayChannel(ch);
-            showToast(`Auto-tuned to ${ch.name} for "${rem.programTitle}"`);
-          }
-        });
-      }
-      return;
-    }
-    const t = setTimeout(() => {
-      setActiveReminderBanner((prev) =>
-        prev ? { ...prev, countdownSec: prev.countdownSec - 1 } : null
-      );
-    }, 1000);
-    return () => clearTimeout(t);
-  }, [activeReminderBanner, findChannelById, handlePlayChannel, showToast]);
-
-  // Periodic background Playlist Auto-Update & XMLTV EPG Auto-Refresh timer (checks every 5 min)
-  useEffect(() => {
-    if (!activeProfile) return;
-    const timer = setInterval(() => {
-      const playlistMs = getPlaylistAutoUpdateIntervalMs(settings.playlistAutoUpdate);
-      if (playlistMs > 0 && isAutoRefreshDue(`playlist_${activeProfile.id}`, playlistMs)) {
-        markAutoRefreshed(`playlist_${activeProfile.id}`);
-        void syncProfileCatalog(activeProfile);
-      }
-      const epgHrs = settings.epgRefreshHours ?? 12;
-      if (
-        epgHrs > 0 &&
-        (activeProfile.epgUrl || (activeProfile.extraEpgUrls && activeProfile.extraEpgUrls.length > 0)) &&
-        isAutoRefreshDue(`epg_${activeProfile.id}`, epgHrs * 3600_000)
-      ) {
-        markAutoRefreshed(`epg_${activeProfile.id}`);
-        void ensureProfileEpgLoaded(activeProfile, liveChannels, { forceReload: true });
-      }
-    }, 5 * 60_000);
-    return () => clearInterval(timer);
-  }, [
+  const {
+    epgReminders,
+    setEpgReminders,
+    scheduledDvrJobs,
+    setScheduledDvrJobs,
+    watchlistRules,
+    setWatchlistRules,
+    activeReminderBanner,
+    setActiveReminderBanner,
+    activeLiveProgramMap,
+    reminderSlotIdSet,
+    scheduledDvrSlotIdSet,
+    handleToggleProgramReminder,
+    handleToggleProgramScheduledDvr,
+    handleActiveProgramsLoaded,
+    findChannelById,
+  } = useEpgAutomation({
     activeProfile,
-    settings.playlistAutoUpdate,
-    settings.epgRefreshHours,
+    activeProfileId,
+    settings,
     liveChannels,
+    favoriteLiveItems,
+    mergedLiveChannels,
+    resolveStreamToProxy,
+    onPlayChannel: handlePlayChannel,
+    onSwitchTab: setActiveTab,
     syncProfileCatalog,
     ensureProfileEpgLoaded,
-  ]);
+    showToast,
+  });
 
   const activeNowProgramForRestart = useMemo(() => {
     if (!activeMedia || activeMedia.kind !== 'live' || activeMedia.isArchive) return null;
@@ -2679,90 +2383,95 @@ export const App: React.FC = () => {
           )}
 
           {(activeTab === 'vod' || activeTab === 'series') && (
-            <VodSeriesBrowser
-              mode={activeTab}
-              profile={activeProfile}
-              settings={settings}
-              parentalUnlocked={parentalUnlocked}
-              onRequestParentalUnlock={requestParentalUnlock}
-              favoriteIds={favoriteIdSet}
-              favoriteItems={activeTab === 'vod' ? favoriteVodItems : favoriteSeriesItems}
-              onToggleFavorite={(item) => void handleToggleFavorite(item)}
-              localLists={localLists}
-              onToggleLocalListItem={handleToggleLocalListItem}
-              onCreateLocalList={handleCreateLocalList}
-              history={history}
-              categories={activeTab === 'vod' ? categories.vod : categories.series}
-              items={activeTab === 'vod' ? vodItems : seriesItems}
-              totalItemCount={
-                activeTab === 'vod'
-                  ? vodTotalCount || catalogCounts.vod
-                  : seriesTotalCount || catalogCounts.series
-              }
-              selectedCategoryId={
-                activeTab === 'vod' ? vodQuery.categoryId : seriesQuery.categoryId
-              }
-              searchQuery={activeTab === 'vod' ? vodQuery.query : seriesQuery.query}
-              sortBy={activeTab === 'vod' ? vodQuery.sortBy : seriesQuery.sortBy}
-              page={activeTab === 'vod' ? vodQuery.page : seriesQuery.page}
-              pageSize={VOD_PAGE_SIZE}
-              onQueryChange={(next) => {
-                if (activeTab === 'vod') {
-                  setVodQuery(next);
-                  if (activeProfile) void queryVodOrSeries(activeProfile, 'vod', next);
-                } else {
-                  setSeriesQuery(next);
-                  if (activeProfile) void queryVodOrSeries(activeProfile, 'series', next);
+            <Suspense fallback={<div className="flex-1 bg-transparent" />}>
+              <VodSeriesBrowser
+                mode={activeTab}
+                profile={activeProfile}
+                settings={settings}
+                parentalUnlocked={parentalUnlocked}
+                onRequestParentalUnlock={requestParentalUnlock}
+                favoriteIds={favoriteIdSet}
+                favoriteItems={activeTab === 'vod' ? favoriteVodItems : favoriteSeriesItems}
+                onToggleFavorite={(item) => void handleToggleFavorite(item)}
+                localLists={localLists}
+                onToggleLocalListItem={handleToggleLocalListItem}
+                onCreateLocalList={handleCreateLocalList}
+                history={history}
+                categories={activeTab === 'vod' ? categories.vod : categories.series}
+                items={activeTab === 'vod' ? vodItems : seriesItems}
+                totalItemCount={
+                  activeTab === 'vod'
+                    ? vodTotalCount || catalogCounts.vod
+                    : seriesTotalCount || catalogCounts.series
                 }
-              }}
-              progressRecords={progressRecords}
-              activeMedia={activeMedia}
-              preferredPlayer={preferredPlayer}
-              onChangePreferredPlayer={handleChangePreferredPlayer}
-              videoStage={
-                <VideoStageSlot
-                  host={videoHostEl}
-                  parkingRef={videoParkingRef}
-                  active={!epgGridOpen && (activeTab === 'vod' || activeTab === 'series')}
-                />
-              }
-              pendingSelection={pendingMediaSelection}
-              onConsumedPendingSelection={() => setPendingMediaSelection(null)}
-              onPlayVod={(item, r, p, meta) => void handlePlayVod(item, r, p, meta)}
-              onPlayEpisode={(s, ep, r, p, meta, seasons) =>
-                void handlePlayEpisode(s, ep, r, p, meta, seasons)
-              }
-              onExitWatch={() => {
-                sendTraktScrobble('stop');
-                void controller.stop().then(() => refreshProgress());
-                setActiveMedia(null);
-                setUnsupportedCodec(null);
-              }}
-              exitWatchNonce={vodExitWatchNonce}
-              onShowToast={showToast}
-              onDownloadVod={(item) => void handleDownloadVod(item)}
-              onDownloadEpisode={(s, ep) => void handleDownloadEpisode(s, ep)}
-              onBrowseDownloadsDir={() => void handleBrowseDownloadsDir()}
-              catalogPrefsRev={catalogPrefsRev}
-              onOpenQuickClean={() => setQuickCleanKind(activeTab)}
-            />
+                selectedCategoryId={
+                  activeTab === 'vod' ? vodQuery.categoryId : seriesQuery.categoryId
+                }
+                searchQuery={activeTab === 'vod' ? vodQuery.query : seriesQuery.query}
+                sortBy={activeTab === 'vod' ? vodQuery.sortBy : seriesQuery.sortBy}
+                page={activeTab === 'vod' ? vodQuery.page : seriesQuery.page}
+                pageSize={VOD_PAGE_SIZE}
+                onQueryChange={(next) => {
+                  if (activeTab === 'vod') {
+                    setVodQuery(next);
+                    if (activeProfile) void queryVodOrSeries(activeProfile, 'vod', next);
+                  } else {
+                    setSeriesQuery(next);
+                    if (activeProfile) void queryVodOrSeries(activeProfile, 'series', next);
+                  }
+                }}
+                progressRecords={progressRecords}
+                activeMedia={activeMedia}
+                preferredPlayer={preferredPlayer}
+                onChangePreferredPlayer={handleChangePreferredPlayer}
+                videoStage={
+                  <VideoStageSlot
+                    host={videoHostEl}
+                    parkingRef={videoParkingRef}
+                    active={!epgGridOpen && (activeTab === 'vod' || activeTab === 'series')}
+                  />
+                }
+                pendingSelection={pendingMediaSelection}
+                onConsumedPendingSelection={() => setPendingMediaSelection(null)}
+                onPlayVod={(item, r, p, meta) => void handlePlayVod(item, r, p, meta)}
+                onPlayEpisode={(s, ep, r, p, meta, seasons) =>
+                  void handlePlayEpisode(s, ep, r, p, meta, seasons)
+                }
+                onExitWatch={() => {
+                  sendTraktScrobble('stop');
+                  void controller.stop().then(() => refreshProgress());
+                  setActiveMedia(null);
+                  setUnsupportedCodec(null);
+                }}
+                exitWatchNonce={vodExitWatchNonce}
+                onShowToast={showToast}
+                onDownloadVod={(item) => void handleDownloadVod(item)}
+                onDownloadEpisode={(s, ep) => void handleDownloadEpisode(s, ep)}
+                onDownloadSeason={(s, season) => void handleDownloadSeason(s, season)}
+                onBrowseDownloadsDir={() => void handleBrowseDownloadsDir()}
+                catalogPrefsRev={catalogPrefsRev}
+                onOpenQuickClean={() => setQuickCleanKind(activeTab)}
+              />
+            </Suspense>
           )}
 
           {activeTab === 'multiview' && (
-            <MultiViewWorkspace
-              profile={activeProfile}
-              accountStatus={activeAccountStatus}
-              channels={liveChannels}
-              favoriteLiveItems={favoriteLiveItems}
-              initialChannel={activeMedia?.sourceChannel || null}
-              activeRecordings={dvrRecordings}
-              resolveMultiViewStream={resolveMultiViewStream}
-              onExpandToLive={(ch) => {
-                setActiveTab('live');
-                void handlePlayChannel(ch);
-              }}
-              onToggleRecordChannel={(ch) => void handleToggleRecordChannel(ch)}
-            />
+            <Suspense fallback={<div className="flex-1 bg-transparent" />}>
+              <MultiViewWorkspace
+                profile={activeProfile}
+                accountStatus={activeAccountStatus}
+                channels={liveChannels}
+                favoriteLiveItems={favoriteLiveItems}
+                initialChannel={activeMedia?.sourceChannel || null}
+                activeRecordings={dvrRecordings}
+                resolveMultiViewStream={resolveMultiViewStream}
+                onExpandToLive={(ch) => {
+                  setActiveTab('live');
+                  void handlePlayChannel(ch);
+                }}
+                onToggleRecordChannel={(ch) => void handleToggleRecordChannel(ch)}
+              />
+            </Suspense>
           )}
 
           {activeTab === 'downloads' &&
@@ -2790,360 +2499,381 @@ export const App: React.FC = () => {
                 </div>
               </div>
             ) : (
-              <DownloadsDvrView
-                recordings={dvrRecordings}
-                downloads={vodDownloads}
-                settings={settings}
-                reminders={epgReminders}
-                scheduledJobs={scheduledDvrJobs}
-                watchlistRules={watchlistRules}
-                onDeleteReminder={(id) => setEpgReminders(removeEpgReminder(id))}
-                onDeleteScheduledJob={(id) => setScheduledDvrJobs(removeScheduledDvrJob(id))}
-                onAddWatchlistRule={(rule) => {
-                  const next = addWatchlistRule({ ...rule, enabled: true });
-                  setWatchlistRules(next);
-                  showToast(`Added watchlist rule "${rule.keyword}"`);
-                }}
-                onToggleWatchlistRule={(id) => setWatchlistRules(toggleWatchlistRule(id))}
-                onDeleteWatchlistRule={(id) => setWatchlistRules(deleteWatchlistRule(id))}
-                onStopRecording={(id) => void getDesktopBridge()?.dvr.stop(id)}
-                onPlayRecording={async (rec) => {
-                  const url = await getDesktopBridge()?.dvr.getPlayUrl(rec.id);
-                  if (url) {
-                    void handlePlayLocalMedia(
-                      rec.channelName,
-                      `DVR Recording · ${rec.fileName}`,
-                      url,
-                      rec.fileName,
-                      rec.id
-                    );
-                  }
-                }}
-                onDeleteRecording={(id) => void getDesktopBridge()?.dvr.delete(id)}
-                onRevealRecording={(id) => void getDesktopBridge()?.dvr.revealFile(id)}
-                onBrowseRecordingsDir={async () => {
-                  const dir = await getDesktopBridge()?.dvr.browseDir();
-                  if (dir) {
-                    setSettings((s) => ({ ...s, recordingsDir: dir }));
-                    showToast(`DVR folder set to: ${dir}`);
-                  }
-                }}
-                onPauseDownload={(id) => void getDesktopBridge()?.downloads.pause(id)}
-                onResumeDownload={(dl) => void getDesktopBridge()?.downloads.resume(dl.id)}
-                onPlayDownload={async (dl) => {
-                  const url = await getDesktopBridge()?.downloads.getPlayUrl(dl.id);
-                  if (url) {
-                    void handlePlayLocalMedia(
-                      dl.title,
-                      `Offline File · ${dl.fileName}`,
-                      url,
-                      dl.fileName,
-                      dl.mediaId
-                    );
-                  }
-                }}
-                onDeleteDownload={(id) => void getDesktopBridge()?.downloads.delete(id)}
-                onRevealDownload={(id) => void getDesktopBridge()?.downloads.revealFile(id)}
-                onBrowseDownloadsDir={() => void handleBrowseDownloadsDir()}
-                onResetDownloadsDir={async () => {
-                  const bridge = getDesktopBridge();
-                  if (!bridge) return;
-                  const saved = await bridge.profiles.updateSettings({ downloadsDir: '' });
-                  setSettings(saved);
-                  showToast('VOD download folder reset to default.');
-                }}
-                onResetRecordingsDir={async () => {
-                  const bridge = getDesktopBridge();
-                  if (!bridge) return;
-                  const saved = await bridge.profiles.updateSettings({ recordingsDir: '' });
-                  setSettings(saved);
-                  showToast('DVR recordings folder reset to default.');
-                }}
-              />
+              <Suspense fallback={<div className="flex-1 bg-transparent" />}>
+                <DownloadsDvrView
+                  recordings={dvrRecordings}
+                  downloads={vodDownloads}
+                  settings={settings}
+                  reminders={epgReminders}
+                  scheduledJobs={scheduledDvrJobs}
+                  watchlistRules={watchlistRules}
+                  onDeleteReminder={(id) => setEpgReminders(removeEpgReminder(id))}
+                  onDeleteScheduledJob={(id) => setScheduledDvrJobs(removeScheduledDvrJob(id))}
+                  onAddWatchlistRule={(rule) => {
+                    const next = addWatchlistRule({ ...rule, enabled: true });
+                    setWatchlistRules(next);
+                    showToast(`Added watchlist rule "${rule.keyword}"`);
+                  }}
+                  onToggleWatchlistRule={(id) => setWatchlistRules(toggleWatchlistRule(id))}
+                  onDeleteWatchlistRule={(id) => setWatchlistRules(deleteWatchlistRule(id))}
+                  onStopRecording={(id) => void getDesktopBridge()?.dvr.stop(id)}
+                  onPlayRecording={async (rec) => {
+                    const url = await getDesktopBridge()?.dvr.getPlayUrl(rec.id);
+                    if (url) {
+                      void handlePlayLocalMedia(
+                        rec.channelName,
+                        `DVR Recording · ${rec.fileName}`,
+                        url,
+                        rec.fileName,
+                        rec.id
+                      );
+                    }
+                  }}
+                  onDeleteRecording={(id) => void getDesktopBridge()?.dvr.delete(id)}
+                  onRevealRecording={(id) => void getDesktopBridge()?.dvr.revealFile(id)}
+                  onBrowseRecordingsDir={async () => {
+                    const dir = await getDesktopBridge()?.dvr.browseDir();
+                    if (dir) {
+                      setSettings((s) => ({ ...s, recordingsDir: dir }));
+                      showToast(`DVR folder set to: ${dir}`);
+                    }
+                  }}
+                  onPauseDownload={(id) => void getDesktopBridge()?.downloads.pause(id)}
+                  onResumeDownload={(dl) => void getDesktopBridge()?.downloads.resume(dl.id)}
+                  onPlayDownload={async (dl) => {
+                    const url = await getDesktopBridge()?.downloads.getPlayUrl(dl.id);
+                    if (url) {
+                      void handlePlayLocalMedia(
+                        dl.title,
+                        `Offline File · ${dl.fileName}`,
+                        url,
+                        dl.fileName,
+                        dl.mediaId,
+                        dl.id
+                      );
+                    }
+                  }}
+                  onDeleteDownload={(id) => void getDesktopBridge()?.downloads.delete(id)}
+                  onRevealDownload={(id) => void getDesktopBridge()?.downloads.revealFile(id)}
+                  onBrowseDownloadsDir={() => void handleBrowseDownloadsDir()}
+                  onResetDownloadsDir={async () => {
+                    const bridge = getDesktopBridge();
+                    if (!bridge) return;
+                    const saved = await bridge.profiles.updateSettings({ downloadsDir: '' });
+                    setSettings(saved);
+                    showToast('VOD download folder reset to default.');
+                  }}
+                  onResetRecordingsDir={async () => {
+                    const bridge = getDesktopBridge();
+                    if (!bridge) return;
+                    const saved = await bridge.profiles.updateSettings({ recordingsDir: '' });
+                    setSettings(saved);
+                    showToast('DVR recordings folder reset to default.');
+                  }}
+                />
+              </Suspense>
             ))}
 
           {(activeTab === 'favorites' || activeTab === 'history') && (
-            <LibraryView
-              mode={activeTab}
-              favorites={favorites}
-              history={history}
-              progressRecords={progressRecords}
-              localLists={localLists}
-              onCreateList={(name) => handleCreateLocalList(name)}
-              onRenameList={handleRenameLocalList}
-              onDeleteList={handleDeleteLocalList}
-              onRemoveFromList={handleRemoveFromLocalList}
-              onPlayItem={(item) => {
-                const launch = () => {
-                  if (item.kind === 'live') {
-                    setActiveTab('live');
-                    void handlePlayChannel(item);
-                  } else if (item.kind === 'vod') {
-                    setActiveTab('vod');
-                    setPendingMediaSelection({ item, autoPlay: true, nonce: Date.now() });
+            <Suspense fallback={<div className="flex-1 bg-transparent" />}>
+              <LibraryView
+                mode={activeTab}
+                favorites={favorites}
+                history={history}
+                progressRecords={progressRecords}
+                localLists={localLists}
+                onCreateList={(name) => handleCreateLocalList(name)}
+                onRenameList={handleRenameLocalList}
+                onDeleteList={handleDeleteLocalList}
+                onRemoveFromList={handleRemoveFromLocalList}
+                onPlayItem={(item) => {
+                  const launch = () => {
+                    if (item.kind === 'live') {
+                      setActiveTab('live');
+                      void handlePlayChannel(item);
+                    } else if (item.kind === 'vod') {
+                      setActiveTab('vod');
+                      setPendingMediaSelection({ item, autoPlay: true, nonce: Date.now() });
+                    } else {
+                      setActiveTab('series');
+                      setPendingMediaSelection({ item, autoPlay: false, nonce: Date.now() });
+                    }
+                  };
+                  if (isItemLocked(item, settings, parentalUnlocked)) {
+                    requestParentalUnlock(launch);
                   } else {
-                    setActiveTab('series');
-                    setPendingMediaSelection({ item, autoPlay: false, nonce: Date.now() });
+                    launch();
                   }
-                };
-                if (isItemLocked(item, settings, parentalUnlocked)) {
-                  requestParentalUnlock(launch);
-                } else {
-                  launch();
-                }
-              }}
-              onToggleFavorite={(item) => void handleToggleFavorite(item)}
-              onRemoveHistory={(id) => {
-                const bridge = getDesktopBridge();
-                if (!bridge) return;
-                void bridge.history.remove(id, activeProfileId || undefined).then(setHistory);
-              }}
-              onClearAll={() => {
-                const bridge = getDesktopBridge();
-                if (!bridge) return;
-                if (activeTab === 'favorites') {
-                  void bridge.favorites.clear(activeProfileId || undefined).then(() => {
-                    setFavorites([]);
-                    showToast('Favorites cleared.');
-                  });
-                } else {
-                  void bridge.history.clear(activeProfileId || undefined).then(() => {
-                    setHistory([]);
-                    showToast('Watch history cleared.');
-                  });
-                }
-              }}
-            />
+                }}
+                onToggleFavorite={(item) => void handleToggleFavorite(item)}
+                onRemoveHistory={(id) => {
+                  const bridge = getDesktopBridge();
+                  if (!bridge) return;
+                  void bridge.history.remove(id, activeProfileId || undefined).then(setHistory);
+                }}
+                onClearAll={() => {
+                  const bridge = getDesktopBridge();
+                  if (!bridge) return;
+                  if (activeTab === 'favorites') {
+                    void bridge.favorites.clear(activeProfileId || undefined).then(() => {
+                      setFavorites([]);
+                      showToast('Favorites cleared.');
+                    });
+                  } else {
+                    void bridge.history.clear(activeProfileId || undefined).then(() => {
+                      setHistory([]);
+                      showToast('Watch history cleared.');
+                    });
+                  }
+                }}
+              />
+            </Suspense>
           )}
         </main>
       </div>
 
-      {/* 2D Multi-Channel EPG Grid Modal (G key) — Player remains visible above grid */}
-      <EpgGridModal
-        open={epgGridOpen}
-        onClose={() => setEpgGridOpen(false)}
-        channels={liveChannels}
-        activeMedia={activeMedia}
-        nowNextByChannel={nowNextByChannel}
-        epgOffsetHours={activeProfile?.epgOffsetHours || 0}
-        videoStage={
-          <VideoStageSlot
-            host={videoHostEl}
-            parkingRef={videoParkingRef}
-            active={epgGridOpen}
-          />
-        }
-        onSelectChannelSingleClick={(ch) => {
-          if (isItemLocked(ch, settings, parentalUnlocked)) {
-            requestParentalUnlock(() => void handlePlayChannel(ch));
-          } else {
-            void handlePlayChannel(ch);
-          }
-        }}
-        onSelectChannelDoubleClick={(ch) => {
-          const go = () => {
-            void handlePlayChannel(ch);
-            setEpgGridOpen(false);
-          };
-          if (isItemLocked(ch, settings, parentalUnlocked)) {
-            requestParentalUnlock(go);
-          } else {
-            go();
-          }
-        }}
-        onPlayArchive={(ch, prog) => void handlePlayArchive(ch, prog)}
-        reminderSlotIds={reminderSlotIdSet}
-        scheduledDvrSlotIds={scheduledDvrSlotIdSet}
-        onToggleReminder={handleToggleProgramReminder}
-        onToggleScheduledDvr={handleToggleProgramScheduledDvr}
-        onOpenEpgSettings={() => {
-          setSettingsTab('epg');
-          setSettingsOpen(true);
-        }}
-      />
-
-      {/* Unified Command Palette (Ctrl+K) */}
-      <CommandPalette
-        open={commandPaletteOpen}
-        onClose={() => setCommandPaletteOpen(false)}
-        activeProfileId={activeProfileId}
-        profiles={profiles}
-        liveItems={liveChannels}
-        vodItems={vodItems}
-        seriesItems={seriesItems}
-        t={t}
-        onSelectMedia={(item) => {
-          const go = () => {
-            if (item.kind === 'live') {
-              setActiveTab('live');
-              void handlePlayChannel(item);
-            } else if (item.kind === 'vod') {
-              setActiveTab('vod');
-              setPendingMediaSelection({ item, autoPlay: true, nonce: Date.now() });
-            } else {
-              setActiveTab('series');
-              setPendingMediaSelection({ item, autoPlay: false, nonce: Date.now() });
+      {/* Lazy-Loaded Heavy Modals (zero initial startup cost until opened) */}
+      {epgGridOpen && (
+        <Suspense fallback={null}>
+          <EpgGridModal
+            open={epgGridOpen}
+            onClose={() => setEpgGridOpen(false)}
+            channels={liveChannels}
+            activeMedia={activeMedia}
+            nowNextByChannel={nowNextByChannel}
+            epgOffsetHours={activeProfile?.epgOffsetHours || 0}
+            videoStage={
+              <VideoStageSlot
+                host={videoHostEl}
+                parkingRef={videoParkingRef}
+                active={epgGridOpen}
+              />
             }
-          };
-          if (isItemLocked(item, settings, parentalUnlocked)) {
-            requestParentalUnlock(go);
-          } else {
-            go();
-          }
-        }}
-        onSelectProfile={(id) => void handleSelectProfile(id)}
-        onOpenSettings={(tab) => {
-          setSettingsTab(tab);
-          setSettingsOpen(true);
-        }}
-      />
+            onSelectChannelSingleClick={(ch) => {
+              if (isItemLocked(ch, settings, parentalUnlocked)) {
+                requestParentalUnlock(() => void handlePlayChannel(ch));
+              } else {
+                void handlePlayChannel(ch);
+              }
+            }}
+            onSelectChannelDoubleClick={(ch) => {
+              const go = () => {
+                void handlePlayChannel(ch);
+                setEpgGridOpen(false);
+              };
+              if (isItemLocked(ch, settings, parentalUnlocked)) {
+                requestParentalUnlock(go);
+              } else {
+                go();
+              }
+            }}
+            onPlayArchive={(ch, prog) => void handlePlayArchive(ch, prog)}
+            reminderSlotIds={reminderSlotIdSet}
+            scheduledDvrSlotIds={scheduledDvrSlotIdSet}
+            onToggleReminder={handleToggleProgramReminder}
+            onToggleScheduledDvr={handleToggleProgramScheduledDvr}
+            onOpenEpgSettings={() => {
+              setSettingsTab('epg');
+              setSettingsOpen(true);
+            }}
+          />
+        </Suspense>
+      )}
 
-      {/* Settings Modal */}
-      <SettingsModal
-        open={settingsOpen}
-        initialTab={settingsTab}
-        onClose={() => setSettingsOpen(false)}
-        t={t}
-        profiles={profiles}
-        activeProfileId={activeProfileId}
-        settings={settings}
-        preferredPlayer={preferredPlayer}
-        detectedPlayers={detectedPlayers}
-        epgMappings={epgMappings}
-        onSaveProfile={async (prof) => {
-          const bridge = getDesktopBridge();
-          if (!bridge) return;
-          await bridge.profiles.save(prof);
-          await bridge.profiles.setActive(prof.id);
-          await loadAppState();
-          await syncProfileCatalog(prof);
-        }}
-        onUpdateProfileMetadata={async (prof) => {
-          const bridge = getDesktopBridge();
-          if (!bridge) return;
-          await bridge.profiles.save(prof);
-          const profData = await bridge.profiles.list();
-          setProfiles(profData.profiles);
-        }}
-        onDeleteProfile={async (id) => {
-          const bridge = getDesktopBridge();
-          if (!bridge) return;
-          await bridge.profiles.delete(id);
-          await loadAppState();
-        }}
-        onSelectProfile={(id) => void handleSelectProfile(id)}
-        onSyncActiveProfile={async () => {
-          if (activeProfile) await syncProfileCatalog(activeProfile);
-        }}
-        onUpdateSettings={async (patch) => {
-          const bridge = getDesktopBridge();
-          const next = { ...settings, ...patch };
-          setSettings(next);
-          if (bridge) {
-            const saved = await bridge.profiles.updateSettings(patch);
-            setSettings(saved);
-          }
-        }}
-        onChangePreferredPlayer={handleChangePreferredPlayer}
-        onRefreshDetectedPlayers={refreshDetectedPlayers}
-        onReloadEpg={async (urls) => {
-          const bridge = getDesktopBridge();
-          if (!bridge) return;
-          const summary = await bridge.epg.loadXmltv({ urls, profileId: activeProfileId });
-          await refreshMappingsAndNowNext(
-            activeProfileId,
-            liveChannels,
-            activeProfile?.epgOffsetHours || 0,
-            settings.epgFuzzyEnabled
-          );
-          showToast(
-            `EPG loaded: ${summary.channelCount} channels, ${summary.programCount} programmes.`
-          );
-        }}
-        onDeleteEpgMapping={async (channelKey) => {
-          const bridge = getDesktopBridge();
-          if (!bridge) return;
-          await bridge.epg.deleteMapping(channelKey, activeProfileId || undefined);
-          await refreshMappingsAndNowNext(
-            activeProfileId,
-            liveChannels,
-            activeProfile?.epgOffsetHours || 0,
-            settings.epgFuzzyEnabled
-          );
-        }}
-        onVtxImported={async () => {
-          await loadAppState();
-          showToast('VTX1: sync imported successfully.');
-        }}
-        parentalUnlocked={parentalUnlocked}
-        onRefreshSettings={async () => {
-          const bridge = getDesktopBridge();
-          if (!bridge) return;
-          const next = await bridge.profiles.getSettings();
-          setSettings(next);
-          if (!next.parentalEnabled) setParentalUnlocked(false);
-        }}
-        onLockParentalNow={() => {
-          setParentalUnlocked(false);
-          showToast('Parental control locked.');
-        }}
-        onRequestParentalUnlock={() => {
-          setSettingsOpen(false);
-          requestParentalUnlock();
-        }}
-        updaterStatus={updaterStatus}
-        onOpenProfilePicker={() => setProfilePickerOpen(true)}
-        liveCategories={categories.live}
-        liveChannels={liveChannels}
-        onDeadChannelsHidden={(count) => {
-          setCatalogPrefsRev((r) => r + 1);
-          showToast(`Hidden ${count} dead channel(s) from Live TV.`);
-        }}
-        initialEditProfile={settingsEditProfile}
-        onConsumedInitialEditProfile={() => setSettingsEditProfile(null)}
-      />
+      {commandPaletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={commandPaletteOpen}
+            onClose={() => setCommandPaletteOpen(false)}
+            activeProfileId={activeProfileId}
+            profiles={profiles}
+            liveItems={liveChannels}
+            vodItems={vodItems}
+            seriesItems={seriesItems}
+            t={t}
+            onSelectMedia={(item) => {
+              const go = () => {
+                if (item.kind === 'live') {
+                  setActiveTab('live');
+                  void handlePlayChannel(item);
+                } else if (item.kind === 'vod') {
+                  setActiveTab('vod');
+                  setPendingMediaSelection({ item, autoPlay: true, nonce: Date.now() });
+                } else {
+                  setActiveTab('series');
+                  setPendingMediaSelection({ item, autoPlay: false, nonce: Date.now() });
+                }
+              };
+              if (isItemLocked(item, settings, parentalUnlocked)) {
+                requestParentalUnlock(go);
+              } else {
+                go();
+              }
+            }}
+            onSelectProfile={(id) => void handleSelectProfile(id)}
+            onOpenSettings={(tab) => {
+              setSettingsTab(tab);
+              setSettingsOpen(true);
+            }}
+          />
+        </Suspense>
+      )}
 
-      {/* Exact VortixTV "Who's watching?" Full-Screen Profile Picker Modal */}
-      <ProfilePickerModal
-        open={profilePickerOpen}
-        profiles={profiles}
-        activeProfileId={activeProfileId}
-        onSelectProfile={(id) => void handleSelectProfile(id)}
-        onAddProfile={() => {
-          setSettingsEditProfile(null);
-          setSettingsTab('profiles');
-          setSettingsOpen(true);
-        }}
-        onEditProfile={(prof) => {
-          setSettingsEditProfile(prof);
-          setSettingsTab('profiles');
-          setSettingsOpen(true);
-        }}
-        onManageProfiles={() => {
-          setSettingsEditProfile(null);
-          setSettingsTab('profiles');
-          setSettingsOpen(true);
-        }}
-        onClose={() => setProfilePickerOpen(false)}
-      />
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsModal
+            open={settingsOpen}
+            initialTab={settingsTab}
+            onClose={() => setSettingsOpen(false)}
+            t={t}
+            profiles={profiles}
+            activeProfileId={activeProfileId}
+            settings={settings}
+            preferredPlayer={preferredPlayer}
+            detectedPlayers={detectedPlayers}
+            epgMappings={epgMappings}
+            onSaveProfile={async (prof) => {
+              const bridge = getDesktopBridge();
+              if (!bridge) return;
+              await bridge.profiles.save(prof);
+              await bridge.profiles.setActive(prof.id);
+              await loadAppState();
+              await syncProfileCatalog(prof);
+            }}
+            onUpdateProfileMetadata={async (prof) => {
+              const bridge = getDesktopBridge();
+              if (!bridge) return;
+              await bridge.profiles.save(prof);
+              const profData = await bridge.profiles.list();
+              setProfiles(profData.profiles);
+            }}
+            onDeleteProfile={async (id) => {
+              const bridge = getDesktopBridge();
+              if (!bridge) return;
+              await bridge.profiles.delete(id);
+              await loadAppState();
+            }}
+            onSelectProfile={(id) => void handleSelectProfile(id)}
+            onSyncActiveProfile={async () => {
+              if (activeProfile) await syncProfileCatalog(activeProfile);
+            }}
+            onUpdateSettings={async (patch) => {
+              const bridge = getDesktopBridge();
+              const next = { ...settings, ...patch };
+              setSettings(next);
+              if (bridge) {
+                const saved = await bridge.profiles.updateSettings(patch);
+                setSettings(saved);
+              }
+            }}
+            onChangePreferredPlayer={handleChangePreferredPlayer}
+            onRefreshDetectedPlayers={refreshDetectedPlayers}
+            onReloadEpg={async (urls) => {
+              const bridge = getDesktopBridge();
+              if (!bridge) return;
+              const summary = await bridge.epg.loadXmltv({ urls, profileId: activeProfileId });
+              await refreshMappingsAndNowNext(
+                activeProfileId,
+                liveChannels,
+                activeProfile?.epgOffsetHours || 0,
+                settings.epgFuzzyEnabled
+              );
+              showToast(
+                `EPG loaded: ${summary.channelCount} channels, ${summary.programCount} programmes.`
+              );
+            }}
+            onDeleteEpgMapping={async (channelKey) => {
+              const bridge = getDesktopBridge();
+              if (!bridge) return;
+              await bridge.epg.deleteMapping(channelKey, activeProfileId || undefined);
+              await refreshMappingsAndNowNext(
+                activeProfileId,
+                liveChannels,
+                activeProfile?.epgOffsetHours || 0,
+                settings.epgFuzzyEnabled
+              );
+            }}
+            onVtxImported={async () => {
+              await loadAppState();
+              showToast('VTX1: sync imported successfully.');
+            }}
+            parentalUnlocked={parentalUnlocked}
+            onRefreshSettings={async () => {
+              const bridge = getDesktopBridge();
+              if (!bridge) return;
+              const next = await bridge.profiles.getSettings();
+              setSettings(next);
+              if (!next.parentalEnabled) setParentalUnlocked(false);
+            }}
+            onLockParentalNow={() => {
+              setParentalUnlocked(false);
+              showToast('Parental control locked.');
+            }}
+            onRequestParentalUnlock={() => {
+              setSettingsOpen(false);
+              requestParentalUnlock();
+            }}
+            updaterStatus={updaterStatus}
+            onOpenProfilePicker={() => setProfilePickerOpen(true)}
+            liveCategories={categories.live}
+            liveChannels={liveChannels}
+            onDeadChannelsHidden={(count) => {
+              setCatalogPrefsRev((r) => r + 1);
+              showToast(`Hidden ${count} dead channel(s) from Live TV.`);
+            }}
+            initialEditProfile={settingsEditProfile}
+            onConsumedInitialEditProfile={() => setSettingsEditProfile(null)}
+          />
+        </Suspense>
+      )}
 
-      {/* Quick Clean & Category Manager Modal (Group 3) */}
-      <QuickCleanModal
-        open={quickCleanKind !== null}
-        onClose={() => setQuickCleanKind(null)}
-        profileId={activeProfileId || 'default'}
-        initialKind={quickCleanKind || 'live'}
-        categoriesByKind={categories}
-        settings={settings}
-        onUpdateSettings={(patch) => {
-          const bridge = getDesktopBridge();
-          setSettings((s) => ({ ...s, ...patch }));
-          if (bridge) {
-            void bridge.profiles.updateSettings(patch).then((saved) => setSettings(saved));
-          }
-        }}
-        onPrefsChanged={() => setCatalogPrefsRev((r) => r + 1)}
-      />
+      {profilePickerOpen && (
+        <Suspense fallback={null}>
+          <ProfilePickerModal
+            open={profilePickerOpen}
+            profiles={profiles}
+            activeProfileId={activeProfileId}
+            onSelectProfile={(id) => void handleSelectProfile(id)}
+            onAddProfile={() => {
+              setSettingsEditProfile(null);
+              setSettingsTab('profiles');
+              setSettingsOpen(true);
+            }}
+            onEditProfile={(prof) => {
+              setSettingsEditProfile(prof);
+              setSettingsTab('profiles');
+              setSettingsOpen(true);
+            }}
+            onManageProfiles={() => {
+              setSettingsEditProfile(null);
+              setSettingsTab('profiles');
+              setSettingsOpen(true);
+            }}
+            onClose={() => setProfilePickerOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {quickCleanKind !== null && (
+        <Suspense fallback={null}>
+          <QuickCleanModal
+            open={quickCleanKind !== null}
+            onClose={() => setQuickCleanKind(null)}
+            profileId={activeProfileId || 'default'}
+            initialKind={quickCleanKind || 'live'}
+            categoriesByKind={categories}
+            settings={settings}
+            onUpdateSettings={(patch) => {
+              const bridge = getDesktopBridge();
+              setSettings((s) => ({ ...s, ...patch }));
+              if (bridge) {
+                void bridge.profiles.updateSettings(patch).then((saved) => setSettings(saved));
+              }
+            }}
+            onPrefsChanged={() => setCatalogPrefsRev((r) => r + 1)}
+          />
+        </Suspense>
+      )}
 
       {/* Parental Control PIN Prompt Dialog */}
       <PinLockDialog
@@ -3168,123 +2898,7 @@ export const App: React.FC = () => {
         }}
       />
 
-      {/* Auto-Tune Reminder Floating Banner */}
-      {activeReminderBanner && (
-        <div
-          role="alert"
-          className="fixed top-14 right-4 z-50 w-80 rounded-2xl border border-amber-400/50 bg-[#0b1022]/95 backdrop-blur-xl shadow-2xl p-3.5 space-y-2.5"
-        >
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
-                Starting Soon · Auto-Tune in {activeReminderBanner.countdownSec}s
-              </div>
-              <div className="text-xs font-bold text-white truncate mt-0.5">
-                {activeReminderBanner.reminder.programTitle}
-              </div>
-              <div className="text-[11px] text-slate-400 truncate">
-                {activeReminderBanner.reminder.channelName}
-              </div>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                const rem = activeReminderBanner.reminder;
-                setActiveReminderBanner(null);
-                void findChannelById(rem.channelId, rem.channelName).then((ch) => {
-                  if (ch) {
-                    setActiveTab('live');
-                    void handlePlayChannel(ch);
-                  }
-                });
-              }}
-              className="flex-1 py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer"
-              style={{ background: 'var(--accent-primary)' }}
-            >
-              Tune Now
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveReminderBanner(null)}
-              className="px-3 py-1.5 rounded-lg text-xs text-slate-300 bg-white/10 hover:bg-white/20 cursor-pointer"
-            >
-              Dismiss
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Floating Update Notification Card */}
-      {updaterStatus &&
-        (updaterStatus.state === 'available' || updaterStatus.state === 'downloaded') &&
-        updaterStatus.availableVersion &&
-        updateBannerDismissedVer !== `${updaterStatus.state}:${updaterStatus.availableVersion}` && (
-          <div
-            role="status"
-            className="fixed bottom-14 right-4 z-50 w-80 rounded-2xl border border-emerald-400/45 bg-[#0b1022]/95 backdrop-blur-xl shadow-2xl p-3.5 space-y-2.5"
-          >
-            <div className="space-y-0.5">
-              <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
-                {updaterStatus.state === 'downloaded'
-                  ? `Update Ready · v${updaterStatus.availableVersion}`
-                  : `New Update Available · v${updaterStatus.availableVersion}`}
-              </div>
-              <div className="text-xs text-slate-200 leading-snug">
-                {updaterStatus.message ||
-                  `VortixTV v${updaterStatus.availableVersion} is available.`}
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              {updaterStatus.state === 'downloaded' ? (
-                <button
-                  type="button"
-                  onClick={() => void getDesktopBridge()?.updater.install()}
-                  className="flex-1 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
-                >
-                  Restart &amp; Install
-                </button>
-              ) : updaterStatus.supportedSelfUpdate ? (
-                <button
-                  type="button"
-                  onClick={() => void getDesktopBridge()?.updater.download()}
-                  className="flex-1 py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer"
-                  style={{ background: 'var(--accent-primary)' }}
-                >
-                  Download Now
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() =>
-                    void getDesktopBridge()?.app.openExternal(
-                      updaterStatus.releaseUrl ||
-                        'https://github.com/Rusty24h/VortixTV-Windows/releases'
-                    )
-                  }
-                  className="flex-1 py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer"
-                  style={{ background: 'var(--accent-primary)' }}
-                >
-                  Download Release
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() =>
-                  setUpdateBannerDismissedVer(
-                    `${updaterStatus.state}:${updaterStatus.availableVersion || ''}`
-                  )
-                }
-                className="px-3 py-1.5 rounded-lg text-xs text-slate-300 bg-white/10 hover:bg-white/20 cursor-pointer"
-              >
-                Later
-              </button>
-            </div>
-          </div>
-        )}
-
-      {/* Draggable & Resizable Floating Corner Mini-Player (persists corner/size across sessions) */}
+      {/* Draggable & Resizable Floating Corner Mini-Player */}
       {showFloatingMiniPlayer && activeMedia && (
         <FloatingMiniPlayer
           title={activeMedia.title}
@@ -3316,16 +2930,23 @@ export const App: React.FC = () => {
         </FloatingMiniPlayer>
       )}
 
-      {/* Toast Notification */}
-      {toast && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 max-w-md px-4 py-2 rounded-xl border vtx-panel-strong shadow-2xl text-xs font-medium text-white break-words"
-        >
-          {toast}
-        </div>
-      )}
+      <AppOverlays
+        activeReminderBanner={activeReminderBanner}
+        onTuneReminderNow={(rem) => {
+          setActiveReminderBanner(null);
+          void findChannelById(rem.channelId, rem.channelName).then((ch) => {
+            if (ch) {
+              setActiveTab('live');
+              void handlePlayChannel(ch);
+            }
+          });
+        }}
+        onDismissReminder={() => setActiveReminderBanner(null)}
+        updaterStatus={updaterStatus}
+        updateBannerDismissedVer={updateBannerDismissedVer}
+        onDismissUpdateBanner={setUpdateBannerDismissedVer}
+        toast={toast}
+      />
     </div>
   );
 };

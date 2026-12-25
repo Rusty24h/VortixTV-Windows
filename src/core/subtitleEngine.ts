@@ -1,5 +1,10 @@
 import type React from 'react';
-import type { EmbeddedMpvSubtitleStyle, PlaybackTrack } from '../shared/types/playback';
+import type {
+  EmbeddedMpvSubtitleStyle,
+  HdrToneMappingMode,
+  PlaybackTrack,
+  VideoPictureSettings,
+} from '../shared/types/playback';
 import type { AppSettings, AspectRatioMode } from '../shared/types/profile';
 
 export interface SubtitleCue {
@@ -16,7 +21,73 @@ export interface LoadedExternalSubtitle {
 }
 
 const ASPECT_STORAGE_KEY = 'vtx_channel_aspect_map_v1';
+const SERIES_TRACK_PREFS_KEY = 'vtx_series_track_prefs_v1';
 export const ASPECT_RATIO_MODES: AspectRatioMode[] = ['fit', '16:9', 'zoom', 'stretch'];
+
+export interface SeriesTrackPrefs {
+  audioLang?: string;
+  subtitleLang?: string;
+  subtitleOffsetSec?: number;
+  updatedAt: number;
+}
+
+export function getSeriesTrackPrefs(seriesId?: string): SeriesTrackPrefs | null {
+  if (!seriesId || typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(SERIES_TRACK_PREFS_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, SeriesTrackPrefs>;
+    return map[seriesId] || null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveSeriesTrackPrefs(
+  seriesId: string | undefined,
+  patch: Partial<Omit<SeriesTrackPrefs, 'updatedAt'>>
+): void {
+  if (!seriesId || typeof localStorage === 'undefined') return;
+  try {
+    const raw = localStorage.getItem(SERIES_TRACK_PREFS_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, SeriesTrackPrefs>) : {};
+    const prev = map[seriesId] || { updatedAt: 0 };
+    map[seriesId] = { ...prev, ...patch, updatedAt: Date.now() };
+    const keys = Object.keys(map);
+    if (keys.length > 250) {
+      keys.sort((a, b) => (map[a]?.updatedAt || 0) - (map[b]?.updatedAt || 0));
+      for (const k of keys.slice(0, keys.length - 250)) {
+        delete map[k];
+      }
+    }
+    localStorage.setItem(SERIES_TRACK_PREFS_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function extractSeasonEpisode(raw: string): { seasonNum?: number; episodeNum?: number } {
+  const text = String(raw || '');
+  const sxe = text.match(/\bS(\d{1,2})\s*[-._]?\s*E(\d{1,3})\b/i);
+  if (sxe) {
+    return { seasonNum: Number(sxe[1]), episodeNum: Number(sxe[2]) };
+  }
+  const numX = text.match(/\b(\d{1,2})x(\d{1,3})\b/i);
+  if (numX) {
+    return { seasonNum: Number(numX[1]), episodeNum: Number(numX[2]) };
+  }
+  const verbose = text.match(/\bSeason\s*(\d{1,2})\b.*?\b(?:Episode|Ep\.?)\s*(\d{1,3})\b/i);
+  if (verbose) {
+    return { seasonNum: Number(verbose[1]), episodeNum: Number(verbose[2]) };
+  }
+  return {};
+}
+
+const RTL_CHAR_RE = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/;
+
+export function hasRtlText(text: string): boolean {
+  return RTL_CHAR_RE.test(String(text || ''));
+}
 
 export function getChannelAspectRatio(
   mediaKey: string | undefined,
@@ -81,14 +152,99 @@ function cleanCueText(lines: string[]): string {
     .trim();
 }
 
+function parseAssDialogueText(raw: string): string {
+  // Skip vector drawing lines (e.g. {\p1}m 0 0 l 100 0...)
+  if (/\{[^}]*\\p[1-9][^}]*\}/.test(raw)) return '';
+  return raw
+    .replace(/\\N/g, '\n')
+    .replace(/\\n/g, '\n')
+    .replace(/\\h/g, '\u00A0')
+    .replace(/\{[^}]*\}/g, '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join('\n')
+    .trim();
+}
+
 /**
- * Parses `.srt` and `.vtt` subtitle text into sorted `SubtitleCue[]`.
+ * Parses Advanced SubStation Alpha (`.ass`) and SubStation Alpha (`.ssa`) dialogue events
+ * into sorted `SubtitleCue[]`.
+ */
+export function parseAssSubtitleCues(rawText: string): SubtitleCue[] {
+  const normalized = String(rawText || '')
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n');
+
+  const lines = normalized.split('\n');
+  let inEvents = false;
+  let startIdx = 1;
+  let endIdx = 2;
+  let textIdx = 9;
+  const cues: SubtitleCue[] = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith(';')) continue;
+    if (line.startsWith('[') && line.endsWith(']')) {
+      inEvents = line.toLowerCase() === '[events]';
+      continue;
+    }
+    if (inEvents && /^format\s*:/i.test(line)) {
+      const cols = line
+        .slice(line.indexOf(':') + 1)
+        .split(',')
+        .map((c) => c.trim().toLowerCase());
+      const sI = cols.indexOf('start');
+      const eI = cols.indexOf('end');
+      const tI = cols.indexOf('text');
+      if (sI >= 0) startIdx = sI;
+      if (eI >= 0) endIdx = eI;
+      if (tI >= 0) textIdx = tI;
+      continue;
+    }
+    if (!/^dialogue\s*:/i.test(line)) continue;
+
+    const payload = line.slice(line.indexOf(':') + 1).trim();
+    // Split up to textIdx commas so commas inside dialogue text stay intact
+    const fields: string[] = [];
+    let cursor = 0;
+    for (let f = 0; f < textIdx; f++) {
+      const comma = payload.indexOf(',', cursor);
+      if (comma < 0) break;
+      fields.push(payload.slice(cursor, comma).trim());
+      cursor = comma + 1;
+    }
+    fields.push(payload.slice(cursor));
+    if (fields.length <= Math.max(startIdx, endIdx, textIdx)) continue;
+
+    const startSec = parseSubtitleTimestampSec(fields[startIdx]);
+    const endSec = parseSubtitleTimestampSec(fields[endIdx]);
+    if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec) continue;
+
+    const text = parseAssDialogueText(fields[textIdx] || '');
+    if (!text) continue;
+    cues.push({ startSec, endSec, text });
+  }
+
+  cues.sort((a, b) => a.startSec - b.startSec);
+  return cues;
+}
+
+/**
+ * Parses `.srt`, `.vtt`, and `.ass`/`.ssa` subtitle text into sorted `SubtitleCue[]`.
  */
 export function parseSubtitleCues(rawText: string): SubtitleCue[] {
   const normalized = String(rawText || '')
     .replace(/^\uFEFF/, '')
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n');
+
+  if (/(?:^|\n)\[Events\]/i.test(normalized) || /(?:^|\n)Dialogue\s*:/i.test(normalized)) {
+    const assCues = parseAssSubtitleCues(normalized);
+    if (assCues.length > 0) return assCues;
+  }
 
   const blocks = normalized.split(/\n{2,}/);
   const cues: SubtitleCue[] = [];
@@ -256,7 +412,54 @@ export function buildSubtitleCueStyle(settings?: AppSettings): React.CSSProperti
     color: hexToRgba(colorHex, textOpacity),
     backgroundColor: bgOpacity > 0 ? hexToRgba(bgHex, bgOpacity) : 'transparent',
     textShadow: edgeMap[edge] || edgeMap.outline,
+    unicodeBidi: 'plaintext',
   };
+}
+
+export const DEFAULT_PICTURE_SETTINGS: VideoPictureSettings = {
+  deinterlace: false,
+  hdrToneMapping: 'auto',
+  brightness: 0,
+  contrast: 0,
+  saturation: 0,
+};
+
+export function getPictureSettingsFromAppSettings(settings?: AppSettings): VideoPictureSettings {
+  const tone = (settings?.videoHdrToneMapping || 'auto') as HdrToneMappingMode;
+  return {
+    deinterlace: Boolean(settings?.videoDeinterlace),
+    hdrToneMapping: ['auto', 'bt.2446a', 'hable', 'clip'].includes(tone) ? tone : 'auto',
+    brightness: Math.max(-50, Math.min(50, Math.round(settings?.videoBrightness || 0))),
+    contrast: Math.max(-50, Math.min(50, Math.round(settings?.videoContrast || 0))),
+    saturation: Math.max(-50, Math.min(50, Math.round(settings?.videoSaturation || 0))),
+  };
+}
+
+export function isDefaultPictureSettings(picture: VideoPictureSettings): boolean {
+  return (
+    !picture.deinterlace &&
+    picture.hdrToneMapping === 'auto' &&
+    picture.brightness === 0 &&
+    picture.contrast === 0 &&
+    picture.saturation === 0
+  );
+}
+
+/**
+ * Builds a CSS `filter` string for HTML5 `<video>` picture controls matching MPV's -50..+50 sliders.
+ */
+export function buildVideoPictureFilter(picture: VideoPictureSettings): string | undefined {
+  const parts: string[] = [];
+  if (picture.brightness !== 0) {
+    parts.push(`brightness(${(1 + picture.brightness / 100).toFixed(2)})`);
+  }
+  if (picture.contrast !== 0) {
+    parts.push(`contrast(${(1 + picture.contrast / 100).toFixed(2)})`);
+  }
+  if (picture.saturation !== 0) {
+    parts.push(`saturate(${Math.max(0, 1 + picture.saturation / 50).toFixed(2)})`);
+  }
+  return parts.length > 0 ? parts.join(' ') : undefined;
 }
 
 /**

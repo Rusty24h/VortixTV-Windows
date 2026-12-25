@@ -4,12 +4,8 @@ import {
   AlertTriangle,
   ArrowLeft,
   Bookmark,
-  BookmarkPlus,
-  Check,
   CircleDot,
   ExternalLink,
-  FastForward,
-  FileText,
   Gauge,
   History,
   Layers,
@@ -23,11 +19,9 @@ import {
   Radio,
   Ratio,
   RotateCcw,
-  Search,
   SkipForward,
   Square,
   Subtitles,
-  Trash2,
   Volume2,
   VolumeX,
   X,
@@ -35,19 +29,13 @@ import {
 import type { CatalogItem, OpenSubtitleSearchResult, SeriesEpisode } from '../shared/types/media';
 import type {
   DetectedPlayersResult,
+  EmbeddedMpvCutout,
   ExternalPlayerKind,
   PlaybackProgressRecord,
   StreamTelemetrySnapshot,
   UnsupportedCodecNotice,
 } from '../shared/types/playback';
-import type {
-  AppSettings,
-  AspectRatioMode,
-  SubtitleEdgeKind,
-  SubtitleFontKind,
-  SubtitlePositionKind,
-  SubtitleSizeKind,
-} from '../shared/types/profile';
+import type { AppSettings, AspectRatioMode } from '../shared/types/profile';
 import { formatTimeSec, getDesktopBridge, type ActivePlaybackMedia } from '../core/desktopBridge';
 import {
   addVodBookmark,
@@ -64,17 +52,37 @@ import {
   ASPECT_RATIO_MODES,
   buildEmbeddedMpvSubtitleStyle,
   buildSubtitleCueStyle,
+  buildVideoPictureFilter,
   cleanSubtitleTitle,
+  extractSeasonEpisode,
   findActiveSubtitleText,
   getChannelAspectRatio,
+  getPictureSettingsFromAppSettings,
+  getSeriesTrackPrefs,
+  matchPreferredTrack,
+  normalizeLangCode,
   parseSubtitleCues,
   saveChannelAspectRatio,
+  saveSeriesTrackPrefs,
   type LoadedExternalSubtitle,
 } from '../core/subtitleEngine';
 import { resolveKeymap } from '../core/systemTools';
 import type { PlayerController } from '../core/playerController';
+import {
+  PlayerChannelDrawer,
+  PlayerEpisodesDrawer,
+  SkipIntroPill,
+  UpNextOverlayCard,
+} from './player/PlayerDrawers';
+import {
+  PlayerBookmarksPopover,
+  PlayerSleepPopover,
+  PlayerSpeedPopover,
+} from './player/PlayerQuickPopovers';
+import { PlayerSubtitleOverlay } from './player/PlayerSubtitleOverlay';
+import { PlayerTrackMenu, type PlayerTrackMenuTab } from './player/PlayerTrackMenu';
 
-interface VideoStageProps {
+export interface VideoStageProps {
   controller: PlayerController;
   media: ActivePlaybackMedia | null;
   telemetry: StreamTelemetrySnapshot;
@@ -151,7 +159,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const [hasOpenDialog, setHasOpenDialog] = useState(false);
   const [showTelemetry, setShowTelemetry] = useState(true);
   const [showTracksMenu, setShowTracksMenu] = useState(false);
-  const [tracksMenuTab, setTracksMenuTab] = useState<'subtitles' | 'style' | 'audio'>('subtitles');
+  const [tracksMenuTab, setTracksMenuTab] = useState<PlayerTrackMenuTab>('subtitles');
   const [showSpeedMenu, setShowSpeedMenu] = useState(false);
   const [showBookmarksMenu, setShowBookmarksMenu] = useState(false);
   const [showSleepMenu, setShowSleepMenu] = useState(false);
@@ -171,7 +179,6 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const [upNextRemainingSec, setUpNextRemainingSec] = useState<number | null>(null);
   const [upNextCancelledForId, setUpNextCancelledForId] = useState<string>('');
 
-  // Group 2 states: Aspect Ratio, Sleep Timer, Live Numeric Channel Jump, External/Dual/Online Subtitles
   const [aspectMode, setAspectMode] = useState<AspectRatioMode>('fit');
   const [sleepEndAtMs, setSleepEndAtMs] = useState<number | null>(null);
   const [sleepRemainingMin, setSleepRemainingMin] = useState<number>(0);
@@ -198,19 +205,41 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const numJumpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastEndedNonceRef = useRef<number>(playbackEndedNonce);
+  const appliedSeriesTrackMemForIdRef = useRef<string>('');
 
   const isExternal = telemetry.engine === 'mpv' || telemetry.engine === 'vlc';
   const isEmbeddedMpv = telemetry.engine === 'mpv-embedded';
   const isLive = media?.kind === 'live' && !media?.isArchive;
   const isArchive = Boolean(media?.isArchive);
-  const isVodOrSeries = Boolean(media && (media.kind === 'vod' || media.kind === 'series' || isArchive));
+  const isVodOrSeries = Boolean(
+    media && (media.kind === 'vod' || media.kind === 'series' || isArchive)
+  );
 
-  // Sync aspectRatio & subtitle sync offset into PlayerController (for real-time Embedded MPV control)
+  const pictureSettings = useMemo(
+    () => getPictureSettingsFromAppSettings(settings),
+    [
+      settings?.videoDeinterlace,
+      settings?.videoHdrToneMapping,
+      settings?.videoBrightness,
+      settings?.videoContrast,
+      settings?.videoSaturation,
+    ]
+  );
+  const videoPictureFilter = useMemo(
+    () => buildVideoPictureFilter(pictureSettings),
+    [pictureSettings]
+  );
+
+  // Sync aspectRatio, subtitle delay, and live picture controls into PlayerController & Embedded MPV
   useEffect(() => {
-    controller.configureRuntimePreferences({ aspectMode, subDelaySec: subOffsetSec });
-  }, [controller, aspectMode, subOffsetSec]);
+    controller.configureRuntimePreferences({
+      aspectMode,
+      subDelaySec: subOffsetSec,
+      picture: pictureSettings,
+    });
+  }, [controller, aspectMode, subOffsetSec, pictureSettings]);
 
-  // Sync live subtitle styling (size, color, backdrop opacity, edge, position) into Embedded Native MPV
+  // Sync live subtitle styling into Embedded Native MPV
   useEffect(() => {
     if (!isEmbeddedMpv) return;
     const bridge = getDesktopBridge();
@@ -232,7 +261,28 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     settings?.subtitlePosition,
   ]);
 
-  // Track any open modal <dialog> so native Embedded MPV HWND hides cleanly underneath modals
+  // Restore remembered per-series embedded audio/subtitle track languages when tracks appear
+  useEffect(() => {
+    if (!media?.seriesId || !media.id) return;
+    if (appliedSeriesTrackMemForIdRef.current === media.id) return;
+    if (telemetry.audioTracks.length === 0 && telemetry.subtitleTracks.length === 0) return;
+    const prefs = getSeriesTrackPrefs(media.seriesId);
+    if (!prefs) return;
+    appliedSeriesTrackMemForIdRef.current = media.id;
+
+    if (prefs.audioLang) {
+      const hitA = matchPreferredTrack(telemetry.audioTracks, prefs.audioLang);
+      if (hitA && !hitA.selected) void controller.setAudioTrack(hitA.id);
+    }
+    if (prefs.subtitleLang === 'off') {
+      void controller.setSubtitleTrack('no');
+    } else if (prefs.subtitleLang) {
+      const hitS = matchPreferredTrack(telemetry.subtitleTracks, prefs.subtitleLang);
+      if (hitS && !hitS.selected) void controller.setSubtitleTrack(hitS.id);
+    }
+  }, [media?.id, media?.seriesId, telemetry.audioTracks, telemetry.subtitleTracks, controller]);
+
+  // Track full-screen modal <dialog> so native Embedded MPV hides cleanly underneath Settings/EPG/Palette
   useEffect(() => {
     if (!isEmbeddedMpv) {
       setHasOpenDialog(false);
@@ -252,12 +302,10 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     return () => obs.disconnect();
   }, [isEmbeddedMpv]);
 
-  const anyEmbeddedMenuOpen = showTracksMenu || showSpeedMenu || showBookmarksMenu || showSleepMenu;
-  const shouldHideEmbeddedHwnd = Boolean(
-    embeddedMpvOccluded || hasOpenDialog || anyEmbeddedMenuOpen || !media
-  );
+  // Floating player popovers (Subtitles/Style/Picture/Audio, Speed, Bookmarks, Sleep) stay LIVE over
+  // hardware MPV using Win32 DWM SetWindowRgn cutouts — only full modals or occlusion hide MPV!
+  const shouldHideEmbeddedHwnd = Boolean(embeddedMpvOccluded || hasOpenDialog || !media);
 
-  // Sync Embedded MPV child HWND bounds & visibility to the exact mpvViewportRef DOM rectangle
   useEffect(() => {
     const bridge = getDesktopBridge();
     if (!bridge?.embeddedMpv || !isEmbeddedMpv) return;
@@ -273,11 +321,33 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         void bridge.embeddedMpv.setVisible(false);
         return;
       }
+      // Measure any active floating HTML overlays inside the stage so Win32 punches live cutouts
+      const cutouts: EmbeddedMpvCutout[] = [];
+      const stageEl = stageRef.current;
+      if (stageEl) {
+        const overlays = stageEl.querySelectorAll<HTMLElement>('[data-mpv-overlay="true"]');
+        overlays.forEach((ov) => {
+          const ovRect = ov.getBoundingClientRect();
+          const ix1 = Math.max(r.left, ovRect.left);
+          const iy1 = Math.max(r.top, ovRect.top);
+          const ix2 = Math.min(r.right, ovRect.right);
+          const iy2 = Math.min(r.bottom, ovRect.bottom);
+          if (ix2 - ix1 > 2 && iy2 - iy1 > 2) {
+            cutouts.push({
+              x: Math.floor(ix1),
+              y: Math.floor(iy1),
+              width: Math.ceil(ix2 - ix1),
+              height: Math.ceil(iy2 - iy1),
+            });
+          }
+        });
+      }
       void bridge.embeddedMpv.setBounds({
         x: Math.round(r.left),
         y: Math.round(r.top),
         width: Math.round(r.width),
         height: Math.round(r.height),
+        cutouts,
       });
       void bridge.embeddedMpv.setVisible(true);
     };
@@ -289,7 +359,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     if (el && ro) ro.observe(el);
     window.addEventListener('resize', pushBounds);
     window.addEventListener('scroll', pushBounds, true);
-    const syncInterval = setInterval(pushBounds, 180);
+    const syncInterval = setInterval(pushBounds, 160);
 
     return () => {
       cancelAnimationFrame(rafId);
@@ -305,6 +375,13 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     osdVisible,
     drawerOpen,
     episodesDrawerOpen,
+    showTracksMenu,
+    tracksMenuTab,
+    showSpeedMenu,
+    showBookmarksMenu,
+    showSleepMenu,
+    upNextRemainingSec,
+    osdFeedback,
     miniMode,
     compact,
   ]);
@@ -365,9 +442,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       Math.min(liveBufferRange.end - 0.5, v.currentTime + deltaSec)
     );
     v.currentTime = target;
-    showQuickFeedback(
-      deltaSec < 0 ? `Time-Shift ${deltaSec}s` : `Time-Shift +${deltaSec}s`
-    );
+    showQuickFeedback(deltaSec < 0 ? `Time-Shift ${deltaSec}s` : `Time-Shift +${deltaSec}s`);
   };
 
   const jumpToLiveEdge = () => {
@@ -386,18 +461,14 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     const onFsChange = () => {
       const fsNow = Boolean(document.fullscreenElement);
       setIsFullscreen(fsNow);
-      if (fsNow) {
-        setOsdVisible(true);
-        setWakeNonce((n) => n + 1);
-      } else {
-        setOsdVisible(true);
-      }
+      setOsdVisible(true);
+      if (fsNow) setWakeNonce((n) => n + 1);
     };
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  // Load media-scoped bookmarks, series intro duration, and reset Up-Next state when media changes
+  // Load media-scoped bookmarks, series preferences, sidecar subtitles, and optional online auto-fetch
   useEffect(() => {
     setShowSpeedMenu(false);
     setShowBookmarksMenu(false);
@@ -410,87 +481,118 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     setSecondarySub(null);
     setOnlineSubResults([]);
     setOnlineSubErr('');
-    setSubOffsetSec(settings?.subtitleOffsetSec ?? 0);
+    appliedSeriesTrackMemForIdRef.current = '';
+
+    const seriesPrefs = media?.seriesId ? getSeriesTrackPrefs(media.seriesId) : null;
+    setSubOffsetSec(seriesPrefs?.subtitleOffsetSec ?? settings?.subtitleOffsetSec ?? 0);
     setOnlineSubQuery(cleanSubtitleTitle(media?.seriesTitle || media?.title || ''));
-    if (settings?.preferredSubLang && settings.preferredSubLang !== 'off') {
-      setOnlineSubLang(settings.preferredSubLang);
+    const preferredLang =
+      seriesPrefs?.subtitleLang && seriesPrefs.subtitleLang !== 'off'
+        ? seriesPrefs.subtitleLang
+        : settings?.preferredSubLang && settings.preferredSubLang !== 'off'
+          ? settings.preferredSubLang
+          : '';
+    if (preferredLang) {
+      setOnlineSubLang(preferredLang);
     }
+
     setAspectMode(
       getChannelAspectRatio(media?.channelKey || media?.id, settings?.defaultAspectRatio || 'fit')
     );
-    if (media?.id) {
-      setBookmarks(listVodBookmarks(media.id));
-    } else {
-      setBookmarks([]);
-    }
-    if (media?.seriesId) {
-      setSeriesIntroSec(
-        getSeriesIntroSkipSec(media.seriesId, settings?.defaultSkipIntroSec ?? 85)
-      );
-    } else {
-      setSeriesIntroSec(settings?.defaultSkipIntroSec ?? 85);
-    }
+    setBookmarks(media?.id ? listVodBookmarks(media.id) : []);
+    setSeriesIntroSec(
+      media?.seriesId
+        ? getSeriesIntroSkipSec(media.seriesId, settings?.defaultSkipIntroSec ?? 85)
+        : settings?.defaultSkipIntroSec ?? 85
+    );
     if (media?.seasonNum) {
       setEpisodeDrawerSeasonNum(media.seasonNum);
     }
 
-    // Optional auto-fetch online subtitle on VOD/Series start (works free without any API key!)
-    if (
-      media &&
-      (media.kind === 'vod' || media.kind === 'series') &&
-      settings?.openSubtitlesAutoFetch
-    ) {
-      const bridge = getDesktopBridge();
-      if (bridge) {
-        let cancelled = false;
-        void bridge.subtitles
-          .searchOnline({
-            query: cleanSubtitleTitle(media.seriesTitle || media.title),
-            language:
-              settings.preferredSubLang && settings.preferredSubLang !== 'off'
-                ? settings.preferredSubLang
-                : 'en',
-            tmdbId: media.tmdbId,
-            imdbId: media.imdbId,
-            kind: media.kind,
-            seasonNum: media.seasonNum,
-            episodeNum: media.episodeNum,
-            provider: settings.openSubtitlesApiKey ? 'auto' : 'free',
-          })
-          .then(async (hits) => {
-            if (cancelled || !hits.length) return;
-            const first = hits[0];
-            const dl = await bridge.subtitles.downloadOnline({
-              fileId: first.fileId,
-              downloadUrl: first.downloadUrl,
-              fileName: first.fileName,
-              source: first.source,
+    const bridge = getDesktopBridge();
+    if (!bridge || !media) return;
+
+    let cancelled = false;
+
+    // 1. Auto-load sidecar .srt/.vtt/.ass when playing an offline downloaded movie or episode
+    if (media.offlineDownloadId && bridge.downloads?.getSidecarSubtitle) {
+      void bridge.downloads
+        .getSidecarSubtitle(media.offlineDownloadId)
+        .then((sub) => {
+          if (cancelled || !sub?.text) return;
+          const cues = parseSubtitleCues(sub.text);
+          if (cues.length === 0) return;
+          setPrimarySub({ label: sub.fileName, encoding: sub.encoding, cues });
+          if (controller.getTelemetry().engine === 'mpv-embedded') {
+            void bridge.subtitles.applyToEmbeddedMpv({
+              text: sub.text,
+              fileName: sub.fileName,
+              slot: 'primary',
             });
-            if (cancelled) return;
-            const cues = parseSubtitleCues(dl.text);
-            if (cues.length > 0) {
-              setPrimarySub({
-                label: dl.fileName,
-                language: first.language,
-                encoding: dl.encoding,
-                cues,
-              });
-              if (controller.getTelemetry().engine === 'mpv-embedded') {
-                void bridge.subtitles.applyToEmbeddedMpv({
-                  text: dl.text,
-                  fileName: dl.fileName,
-                  slot: 'primary',
-                });
-              }
-              showQuickFeedback(`Auto-loaded subtitle: ${first.language.toUpperCase()}`);
-            }
-          })
-          .catch(() => undefined);
-        return () => {
-          cancelled = true;
-        };
-      }
+          }
+          showQuickFeedback(`Loaded offline subtitle: ${sub.fileName}`);
+        })
+        .catch(() => undefined);
+      return () => {
+        cancelled = true;
+      };
     }
+
+    // 2. Optional auto-fetch free keyless online subtitle on VOD/Series start (with smart SxxExx parsing)
+    if (
+      (media.kind === 'vod' || media.kind === 'series') &&
+      (settings?.openSubtitlesAutoFetch ||
+        (media.kind === 'series' && seriesPrefs?.subtitleLang && seriesPrefs.subtitleLang !== 'off'))
+    ) {
+      const parsedEp = extractSeasonEpisode(media.title);
+      const effectiveSeason = media.seasonNum ?? parsedEp.seasonNum;
+      const effectiveEpisode = media.episodeNum ?? parsedEp.episodeNum;
+      const langToUse = preferredLang || 'en';
+      void bridge.subtitles
+        .searchOnline({
+          query: cleanSubtitleTitle(media.seriesTitle || media.title),
+          language: langToUse,
+          tmdbId: media.tmdbId,
+          imdbId: media.imdbId,
+          kind: media.kind,
+          seasonNum: effectiveSeason,
+          episodeNum: effectiveEpisode,
+          provider: settings?.openSubtitlesApiKey ? 'auto' : 'free',
+        })
+        .then(async (hits) => {
+          if (cancelled || !hits.length) return;
+          const first = hits[0];
+          const dl = await bridge.subtitles.downloadOnline({
+            fileId: first.fileId,
+            downloadUrl: first.downloadUrl,
+            fileName: first.fileName,
+            source: first.source,
+          });
+          if (cancelled) return;
+          const cues = parseSubtitleCues(dl.text);
+          if (cues.length > 0) {
+            setPrimarySub({
+              label: dl.fileName,
+              language: first.language,
+              encoding: dl.encoding,
+              cues,
+            });
+            if (controller.getTelemetry().engine === 'mpv-embedded') {
+              void bridge.subtitles.applyToEmbeddedMpv({
+                text: dl.text,
+                fileName: dl.fileName,
+                slot: 'primary',
+              });
+            }
+            showQuickFeedback(`Auto-loaded subtitle: ${first.language.toUpperCase()}`);
+          }
+        })
+        .catch(() => undefined);
+    }
+
+    return () => {
+      cancelled = true;
+    };
   }, [
     media?.id,
     media?.channelKey,
@@ -498,15 +600,18 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     media?.seasonNum,
     media?.episodeNum,
     media?.tmdbId,
+    media?.imdbId,
     media?.title,
     media?.seriesTitle,
     media?.kind,
+    media?.offlineDownloadId,
     settings?.defaultSkipIntroSec,
     settings?.defaultAspectRatio,
     settings?.subtitleOffsetSec,
     settings?.openSubtitlesAutoFetch,
     settings?.openSubtitlesApiKey,
     settings?.preferredSubLang,
+    controller,
   ]);
 
   // Sleep Timer live countdown & clean auto-stop
@@ -531,7 +636,6 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     return () => clearInterval(id);
   }, [sleepEndAtMs, onStop]);
 
-  // Silently auto-hide ALL controls, overlays, and cursor after configurable timeout in fullscreen
   const anyOverlayPinned =
     drawerOpen ||
     episodesDrawerOpen ||
@@ -548,18 +652,11 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       setOsdVisible(true);
       return;
     }
-
     setOsdVisible(true);
-    const tHide = setTimeout(() => {
-      setOsdVisible(false);
-    }, osdTimeoutMs);
-
-    return () => {
-      clearTimeout(tHide);
-    };
+    const tHide = setTimeout(() => setOsdVisible(false), osdTimeoutMs);
+    return () => clearTimeout(tHide);
   }, [isFullscreen, anyOverlayPinned, wakeNonce, osdTimeoutMs]);
 
-  // Compute next episode for Series binge watching
   const nextEpisodeMatch = useMemo(() => {
     if (!media || media.kind !== 'series' || !media.seriesSeasons?.length) return null;
     return findNextEpisode(
@@ -575,7 +672,6 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     return m;
   }, [progressRecords]);
 
-  // Trigger Up-Next countdown either near end of episode (last 20s) or immediately on EOF
   const autoplayEnabled = settings?.autoplayNextEpisode !== false;
   const countdownTotalSec = Math.max(5, Math.min(30, settings?.nextEpisodeCountdownSec ?? 10));
 
@@ -595,9 +691,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       telemetry.durationSec - telemetry.positionSec <= 20 &&
       !telemetry.paused;
     const endedNow = playbackEndedNonce !== lastEndedNonceRef.current;
-    if (endedNow) {
-      lastEndedNonceRef.current = playbackEndedNonce;
-    }
+    if (endedNow) lastEndedNonceRef.current = playbackEndedNonce;
     if ((nearEnd || endedNow) && upNextRemainingSec === null) {
       setUpNextRemainingSec(countdownTotalSec);
     }
@@ -615,7 +709,6 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     upNextRemainingSec,
   ]);
 
-  // Tick Up-Next countdown once per second and auto-play next episode at 0
   useEffect(() => {
     if (upNextRemainingSec === null) return;
     if (!nextEpisodeMatch || !media?.sourceSeries || !onSelectEpisode) {
@@ -639,9 +732,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     const idx = ASPECT_RATIO_MODES.indexOf(aspectMode);
     const next = ASPECT_RATIO_MODES[(idx + 1) % ASPECT_RATIO_MODES.length];
     setAspectMode(next);
-    if (media) {
-      saveChannelAspectRatio(media.channelKey || media.id, next);
-    }
+    if (media) saveChannelAspectRatio(media.channelKey || media.id, next);
     const labels: Record<AspectRatioMode, string> = {
       fit: 'Fit (Original)',
       '16:9': '16:9 Widescreen',
@@ -666,7 +757,17 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     }
   };
 
-  // Keyboard shortcuts inside VideoStage: A aspect, L last channel, 0-9 Live channel jump or VOD %, [ / ] speed, B bookmark
+  const toggleFullscreen = async () => {
+    const el = stageRef.current;
+    if (!el) return;
+    if (document.fullscreenElement) {
+      await document.exitFullscreen().catch(() => undefined);
+    } else {
+      await el.requestFullscreen().catch(() => undefined);
+    }
+  };
+
+  // Keyboard shortcuts inside VideoStage
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (isFullscreen) setWakeNonce((n) => n + 1);
@@ -687,7 +788,6 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       const km = resolveKeymap(settings?.keymap);
       const key = e.key.toLowerCase();
 
-      // Space -> Play / Pause toggle (skip when focus is on a button/link so we don't double-trigger)
       if (
         (e.code === 'Space' || e.key === ' ') &&
         (!target || (target.tagName !== 'BUTTON' && target.tagName !== 'A'))
@@ -703,14 +803,12 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         return;
       }
 
-      // F -> Toggle Fullscreen
       if (key === 'f') {
         e.preventDefault();
         void toggleFullscreen();
         return;
       }
 
-      // Backspace -> Exit Fullscreen first, or Back out of VOD/Series Theater
       if (e.key === 'Backspace') {
         e.preventDefault();
         if (document.fullscreenElement) {
@@ -721,14 +819,12 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         return;
       }
 
-      // ArrowUp / ArrowDown -> Increase / Decrease Volume by 5%
       if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
         e.preventDefault();
         adjustVolumeBy(e.key === 'ArrowUp' ? 5 : -5);
         return;
       }
 
-      // ArrowLeft / ArrowRight -> Skip -10s / +10s (Shift for +/-30s) on VOD, Series, Catch-Up, Offline & Time-Shift
       if (
         (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
         (isVodOrSeries || !isLive || telemetry.durationSec > 10)
@@ -744,14 +840,12 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         return;
       }
 
-      // Cycle Aspect Ratio (default A)
       if (key === km.aspect) {
         e.preventDefault();
         cycleAspectRatio();
         return;
       }
 
-      // Recall Last Watched Live Channel (default L)
       if (key === km.recall && isLive && previousLiveChannel && onRecallPreviousChannel) {
         e.preventDefault();
         onRecallPreviousChannel();
@@ -759,15 +853,12 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         return;
       }
 
-      // 0-9 on Live TV -> Numeric Channel Jump OSD
       if (isLive && /^[0-9]$/.test(e.key) && channelsForDrawer.length > 0) {
         e.preventDefault();
         setNumJumpBuffer((prev) => {
           const next = (prev + e.key).slice(-4);
           if (numJumpTimerRef.current) clearTimeout(numJumpTimerRef.current);
-          numJumpTimerRef.current = setTimeout(() => {
-            commitNumericChannelJump(next);
-          }, 1400);
+          numJumpTimerRef.current = setTimeout(() => commitNumericChannelJump(next), 1400);
           return next;
         });
         return;
@@ -781,7 +872,6 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
       if (!isVodOrSeries) return;
 
-      // 0-9 percentage jumps on VOD/Series/Archive
       if (/^[0-9]$/.test(e.key) && telemetry.durationSec > 10) {
         e.preventDefault();
         const pct = Number(e.key) * 10;
@@ -791,7 +881,6 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         return;
       }
 
-      // [ and ] step VOD playback speed
       if (e.key === '[' || e.key === ']') {
         e.preventDefault();
         const cur = telemetry.playbackRate || 1;
@@ -806,7 +895,6 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         return;
       }
 
-      // Add a bookmark at the current timestamp (default B)
       if (key === km.bookmark && telemetry.positionSec >= 1) {
         e.preventDefault();
         const updated = addVodBookmark(
@@ -839,7 +927,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     onBack,
   ]);
 
-  // Wake fullscreen controls when window regains focus (e.g. clicking inside Embedded MPV canvas)
+  // Wake fullscreen controls when window regains focus
   useEffect(() => {
     if (!isFullscreen || !isEmbeddedMpv) return;
     const onWinFocus = () => setWakeNonce((n) => n + 1);
@@ -847,15 +935,12 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     return () => window.removeEventListener('focus', onWinFocus);
   }, [isFullscreen, isEmbeddedMpv]);
 
-  // Receive forwarded mouse movement, clicks & keyboard shortcuts directly from Embedded MPV IPC
-  // so fullscreen Escape / Back / Arrows / Space / Double-click & mouse wake ALWAYS work without Alt-Tab
+  // Receive forwarded input events from Embedded MPV IPC
   useEffect(() => {
     if (!isEmbeddedMpv || !media) return;
     const unsub = getDesktopBridge()?.embeddedMpv?.onInput?.((evt) => {
       if (evt.kind === 'mouse-move') {
-        if (document.fullscreenElement) {
-          setWakeNonce((n) => n + 1);
-        }
+        if (document.fullscreenElement) setWakeNonce((n) => n + 1);
         return;
       }
       if (evt.kind === 'click') {
@@ -872,9 +957,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         return;
       }
       if (evt.kind === 'key') {
-        if (document.fullscreenElement) {
-          setWakeNonce((n) => n + 1);
-        }
+        if (document.fullscreenElement) setWakeNonce((n) => n + 1);
         if (evt.key === 'Escape' || evt.key === 'Backspace') {
           if (document.fullscreenElement) {
             void document.exitFullscreen().catch(() => undefined);
@@ -914,7 +997,6 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           });
           return;
         }
-        // Forward remaining single-key shortcuts (a, b, c, e, g, [, ]) cleanly to window
         window.dispatchEvent(new KeyboardEvent('keydown', { key: evt.key, bubbles: true }));
       }
     });
@@ -933,21 +1015,9 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const handleStageMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!isFullscreen) return;
     const prev = lastPointerRef.current;
-    if (prev && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 6) {
-      return;
-    }
+    if (prev && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 6) return;
     lastPointerRef.current = { x: e.clientX, y: e.clientY };
     setWakeNonce((n) => n + 1);
-  };
-
-  const toggleFullscreen = async () => {
-    const el = stageRef.current;
-    if (!el) return;
-    if (document.fullscreenElement) {
-      await document.exitFullscreen().catch(() => undefined);
-    } else {
-      await el.requestFullscreen().catch(() => undefined);
-    }
   };
 
   const showChrome = !isFullscreen || osdVisible || anyOverlayPinned || isExternal;
@@ -961,12 +1031,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   }, [channelsForDrawer, drawerQuery]);
 
   const skipIntroState = useMemo(() => {
-    if (
-      !media ||
-      media.kind !== 'series' ||
-      skipIntroDismissedForId === media.id ||
-      isExternal
-    ) {
+    if (!media || media.kind !== 'series' || skipIntroDismissedForId === media.id || isExternal) {
       return { visible: false, introSec: seriesIntroSec, targetSec: seriesIntroSec };
     }
     return computeSkipIntroState(telemetry.positionSec, telemetry.durationSec, seriesIntroSec);
@@ -1005,7 +1070,9 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           .applyToEmbeddedMpv({ text: loaded.text, fileName: loaded.fileName, slot: 'secondary' })
           .catch(() => undefined);
       }
-      showQuickFeedback(`Secondary sub: ${loaded.fileName} (${loaded.encoding}, ${cues.length} cues)`);
+      showQuickFeedback(
+        `Secondary sub: ${loaded.fileName} (${loaded.encoding}, ${cues.length} cues)`
+      );
     } else {
       setPrimarySub(entry);
       if (isEmbeddedMpv) {
@@ -1023,20 +1090,24 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     setOnlineSubLoading(true);
     setOnlineSubErr('');
     try {
-      const useApiKey = onlineSubProvider === 'opensubtitles' && Boolean(settings?.openSubtitlesApiKey);
+      const useApiKey =
+        onlineSubProvider === 'opensubtitles' && Boolean(settings?.openSubtitlesApiKey);
+      const parsedEp = extractSeasonEpisode(media?.title || onlineSubQuery);
       const hits = await bridge.subtitles.searchOnline({
         query: onlineSubQuery.trim(),
         language: onlineSubLang && onlineSubLang !== 'all' ? onlineSubLang : undefined,
         tmdbId: media?.tmdbId,
         imdbId: media?.imdbId,
         kind: media?.kind === 'series' ? 'series' : 'vod',
-        seasonNum: media?.seasonNum,
-        episodeNum: media?.episodeNum,
+        seasonNum: media?.seasonNum ?? parsedEp.seasonNum,
+        episodeNum: media?.episodeNum ?? parsedEp.episodeNum,
         provider: useApiKey ? 'opensubtitles' : 'free',
       });
       setOnlineSubResults(hits);
       if (hits.length === 0) {
-        setOnlineSubErr('No matching subtitles found. Try simplifying the title or switching language to All.');
+        setOnlineSubErr(
+          'No matching subtitles found. Try simplifying the title or switching language to All.'
+        );
       }
     } catch (err) {
       setOnlineSubErr(err instanceof Error ? err.message : String(err));
@@ -1072,6 +1143,9 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         onUpdateSettings?.({ dualSubtitlesEnabled: true });
       } else {
         setPrimarySub(entry);
+        if (media?.seriesId && hit.language) {
+          saveSeriesTrackPrefs(media.seriesId, { subtitleLang: normalizeLangCode(hit.language) });
+        }
       }
       if (isEmbeddedMpv) {
         await bridge.subtitles
@@ -1121,7 +1195,10 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   }, [numJumpBuffer, channelsForDrawer]);
 
   const hasSeriesEpisodes = Boolean(
-    media?.kind === 'series' && media.sourceSeries && media.seriesSeasons && media.seriesSeasons.length > 0
+    media?.kind === 'series' &&
+      media.sourceSeries &&
+      media.seriesSeasons &&
+      media.seriesSeasons.length > 0
   );
   const activeDrawerSeason = useMemo(() => {
     const seasons = media?.seriesSeasons || [];
@@ -1143,12 +1220,10 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           ? showChrome
             ? 'h-full rounded-none border-0'
             : 'h-full rounded-none border-0 cursor-none'
-          : compact
-            ? 'h-full rounded-xl border border-white/10'
-            : 'h-full rounded-xl border border-white/10'
+          : 'h-full rounded-xl border border-white/10'
       } ${className}`}
     >
-      {/* Top Overlay / Cinema Header: non-overlapping shrink-0 bar when Embedded MPV is active */}
+      {/* Top Overlay / Cinema Header */}
       {media && !(miniMode && !isFullscreen) && (!isEmbeddedMpv || showChrome) && (
         <div
           className={
@@ -1280,7 +1355,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         </div>
       )}
 
-      {/* Middle Video Canvas Row (flex-1 so Embedded MPV HWND + side drawers never overlap!) */}
+      {/* Middle Video Canvas Row */}
       <div className="relative flex-1 min-h-0 flex overflow-hidden">
         <div
           ref={mpvViewportRef}
@@ -1293,10 +1368,10 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           onDoubleClick={() => void toggleFullscreen()}
           className="relative flex-1 min-w-0 h-full bg-black flex items-center justify-center overflow-hidden"
         >
-          {/* Persistent HTML5 <video> element so fullscreen survives channel/episode switches */}
           <video
             ref={videoRef}
             data-aspect-mode={aspectMode}
+            style={videoPictureFilter ? { filter: videoPictureFilter } : undefined}
             className={`${videoAspectClass} bg-black ${isExternal || isEmbeddedMpv ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
             playsInline
             onDoubleClick={(e) => {
@@ -1305,7 +1380,6 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             }}
           />
 
-          {/* Embedded MPV loading/backdrop indicator (visible behind or while HWND is hidden under a menu/modal) */}
           {media && isEmbeddedMpv && (
             <div className="absolute inset-0 flex flex-col items-center justify-center text-slate-400 gap-2 pointer-events-none select-none">
               <div
@@ -1320,46 +1394,26 @@ export const VideoStage: React.FC<VideoStageProps> = ({
               </div>
               <p className="text-xs text-slate-500">
                 {shouldHideEmbeddedHwnd
-                  ? 'Video paused visually while menu is open · Audio active'
+                  ? 'Video paused visually while dialog is open · Audio active'
                   : 'Rendering hardware video inside VortixTV…'}
               </p>
             </div>
           )}
 
-          {/* Styled Primary & Dual External Subtitle Overlay (windowed + fullscreen) */}
-          {(activePrimaryCueText || activeSecondaryCueText) && !isExternal && !isEmbeddedMpv && (
-            <div
-              data-subtitle-overlay="true"
-              className={`absolute inset-x-6 z-20 flex flex-col items-center pointer-events-none gap-1.5 ${
-                settings?.subtitlePosition === 'top'
-                  ? 'top-16'
-                  : settings?.subtitlePosition === 'raised'
-                    ? 'bottom-28'
-                    : 'bottom-16'
-              }`}
-            >
-              {activeSecondaryCueText && (
-                <div
-                  className="px-3 py-1 rounded-md text-center whitespace-pre-line max-w-[85%] leading-snug opacity-95"
-                  style={{ ...subtitleCueStyle, fontSize: '0.95rem' }}
-                >
-                  {activeSecondaryCueText}
-                </div>
-              )}
-              {activePrimaryCueText && (
-                <div
-                  className="px-3.5 py-1 rounded-md text-center whitespace-pre-line max-w-[85%] leading-snug"
-                  style={subtitleCueStyle}
-                >
-                  {activePrimaryCueText}
-                </div>
-              )}
-            </div>
+          {!isExternal && !isEmbeddedMpv && (
+            <PlayerSubtitleOverlay
+              primaryText={activePrimaryCueText}
+              secondaryText={activeSecondaryCueText}
+              position={settings?.subtitlePosition}
+              cueStyle={subtitleCueStyle}
+            />
           )}
 
-          {/* Numeric Channel Jump OSD (0-9 on Live TV) */}
           {numJumpBuffer && (
-            <div className="absolute top-14 right-4 z-30 px-4 py-2.5 rounded-2xl border vtx-panel-strong shadow-2xl text-right">
+            <div
+              data-mpv-overlay="true"
+              className="absolute top-14 right-4 z-30 px-4 py-2.5 rounded-2xl border vtx-panel-strong shadow-2xl text-right"
+            >
               <div className="text-[10px] font-bold uppercase tracking-wider text-blue-300">
                 Channel Jump
               </div>
@@ -1374,25 +1428,27 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             </div>
           )}
 
-          {/* Idle placeholder */}
           {!media && (
             <div className="absolute inset-0 flex flex-col items-center justify-center text-slate-400 gap-2 pointer-events-none">
               <Play className="w-10 h-10 opacity-35" />
-              <p className="text-sm font-medium text-slate-300">Select a channel, movie, or episode</p>
+              <p className="text-sm font-medium text-slate-300">
+                Select a channel, movie, or episode
+              </p>
               <p className="text-xs text-slate-500">
                 Shortcuts: Ctrl+K Search · ←/→ ±10s · ↑/↓ Volume · Space Play/Pause · G EPG · C Channels · E Episodes
               </p>
             </div>
           )}
 
-          {/* Transient OSD Feedback Pill (Seek %, Speed, Bookmark, Skip Intro) */}
           {osdFeedback && (
-            <div className="absolute top-14 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-black/80 border border-white/20 backdrop-blur-md text-xs font-semibold text-white shadow-xl pointer-events-none">
+            <div
+              data-mpv-overlay="true"
+              className="absolute top-14 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-black/80 border border-white/20 backdrop-blur-md text-xs font-semibold text-white shadow-xl pointer-events-none"
+            >
               {osdFeedback}
             </div>
           )}
 
-          {/* External Player Active Overlay (Separate Window MPV / VLC) */}
           {media && isExternal && (
             <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/80 backdrop-blur-md p-6 text-center gap-3">
               <div
@@ -1413,7 +1469,6 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             </div>
           )}
 
-          {/* Unsupported Codec (DTS / TrueHD / Decode Error) One-Click MPV/VLC Fallback Banner */}
           {media && unsupportedCodec && !isExternal && !isEmbeddedMpv && showChrome && (
             <div className="absolute top-14 inset-x-3 z-20 flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-950/90 border border-amber-400/40 backdrop-blur-md text-xs text-amber-100 shadow-lg">
               <div className="flex items-center gap-2 min-w-0">
@@ -1450,229 +1505,65 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           )}
         </div>
 
-        {/* Side-by-Side Flex Drawers for Embedded MPV (zero HWND overlap!) */}
+        {/* Docked Side-by-Side Drawers for Embedded MPV */}
         {isEmbeddedMpv && drawerOpen && channelsForDrawer.length > 0 && onSelectChannel && (
-          <div className="w-72 shrink-0 z-30 border-l vtx-panel-strong flex flex-col shadow-2xl">
-            <div className="p-2.5 border-b border-white/10 flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-white">Channels (C)</span>
-              <button
-                type="button"
-                onClick={() => onToggleDrawer(false)}
-                className="p-1 rounded hover:bg-white/10 text-slate-300 cursor-pointer"
-                aria-label="Close channel drawer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-2 border-b border-white/10">
-              <input
-                type="search"
-                value={drawerQuery}
-                onChange={(e) => setDrawerQuery(e.target.value)}
-                placeholder="Filter channels…"
-                className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-white/5 border border-white/10 text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-400"
-              />
-            </div>
-            <div className="flex-1 overflow-y-auto vtx-scroll p-1.5 space-y-0.5">
-              {filteredDrawerChannels.map((ch) => {
-                const active = media?.id === ch.id;
-                return (
-                  <button
-                    key={ch.id}
-                    type="button"
-                    onClick={() => onSelectChannel(ch)}
-                    className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs text-left transition-colors cursor-pointer ${
-                      active ? 'text-white font-semibold' : 'text-slate-300 hover:bg-white/10'
-                    }`}
-                    style={
-                      active
-                        ? { background: 'var(--accent-surface)', border: '1px solid var(--accent-border)' }
-                        : undefined
-                    }
-                  >
-                    {ch.num !== undefined && (
-                      <span className="text-[10px] font-mono text-slate-400 w-7 shrink-0">
-                        {ch.num}
-                      </span>
-                    )}
-                    <span className="truncate flex-1">{ch.name}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          <PlayerChannelDrawer
+            docked
+            channels={filteredDrawerChannels}
+            activeMediaId={media?.id}
+            query={drawerQuery}
+            onChangeQuery={setDrawerQuery}
+            onSelectChannel={onSelectChannel}
+            onClose={() => onToggleDrawer(false)}
+          />
         )}
-
         {isEmbeddedMpv && episodesDrawerOpen && hasSeriesEpisodes && media?.sourceSeries && onSelectEpisode && (
-          <div className="w-80 shrink-0 z-30 border-l vtx-panel-strong flex flex-col shadow-2xl">
-            <div className="p-2.5 border-b border-white/10 flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-white truncate">
-                  {media.sourceSeries.name}
-                </div>
-                <div className="text-[10px] text-slate-400">Episodes Drawer (E)</div>
-              </div>
-              <button
-                type="button"
-                onClick={() => onToggleEpisodesDrawer?.(false)}
-                className="p-1 rounded hover:bg-white/10 text-slate-300 cursor-pointer"
-                aria-label="Close episodes drawer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="px-2.5 py-2 border-b border-white/10 flex items-center gap-1.5 overflow-x-auto vtx-scroll">
-              {(media.seriesSeasons || []).map((s) => (
-                <button
-                  key={s.seasonNum}
-                  type="button"
-                  onClick={() => setEpisodeDrawerSeasonNum(s.seasonNum)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold shrink-0 cursor-pointer ${
-                    s.seasonNum === activeDrawerSeason?.seasonNum
-                      ? 'text-white'
-                      : 'text-slate-400 hover:bg-white/10'
-                  }`}
-                  style={
-                    s.seasonNum === activeDrawerSeason?.seasonNum
-                      ? { background: 'var(--accent-primary)' }
-                      : undefined
-                  }
-                >
-                  S{s.seasonNum}
-                </button>
-              ))}
-            </div>
-            <div className="flex-1 overflow-y-auto vtx-scroll p-2 space-y-1">
-              {(activeDrawerSeason?.episodes || []).map((ep) => {
-                const active = media.id === ep.id || media.currentEpisode?.id === ep.id;
-                return (
-                  <button
-                    key={ep.id}
-                    type="button"
-                    onClick={() => {
-                      onSelectEpisode(media.sourceSeries!, ep);
-                      onToggleEpisodesDrawer?.(false);
-                    }}
-                    className={`w-full text-left p-2 rounded-xl text-xs transition-colors cursor-pointer ${
-                      active ? 'text-white font-semibold' : 'text-slate-300 hover:bg-white/10'
-                    }`}
-                    style={
-                      active
-                        ? { background: 'var(--accent-surface)', border: '1px solid var(--accent-border)' }
-                        : { border: '1px solid transparent' }
-                    }
-                  >
-                    <div className="truncate">
-                      E{ep.episodeNum} · {ep.title}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          <PlayerEpisodesDrawer
+            docked
+            series={media.sourceSeries}
+            seasons={media.seriesSeasons || []}
+            activeSeason={activeDrawerSeason}
+            activeMediaId={media.id}
+            activeEpisodeId={media.currentEpisode?.id}
+            progressByMediaId={progressByMediaId}
+            onSelectSeasonNum={setEpisodeDrawerSeasonNum}
+            onSelectEpisode={onSelectEpisode}
+            onClose={() => onToggleEpisodesDrawer?.(false)}
+          />
         )}
       </div>
 
-      {/* Per-Series Skip Intro Floating Pill */}
       {skipIntroState.visible && upNextRemainingSec === null && (
-        <div className="absolute right-4 bottom-20 z-20 flex items-center gap-1 rounded-xl bg-black/80 border border-white/20 backdrop-blur-md p-1 shadow-2xl">
-          <button
-            type="button"
-            onClick={() => adjustSeriesIntro(-5)}
-            title="Shorten series intro skip by 5s"
-            className="px-2 py-1.5 rounded-lg text-[11px] font-mono text-slate-300 hover:bg-white/15 cursor-pointer"
-          >
-            -5s
-          </button>
-          <button
-            type="button"
-            onClick={handleSkipIntroNow}
-            className="px-3 py-1.5 rounded-lg text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer shadow"
-            style={{ background: 'var(--accent-primary)' }}
-          >
-            <FastForward className="w-3.5 h-3.5" />
-            Skip Intro (+{skipIntroState.introSec}s)
-          </button>
-          <button
-            type="button"
-            onClick={() => adjustSeriesIntro(5)}
-            title="Extend series intro skip by 5s"
-            className="px-2 py-1.5 rounded-lg text-[11px] font-mono text-slate-300 hover:bg-white/15 cursor-pointer"
-          >
-            +5s
-          </button>
-        </div>
+        <SkipIntroPill
+          introSec={skipIntroState.introSec}
+          onAdjust={adjustSeriesIntro}
+          onSkip={handleSkipIntroNow}
+        />
       )}
 
-      {/* Up-Next Episode Countdown Overlay */}
       {upNextRemainingSec !== null && nextEpisodeMatch && media?.sourceSeries && onSelectEpisode && (
-        <div className="absolute right-4 bottom-20 z-30 w-80 rounded-2xl border vtx-panel-strong p-3.5 shadow-2xl space-y-2.5">
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              <div className="text-[10px] font-bold uppercase tracking-wider text-blue-300">
-                Up Next in {upNextRemainingSec}s
-              </div>
-              <div className="text-xs font-semibold text-white truncate mt-0.5">
-                S{nextEpisodeMatch.season.seasonNum}E{nextEpisodeMatch.episode.episodeNum} ·{' '}
-                {nextEpisodeMatch.episode.title}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setUpNextRemainingSec(null);
-                setUpNextCancelledForId(media.id);
-              }}
-              className="p-1 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer"
-              aria-label="Cancel Up Next"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
-            <div
-              className="h-full rounded-full transition-all duration-1000 ease-linear"
-              style={{
-                width: `${Math.max(
-                  0,
-                  Math.min(100, ((countdownTotalSec - upNextRemainingSec) / countdownTotalSec) * 100)
-                )}%`,
-                background: 'var(--accent-primary)',
-              }}
-            />
-          </div>
-          <div className="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setUpNextRemainingSec(null);
-                setUpNextCancelledForId(media.id);
-              }}
-              className="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-white/10 hover:bg-white/20 text-slate-200 cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                const s = media.sourceSeries!;
-                const ep = nextEpisodeMatch.episode;
-                setUpNextRemainingSec(null);
-                onSelectEpisode(s, ep);
-              }}
-              className="px-3 py-1 rounded-lg text-[11px] font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
-              style={{ background: 'var(--accent-primary)' }}
-            >
-              <SkipForward className="w-3.5 h-3.5" />
-              Play Now
-            </button>
-          </div>
-        </div>
+        <UpNextOverlayCard
+          remainingSec={upNextRemainingSec}
+          totalSec={countdownTotalSec}
+          seasonNum={nextEpisodeMatch.season.seasonNum}
+          episodeNum={nextEpisodeMatch.episode.episodeNum}
+          episodeTitle={nextEpisodeMatch.episode.title}
+          onCancel={() => {
+            setUpNextRemainingSec(null);
+            setUpNextCancelledForId(media.id);
+          }}
+          onPlayNow={() => {
+            const s = media.sourceSeries!;
+            const ep = nextEpisodeMatch.episode;
+            setUpNextRemainingSec(null);
+            onSelectEpisode(s, ep);
+          }}
+        />
       )}
 
       {/* Bottom Transport Controls */}
-      {media && (
-        miniMode && !isFullscreen ? (
+      {media &&
+        (miniMode && !isFullscreen ? (
           <div
             className={
               isEmbeddedMpv
@@ -1700,11 +1591,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                 className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer"
                 aria-label={muted ? 'Unmute' : 'Mute'}
               >
-                {muted || volume === 0 ? (
-                  <VolumeX className="w-3.5 h-3.5" />
-                ) : (
-                  <Volume2 className="w-3.5 h-3.5" />
-                )}
+                {muted || volume === 0 ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
               </button>
             </div>
             <div className="flex items-center gap-1.5">
@@ -1715,11 +1602,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                     const v = videoRef.current;
                     if (!v) return;
                     try {
-                      if (document.pictureInPictureElement) {
-                        await document.exitPictureInPicture();
-                      } else if (v.readyState >= 1) {
-                        await v.requestPictureInPicture();
-                      }
+                      if (document.pictureInPictureElement) await document.exitPictureInPicture();
+                      else if (v.readyState >= 1) await v.requestPictureInPicture();
                     } catch {
                       // ignore
                     }
@@ -1742,1289 +1626,539 @@ export const VideoStage: React.FC<VideoStageProps> = ({
               </button>
             </div>
           </div>
-        ) : (!isEmbeddedMpv || showChrome) ? (
-        <div
-          className={
-            isEmbeddedMpv
-              ? 'relative z-20 shrink-0 px-3 py-2 bg-[#060913]/95 border-t border-white/10 space-y-1.5'
-              : `absolute bottom-0 inset-x-0 z-20 p-2.5 pt-6 bg-gradient-to-t from-black/95 via-black/70 to-transparent space-y-1.5 transition-opacity duration-300 ${
-                  showChrome ? 'opacity-100 pointer-events-auto' : 'opacity-0 invisible pointer-events-none'
-                }`
-          }
-        >
-          {/* Live Time-Shift Buffer Scrub Bar (when buffer window > 6s and timeshift enabled) */}
-          {isLive &&
-            !isExternal &&
-            !isEmbeddedMpv &&
-            settings?.timeshiftEnabled !== false &&
-            liveBufferRange.end - liveBufferRange.start >= 6 && (
-              <div className="flex items-center gap-2 text-[11px] font-mono text-slate-300">
-                <button
-                  type="button"
-                  onClick={() => seekLiveOffset(-15)}
-                  className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] text-white cursor-pointer shrink-0"
-                  title="Rewind Live Time-Shift 15s"
-                >
-                  -15s
-                </button>
-                <input
-                  type="range"
-                  min={Math.floor(liveBufferRange.start)}
-                  max={Math.max(Math.floor(liveBufferRange.start) + 1, Math.floor(liveBufferRange.end))}
-                  value={Math.max(
-                    Math.floor(liveBufferRange.start),
-                    Math.min(Math.floor(liveBufferRange.end), Math.floor(telemetry.positionSec))
-                  )}
-                  onChange={(e) => {
-                    const v = videoRef.current;
-                    if (v) v.currentTime = Number(e.target.value);
-                  }}
-                  className="flex-1 h-1.5 cursor-pointer"
-                  aria-label="Live time-shift timeline"
-                />
-                {liveLagSec > 4 ? (
+        ) : !isEmbeddedMpv || showChrome ? (
+          <div
+            className={
+              isEmbeddedMpv
+                ? 'relative z-20 shrink-0 px-3 py-2 bg-[#060913]/95 border-t border-white/10 space-y-1.5'
+                : `absolute bottom-0 inset-x-0 z-20 p-2.5 pt-6 bg-gradient-to-t from-black/95 via-black/70 to-transparent space-y-1.5 transition-opacity duration-300 ${
+                    showChrome ? 'opacity-100 pointer-events-auto' : 'opacity-0 invisible pointer-events-none'
+                  }`
+            }
+          >
+            {isLive &&
+              !isExternal &&
+              !isEmbeddedMpv &&
+              settings?.timeshiftEnabled !== false &&
+              liveBufferRange.end - liveBufferRange.start >= 6 && (
+                <div className="flex items-center gap-2 text-[11px] font-mono text-slate-300">
                   <button
                     type="button"
-                    onClick={jumpToLiveEdge}
-                    className="px-2 py-0.5 rounded-full bg-red-600 hover:bg-red-500 text-[10px] font-bold text-white cursor-pointer shrink-0"
-                    title="Jump back to Live Edge"
+                    onClick={() => seekLiveOffset(-15)}
+                    className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] text-white cursor-pointer shrink-0"
+                    title="Rewind Live Time-Shift 15s"
                   >
-                    ● LIVE (-{liveLagSec}s)
+                    -15s
                   </button>
-                ) : (
-                  <span className="text-[10px] font-bold text-red-400 shrink-0">● LIVE</span>
-                )}
+                  <input
+                    type="range"
+                    min={Math.floor(liveBufferRange.start)}
+                    max={Math.max(Math.floor(liveBufferRange.start) + 1, Math.floor(liveBufferRange.end))}
+                    value={Math.max(
+                      Math.floor(liveBufferRange.start),
+                      Math.min(Math.floor(liveBufferRange.end), Math.floor(telemetry.positionSec))
+                    )}
+                    onChange={(e) => {
+                      const v = videoRef.current;
+                      if (v) v.currentTime = Number(e.target.value);
+                    }}
+                    className="flex-1 h-1.5 cursor-pointer"
+                    aria-label="Live time-shift timeline"
+                  />
+                  {liveLagSec > 4 ? (
+                    <button
+                      type="button"
+                      onClick={jumpToLiveEdge}
+                      className="px-2 py-0.5 rounded-full bg-red-600 hover:bg-red-500 text-[10px] font-bold text-white cursor-pointer shrink-0"
+                      title="Jump back to Live Edge"
+                    >
+                      ● LIVE (-{liveLagSec}s)
+                    </button>
+                  ) : (
+                    <span className="text-[10px] font-bold text-red-400 shrink-0">● LIVE</span>
+                  )}
+                </div>
+              )}
+
+            {!isLive && telemetry.durationSec > 0 && (
+              <div className="flex items-center gap-2 text-[11px] font-mono text-slate-300">
+                <span>{formatTimeSec(telemetry.positionSec)}</span>
+                <div className="relative flex-1 flex items-center">
+                  <input
+                    type="range"
+                    min={0}
+                    max={Math.max(1, Math.floor(telemetry.durationSec))}
+                    value={Math.floor(telemetry.positionSec)}
+                    onChange={(e) => void controller.seek(Number(e.target.value))}
+                    className="w-full h-1.5 cursor-pointer"
+                    aria-label="Seek timeline"
+                  />
+                  {bookmarks.map((bm) => {
+                    const pct = Math.max(0, Math.min(100, (bm.positionSec / telemetry.durationSec) * 100));
+                    return (
+                      <span
+                        key={bm.id}
+                        title={`${bm.label} (${formatTimeSec(bm.positionSec)})`}
+                        className="pointer-events-none absolute top-1/2 -translate-y-1/2 w-1.5 h-2.5 rounded-full bg-amber-400 shadow"
+                        style={{ left: `calc(${pct}% - 3px)` }}
+                      />
+                    );
+                  })}
+                </div>
+                <span>{formatTimeSec(telemetry.durationSec)}</span>
               </div>
             )}
 
-          {!isLive && telemetry.durationSec > 0 && (
-            <div className="flex items-center gap-2 text-[11px] font-mono text-slate-300">
-              <span>{formatTimeSec(telemetry.positionSec)}</span>
-              <div className="relative flex-1 flex items-center">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => (telemetry.paused ? void controller.play() : void controller.pause())}
+                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
+                  aria-label={telemetry.paused ? 'Play' : 'Pause'}
+                >
+                  {telemetry.paused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (document.fullscreenElement) {
+                      void document.exitFullscreen().catch(() => undefined);
+                    }
+                    onStop();
+                  }}
+                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 transition-colors cursor-pointer"
+                  aria-label="Stop"
+                >
+                  <Square className="w-3.5 h-3.5" />
+                </button>
+
+                {nextEpisodeMatch && media.sourceSeries && onSelectEpisode && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectEpisode(media.sourceSeries!, nextEpisodeMatch.episode)}
+                    className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 transition-colors cursor-pointer"
+                    title={`Next Episode: S${nextEpisodeMatch.season.seasonNum}E${nextEpisodeMatch.episode.episodeNum}`}
+                    aria-label="Next Episode"
+                  >
+                    <SkipForward className="w-3.5 h-3.5" />
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextMuted = !muted;
+                    mutedRef.current = nextMuted;
+                    setMuted(nextMuted);
+                    void controller.setVolume(nextMuted ? 0 : volume);
+                  }}
+                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 transition-colors cursor-pointer"
+                  aria-label={muted ? 'Unmute' : 'Mute'}
+                >
+                  {muted || volume === 0 ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                </button>
                 <input
                   type="range"
                   min={0}
-                  max={Math.max(1, Math.floor(telemetry.durationSec))}
-                  value={Math.floor(telemetry.positionSec)}
-                  onChange={(e) => void controller.seek(Number(e.target.value))}
-                  className="w-full h-1.5 cursor-pointer"
-                  aria-label="Seek timeline"
+                  max={100}
+                  value={muted ? 0 : volume}
+                  onChange={(e) => applyVolumeLevel(Number(e.target.value), false)}
+                  className="w-20 h-1 cursor-pointer hidden sm:block"
+                  aria-label="Volume"
                 />
-                {/* Amber tick markers for saved VOD bookmarks */}
-                {bookmarks.map((bm) => {
-                  const pct = Math.max(0, Math.min(100, (bm.positionSec / telemetry.durationSec) * 100));
-                  return (
-                    <span
-                      key={bm.id}
-                      title={`${bm.label} (${formatTimeSec(bm.positionSec)})`}
-                      className="pointer-events-none absolute top-1/2 -translate-y-1/2 w-1.5 h-2.5 rounded-full bg-amber-400 shadow"
-                      style={{ left: `calc(${pct}% - 3px)` }}
-                    />
-                  );
-                })}
-              </div>
-              <span>{formatTimeSec(telemetry.durationSec)}</span>
-            </div>
-          )}
-
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => (telemetry.paused ? void controller.play() : void controller.pause())}
-                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
-                aria-label={telemetry.paused ? 'Play' : 'Pause'}
-              >
-                {telemetry.paused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  if (document.fullscreenElement) {
-                    void document.exitFullscreen().catch(() => undefined);
-                  }
-                  onStop();
-                }}
-                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 transition-colors cursor-pointer"
-                aria-label="Stop"
-              >
-                <Square className="w-3.5 h-3.5" />
-              </button>
-
-              {nextEpisodeMatch && media.sourceSeries && onSelectEpisode && (
-                <button
-                  type="button"
-                  onClick={() => onSelectEpisode(media.sourceSeries!, nextEpisodeMatch.episode)}
-                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 transition-colors cursor-pointer"
-                  title={`Next Episode: S${nextEpisodeMatch.season.seasonNum}E${nextEpisodeMatch.episode.episodeNum}`}
-                  aria-label="Next Episode"
-                >
-                  <SkipForward className="w-3.5 h-3.5" />
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  const nextMuted = !muted;
-                  mutedRef.current = nextMuted;
-                  setMuted(nextMuted);
-                  void controller.setVolume(nextMuted ? 0 : volume);
-                }}
-                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 transition-colors cursor-pointer"
-                aria-label={muted ? 'Unmute' : 'Mute'}
-              >
-                {muted || volume === 0 ? (
-                  <VolumeX className="w-4 h-4" />
-                ) : (
-                  <Volume2 className="w-4 h-4" />
-                )}
-              </button>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={muted ? 0 : volume}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  applyVolumeLevel(v, false);
-                }}
-                className="w-20 h-1 cursor-pointer hidden sm:block"
-                aria-label="Volume"
-              />
-            </div>
-
-            <div className="flex items-center gap-1.5 relative">
-              {/* VOD Playback Speed Picker (0.5x - 2.0x) */}
-              {isVodOrSeries && !isExternal && (
-                <div className="relative">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowSpeedMenu((v) => !v);
-                      setShowBookmarksMenu(false);
-                      setShowTracksMenu(false);
-                    }}
-                    className={`px-2 py-1 rounded-lg text-[11px] font-mono font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors ${
-                      (telemetry.playbackRate || 1) !== 1
-                        ? 'bg-cyan-500/25 border border-cyan-400/50 text-cyan-200'
-                        : 'bg-white/10 hover:bg-white/20 text-slate-200'
-                    }`}
-                    title="Playback Speed ([ / ])"
-                    aria-label="Playback speed"
-                  >
-                    <Gauge className="w-3 h-3" />
-                    <span>{telemetry.playbackRate || 1}x</span>
-                  </button>
-                  {showSpeedMenu && (
-                    <div className="absolute right-0 bottom-10 w-36 rounded-xl border vtx-panel-strong p-1.5 shadow-2xl text-xs space-y-0.5 z-30">
-                      <div className="text-[10px] font-semibold uppercase text-slate-400 px-2 py-1">
-                        Speed ([ / ])
-                      </div>
-                      {VOD_SPEED_OPTIONS.map((spd) => {
-                        const active = Math.abs((telemetry.playbackRate || 1) - spd) < 0.05;
-                        return (
-                          <button
-                            key={spd}
-                            type="button"
-                            onClick={() => {
-                              const applied = controller.setPlaybackRate(spd);
-                              setShowSpeedMenu(false);
-                              showQuickFeedback(`Playback Speed: ${applied}x`);
-                            }}
-                            className={`w-full flex items-center justify-between px-2 py-1 rounded-md cursor-pointer ${
-                              active
-                                ? 'bg-white/20 text-white font-semibold'
-                                : 'text-slate-300 hover:bg-white/10'
-                            }`}
-                          >
-                            <span>{spd === 1 ? '1x (Normal)' : `${spd}x`}</span>
-                            {active && <Check className="w-3 h-3 text-blue-300" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* VOD Bookmarks Button & Popover */}
-              {isVodOrSeries && (
-                <div className="relative">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowBookmarksMenu((v) => !v);
-                      setShowSpeedMenu(false);
-                      setShowTracksMenu(false);
-                    }}
-                    className={`px-2 py-1 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors ${
-                      bookmarks.length > 0
-                        ? 'bg-amber-500/20 border border-amber-400/40 text-amber-200'
-                        : 'bg-white/10 hover:bg-white/20 text-slate-200'
-                    }`}
-                    title="VOD Bookmarks (B to add)"
-                    aria-label="VOD Bookmarks"
-                  >
-                    <Bookmark className="w-3 h-3" />
-                    {bookmarks.length > 0 && <span>{bookmarks.length}</span>}
-                  </button>
-                  {showBookmarksMenu && (
-                    <div className="absolute right-0 bottom-10 w-64 rounded-xl border vtx-panel-strong p-2 shadow-2xl text-xs space-y-2 z-30">
-                      <div className="flex items-center justify-between gap-2 px-1">
-                        <span className="text-[10px] font-semibold uppercase text-slate-400">
-                          Bookmarks (B)
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const updated = addVodBookmark(
-                              media.id,
-                              telemetry.positionSec,
-                              `At ${formatTimeSec(telemetry.positionSec)}`
-                            );
-                            setBookmarks(updated);
-                            showQuickFeedback(`Bookmarked ${formatTimeSec(telemetry.positionSec)}`);
-                          }}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold text-white cursor-pointer"
-                          style={{ background: 'var(--accent-primary)' }}
-                        >
-                          <BookmarkPlus className="w-3 h-3" /> Add ({formatTimeSec(telemetry.positionSec)})
-                        </button>
-                      </div>
-                      {bookmarks.length === 0 ? (
-                        <div className="text-[11px] text-slate-400 px-1 py-2 text-center">
-                          No bookmarks yet. Press B or click Add.
-                        </div>
-                      ) : (
-                        <div className="max-h-44 overflow-y-auto vtx-scroll space-y-1">
-                          {bookmarks.map((bm) => (
-                            <div
-                              key={bm.id}
-                              className="flex items-center gap-1 rounded-lg bg-white/5 hover:bg-white/10 px-2 py-1"
-                            >
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  void controller.seek(bm.positionSec);
-                                  setShowBookmarksMenu(false);
-                                  showQuickFeedback(`Jumped to ${formatTimeSec(bm.positionSec)}`);
-                                }}
-                                className="flex-1 min-w-0 text-left flex items-center justify-between gap-2 cursor-pointer"
-                              >
-                                <span className="truncate text-slate-200">{bm.label}</span>
-                                <span className="font-mono text-[10px] text-amber-300 shrink-0">
-                                  {formatTimeSec(bm.positionSec)}
-                                </span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setBookmarks(removeVodBookmark(media.id, bm.id))}
-                                className="p-1 rounded text-slate-400 hover:text-red-400 cursor-pointer"
-                                aria-label="Remove bookmark"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {isLive && previousLiveChannel && onRecallPreviousChannel && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onRecallPreviousChannel();
-                    showQuickFeedback(`Recalled: ${previousLiveChannel.name}`);
-                  }}
-                  className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
-                  title={`Recall previous channel: ${previousLiveChannel.name} (L)`}
-                  aria-label="Recall previous channel"
-                >
-                  <History className="w-3.5 h-3.5" />
-                  <span className="hidden md:inline">Prev</span>
-                </button>
-              )}
-
-              {/* Aspect Ratio Switcher (A key) */}
-              {!isExternal && (
-                <button
-                  type="button"
-                  onClick={cycleAspectRatio}
-                  className={`px-2 py-1 rounded-lg text-[11px] font-mono font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors ${
-                    aspectMode !== 'fit'
-                      ? 'bg-blue-500/25 border border-blue-400/50 text-blue-200'
-                      : 'bg-white/10 hover:bg-white/20 text-slate-200'
-                  }`}
-                  title="Cycle Aspect Ratio (A): Fit / 16:9 / Zoom / Stretch"
-                  aria-label="Cycle aspect ratio"
-                >
-                  <Ratio className="w-3 h-3" />
-                  <span className="uppercase">{aspectMode}</span>
-                </button>
-              )}
-
-              {/* Sleep Timer Button & Menu */}
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowSleepMenu((v) => !v);
-                    setShowTracksMenu(false);
-                    setShowSpeedMenu(false);
-                    setShowBookmarksMenu(false);
-                  }}
-                  className={`px-2 py-1 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors ${
-                    sleepRemainingMin > 0
-                      ? 'bg-amber-500/25 border border-amber-400/50 text-amber-200 font-semibold'
-                      : 'bg-white/10 hover:bg-white/20 text-slate-200'
-                  }`}
-                  title="Sleep Timer"
-                  aria-label="Sleep timer"
-                >
-                  <Moon className="w-3.5 h-3.5" />
-                  {sleepRemainingMin > 0 && <span>{sleepRemainingMin}m</span>}
-                </button>
-                {showSleepMenu && (
-                  <div className="absolute right-0 bottom-10 w-36 rounded-xl border vtx-panel-strong p-1.5 shadow-2xl text-xs space-y-0.5 z-30">
-                    <div className="text-[10px] font-semibold uppercase text-slate-400 px-2 py-1">
-                      Sleep Timer
-                    </div>
-                    {SLEEP_TIMER_OPTIONS.map((mins) => (
-                      <button
-                        key={mins}
-                        type="button"
-                        onClick={() => {
-                          if (mins === 0) {
-                            setSleepEndAtMs(null);
-                            showQuickFeedback('Sleep Timer: Off');
-                          } else {
-                            setSleepEndAtMs(Date.now() + mins * 60_000);
-                            showQuickFeedback(`Sleep Timer: ${mins} minutes`);
-                          }
-                          setShowSleepMenu(false);
-                        }}
-                        className="w-full text-left px-2 py-1 rounded-md text-slate-200 hover:bg-white/10 cursor-pointer"
-                      >
-                        {mins === 0 ? 'Off' : `${mins} minutes`}
-                      </button>
-                    ))}
-                  </div>
-                )}
               </div>
 
-              {/* Audio & Pro Subtitles Selector (Always available: Night Mode, Sync Delay, SRT/VTT, Dual, OpenSubtitles) */}
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowTracksMenu((v) => !v);
-                    setShowSpeedMenu(false);
-                    setShowBookmarksMenu(false);
-                    setShowSleepMenu(false);
-                  }}
-                  className={`p-1.5 rounded-lg cursor-pointer transition-colors ${
-                    primarySub || settings?.audioNightMode
-                      ? 'bg-purple-500/25 border border-purple-400/50 text-purple-200'
-                      : 'bg-white/10 hover:bg-white/20 text-slate-200'
-                  }`}
-                  title="Audio, Night Mode & Pro Subtitles"
-                  aria-label="Audio and subtitle tracks"
-                >
-                  <Subtitles className="w-4 h-4" />
-                </button>
-                {showTracksMenu && (
-                  <div
-                    data-player-subtitles-menu="true"
-                    className="absolute right-0 bottom-10 w-[360px] max-w-[92vw] rounded-xl border vtx-panel-strong shadow-2xl text-xs z-30 overflow-hidden"
-                  >
-                    {/* Accessible 3-Tab Header: Subtitles | Style | Audio */}
-                    <div
-                      role="tablist"
-                      aria-label="Player subtitle and audio controls"
-                      className="vtx-tablist bg-black/35 px-1"
-                    >
-                      {(
-                        [
-                          { id: 'subtitles' as const, label: 'Subtitles' },
-                          { id: 'style' as const, label: 'Style' },
-                          { id: 'audio' as const, label: 'Audio' },
-                        ] as const
-                      ).map((tab, idx, arr) => {
-                        const selected = tracksMenuTab === tab.id;
-                        return (
-                          <button
-                            key={tab.id}
-                            id={`vtx-player-tab-${tab.id}`}
-                            type="button"
-                            role="tab"
-                            aria-selected={selected}
-                            tabIndex={selected ? 0 : -1}
-                            onClick={() => setTracksMenuTab(tab.id)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
-                                e.preventDefault();
-                                const nextIdx =
-                                  (idx + (e.key === 'ArrowRight' ? 1 : -1) + arr.length) % arr.length;
-                                setTracksMenuTab(arr[nextIdx].id);
-                                document.getElementById(`vtx-player-tab-${arr[nextIdx].id}`)?.focus();
-                              }
-                            }}
-                            className="vtx-tab text-[11px] font-semibold text-center"
-                          >
-                            {tab.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <div className="max-h-[410px] overflow-y-auto vtx-scroll p-3">
-                      {/* TAB 1: SUBTITLES (Embedded, Local SRT/VTT, Dual, Offset & Free Online Search) */}
-                      <div
-                        role="tabpanel"
-                        aria-labelledby="vtx-player-tab-subtitles"
-                        hidden={tracksMenuTab !== 'subtitles'}
-                      >
-                        <div className="space-y-3">
-                          {/* Embedded Stream Subtitle Tracks */}
-                          {telemetry.subtitleTracks.length > 0 && (
-                            <div className="space-y-1 pb-2.5 border-b border-white/10">
-                              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                                Embedded Subtitles
-                              </div>
-                              <div className="max-h-28 overflow-y-auto vtx-scroll space-y-0.5">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    void controller.setSubtitleTrack('no');
-                                    setShowTracksMenu(false);
-                                  }}
-                                  className="w-full text-left px-2 py-1 rounded-md text-slate-300 hover:bg-white/10 cursor-pointer"
-                                >
-                                  Off
-                                </button>
-                                {telemetry.subtitleTracks.map((tr) => (
-                                  <button
-                                    key={`s_${tr.id}`}
-                                    type="button"
-                                    onClick={() => {
-                                      void controller.setSubtitleTrack(tr.id);
-                                      setShowTracksMenu(false);
-                                    }}
-                                    className={`w-full text-left px-2 py-1 rounded-md cursor-pointer ${
-                                      tr.selected
-                                        ? 'bg-white/20 text-white font-semibold'
-                                        : 'text-slate-300 hover:bg-white/10'
-                                    }`}
-                                  >
-                                    {tr.title || tr.lang || `Subtitle ${tr.id}`}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-                          )}
-
-                          {/* Local .SRT / .VTT Loader, Dual Subtitles & Sync Offset */}
-                          <div className="space-y-2 pb-2.5 border-b border-white/10">
-                            <div className="flex items-center justify-between">
-                              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                                External Subtitles (.SRT / .VTT)
-                              </span>
-                              {(primarySub || secondarySub) && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setPrimarySub(null);
-                                    setSecondarySub(null);
-                                    if (isEmbeddedMpv) {
-                                      void controller.setSubtitleTrack('no');
-                                    }
-                                  }}
-                                  className="text-[10px] text-red-300 hover:underline cursor-pointer"
-                                >
-                                  Clear
-                                </button>
-                              )}
-                            </div>
-
-                            <div className="flex gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => void handleLoadLocalSubtitle('primary')}
-                                className="flex-1 px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer"
-                              >
-                                <FileText className="w-3 h-3" /> Load Primary
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void handleLoadLocalSubtitle('secondary')}
-                                className="flex-1 px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer"
-                              >
-                                <FileText className="w-3 h-3" /> Dual 2nd
-                              </button>
-                            </div>
-
-                            {primarySub && (
-                              <div className="text-[11px] text-emerald-300 truncate">
-                                Primary: {primarySub.label} ({primarySub.cues.length} cues)
-                              </div>
-                            )}
-                            {secondarySub && (
-                              <div className="text-[11px] text-cyan-300 truncate">
-                                Secondary: {secondarySub.label} ({secondarySub.cues.length} cues)
-                              </div>
-                            )}
-
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-slate-300">Sub Offset</span>
-                              <div className="flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setSubOffsetSec((s) => Math.max(-5, Math.round((s - 0.25) * 100) / 100))
-                                  }
-                                  className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[11px] cursor-pointer"
-                                >
-                                  -0.25s
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setSubOffsetSec(0)}
-                                  title="Click to reset offset to 0s"
-                                  className="w-12 text-center font-mono text-[11px] text-slate-200 hover:text-white cursor-pointer"
-                                >
-                                  {subOffsetSec > 0 ? '+' : ''}
-                                  {subOffsetSec.toFixed(2)}s
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setSubOffsetSec((s) => Math.min(5, Math.round((s + 0.25) * 100) / 100))
-                                  }
-                                  className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[11px] cursor-pointer"
-                                >
-                                  +0.25s
-                                </button>
-                              </div>
-                            </div>
-                          </div>
-
-                          {/* Free Keyless + OpenSubtitles Online Search */}
-                          <div className="space-y-2">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                                OpenSubtitles Online Search
-                              </span>
-                              <div className="inline-flex rounded-md border border-white/10 bg-black/40 p-0.5 text-[10px]">
-                                <button
-                                  type="button"
-                                  onClick={() => setOnlineSubProvider('free')}
-                                  className={`px-1.5 py-0.5 rounded font-semibold cursor-pointer ${
-                                    onlineSubProvider === 'free'
-                                      ? 'bg-emerald-500/25 text-emerald-200'
-                                      : 'text-slate-400 hover:text-white'
-                                  }`}
-                                >
-                                  Free (No Key)
-                                </button>
-                                {settings?.openSubtitlesApiKey && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setOnlineSubProvider('opensubtitles')}
-                                    className={`px-1.5 py-0.5 rounded font-semibold cursor-pointer ${
-                                      onlineSubProvider === 'opensubtitles'
-                                        ? 'bg-blue-500/25 text-blue-200'
-                                        : 'text-slate-400 hover:text-white'
-                                    }`}
-                                  >
-                                    API Key
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-
-                            <div className="flex gap-1">
-                              <input
-                                type="text"
-                                data-online-sub-input="true"
-                                value={onlineSubQuery}
-                                onChange={(e) => setOnlineSubQuery(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') void handleSearchOpenSubtitles();
-                                }}
-                                placeholder="Movie or episode title…"
-                                className="flex-1 min-w-0 px-2 py-1.5 rounded-lg bg-black/40 border border-white/15 text-[11px] text-white"
-                              />
-                              <select
-                                value={onlineSubLang}
-                                onChange={(e) => setOnlineSubLang(e.target.value)}
-                                aria-label="Online subtitle language"
-                                className="px-1.5 py-1.5 rounded-lg bg-black/45 border border-white/15 text-[11px] text-slate-200 cursor-pointer"
-                              >
-                                <option value="all" className="bg-slate-900">All</option>
-                                <option value="en" className="bg-slate-900">EN</option>
-                                <option value="ar" className="bg-slate-900">AR</option>
-                                <option value="fr" className="bg-slate-900">FR</option>
-                                <option value="es" className="bg-slate-900">ES</option>
-                                <option value="de" className="bg-slate-900">DE</option>
-                                <option value="it" className="bg-slate-900">IT</option>
-                                <option value="pt" className="bg-slate-900">PT</option>
-                                <option value="tr" className="bg-slate-900">TR</option>
-                                <option value="ru" className="bg-slate-900">RU</option>
-                                <option value="nl" className="bg-slate-900">NL</option>
-                                <option value="pl" className="bg-slate-900">PL</option>
-                              </select>
-                              <button
-                                type="button"
-                                data-online-sub-search-btn="true"
-                                disabled={onlineSubLoading}
-                                onClick={() => void handleSearchOpenSubtitles()}
-                                className="px-2.5 py-1.5 rounded-lg text-white cursor-pointer disabled:opacity-50"
-                                style={{ background: 'var(--accent-primary)' }}
-                                aria-label="Search OpenSubtitles"
-                              >
-                                <Search className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-
-                            {onlineSubLoading && (
-                              <div className="text-[11px] text-slate-400">Searching free subtitles…</div>
-                            )}
-                            {onlineSubErr && (
-                              <div className="text-[10px] text-amber-300">{onlineSubErr}</div>
-                            )}
-                            {onlineSubResults.length > 0 && (
-                              <div className="max-h-36 overflow-y-auto vtx-scroll space-y-1 pt-0.5">
-                                {onlineSubResults.slice(0, 12).map((hit) => (
-                                  <div
-                                    key={`${hit.fileId}_${hit.downloadUrl || ''}`}
-                                    className="px-2 py-1 rounded-md bg-white/5 hover:bg-white/10 flex items-center justify-between gap-1.5"
-                                  >
-                                    <button
-                                      type="button"
-                                      onClick={() => void handleApplyOnlineSub(hit, 'primary')}
-                                      className="flex-1 min-w-0 text-left flex items-center justify-between gap-2 cursor-pointer"
-                                      title="Load as primary subtitle"
-                                    >
-                                      <span className="truncate text-[11px] text-slate-200">
-                                        {hit.release || hit.fileName}
-                                      </span>
-                                      <span className="text-[10px] font-mono uppercase text-blue-300 shrink-0">
-                                        {hit.language}
-                                      </span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => void handleApplyOnlineSub(hit, 'secondary')}
-                                      className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[9px] font-semibold text-cyan-200 shrink-0 cursor-pointer"
-                                      title="Load as secondary dual subtitle"
-                                    >
-                                      +2nd
-                                    </button>
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* TAB 2: LIVE IN-PLAYER SUBTITLE STYLING (Size, Font, Color, Edge, Position, Opacity) */}
-                      <div
-                        role="tabpanel"
-                        aria-labelledby="vtx-player-tab-style"
-                        hidden={tracksMenuTab !== 'style'}
-                      >
-                        <div className="space-y-3" data-player-subtitle-style-panel="true">
-                          {/* Compact Live Caption Preview */}
-                          <div className="h-14 rounded-lg border border-white/10 bg-gradient-to-br from-slate-900 to-black flex items-center justify-center px-2 overflow-hidden">
-                            <span
-                              className="px-2.5 py-0.5 rounded text-center leading-tight truncate max-w-full"
-                              style={subtitleCueStyle}
-                            >
-                              Subtitle Preview
-                            </span>
-                          </div>
-
-                          {/* Size */}
-                          <div className="space-y-1">
-                            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                              Text Size
-                            </div>
-                            <div className="grid grid-cols-4 gap-1">
-                              {(
-                                [
-                                  { id: 'small' as SubtitleSizeKind, label: 'Small' },
-                                  { id: 'medium' as SubtitleSizeKind, label: 'Medium' },
-                                  { id: 'large' as SubtitleSizeKind, label: 'Large' },
-                                  { id: 'xlarge' as SubtitleSizeKind, label: 'X-Large' },
-                                ] as const
-                              ).map((sz) => {
-                                const active = (settings?.subtitleSize || 'medium') === sz.id;
-                                return (
-                                  <button
-                                    key={sz.id}
-                                    type="button"
-                                    data-player-sub-size={sz.id}
-                                    onClick={() => {
-                                      onUpdateSettings?.({ subtitleSize: sz.id });
-                                      showQuickFeedback(`Subtitle Size: ${sz.label}`);
-                                    }}
-                                    className={`py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
-                                      active
-                                        ? 'text-white shadow'
-                                        : 'bg-white/5 hover:bg-white/15 text-slate-300'
-                                    }`}
-                                    style={active ? { background: 'var(--accent-primary)' } : undefined}
-                                  >
-                                    {sz.label}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-
-                          {/* Font Family */}
-                          <div className="space-y-1">
-                            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                              Font
-                            </div>
-                            <div className="grid grid-cols-4 gap-1">
-                              {(
-                                [
-                                  { id: 'sans' as SubtitleFontKind, label: 'Sans' },
-                                  { id: 'serif' as SubtitleFontKind, label: 'Serif' },
-                                  { id: 'mono' as SubtitleFontKind, label: 'Mono' },
-                                  { id: 'rounded' as SubtitleFontKind, label: 'Round' },
-                                ] as const
-                              ).map((f) => {
-                                const active = (settings?.subtitleFont || 'sans') === f.id;
-                                return (
-                                  <button
-                                    key={f.id}
-                                    type="button"
-                                    onClick={() => onUpdateSettings?.({ subtitleFont: f.id })}
-                                    className={`py-1 rounded-lg text-[11px] font-medium cursor-pointer transition-colors ${
-                                      active
-                                        ? 'bg-white/20 text-white font-semibold'
-                                        : 'bg-white/5 hover:bg-white/15 text-slate-300'
-                                    }`}
-                                  >
-                                    {f.label}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-
-                          {/* Text Color Swatches */}
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                              Color
-                            </span>
-                            <div className="flex items-center gap-1.5">
-                              {['#ffffff', '#fde047', '#67e8f9', '#86efac', '#fdba74', '#cbd5e1'].map(
-                                (hex) => (
-                                  <button
-                                    key={hex}
-                                    type="button"
-                                    onClick={() => onUpdateSettings?.({ subtitleColor: hex })}
-                                    className={`w-5 h-5 rounded-full border-2 cursor-pointer transition-transform ${
-                                      (settings?.subtitleColor || '#ffffff') === hex
-                                        ? 'border-blue-400 scale-110'
-                                        : 'border-white/25'
-                                    }`}
-                                    style={{ background: hex }}
-                                    aria-label={`Subtitle color ${hex}`}
-                                  />
-                                )
-                              )}
-                            </div>
-                          </div>
-
-                          {/* Edge Style */}
-                          <div className="space-y-1">
-                            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                              Edge / Shadow
-                            </div>
-                            <div className="grid grid-cols-4 gap-1">
-                              {(
-                                [
-                                  { id: 'outline' as SubtitleEdgeKind, label: 'Outline' },
-                                  { id: 'shadow' as SubtitleEdgeKind, label: 'Shadow' },
-                                  { id: 'raised' as SubtitleEdgeKind, label: 'Raised' },
-                                  { id: 'none' as SubtitleEdgeKind, label: 'None' },
-                                ] as const
-                              ).map((ed) => {
-                                const active = (settings?.subtitleEdge || 'outline') === ed.id;
-                                return (
-                                  <button
-                                    key={ed.id}
-                                    type="button"
-                                    onClick={() => onUpdateSettings?.({ subtitleEdge: ed.id })}
-                                    className={`py-1 rounded-lg text-[11px] font-medium cursor-pointer transition-colors ${
-                                      active
-                                        ? 'bg-white/20 text-white font-semibold'
-                                        : 'bg-white/5 hover:bg-white/15 text-slate-300'
-                                    }`}
-                                  >
-                                    {ed.label}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-
-                          {/* Position */}
-                          <div className="space-y-1">
-                            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                              Position
-                            </div>
-                            <div className="grid grid-cols-3 gap-1">
-                              {(
-                                [
-                                  { id: 'bottom' as SubtitlePositionKind, label: 'Bottom' },
-                                  { id: 'raised' as SubtitlePositionKind, label: 'Raised' },
-                                  { id: 'top' as SubtitlePositionKind, label: 'Top' },
-                                ] as const
-                              ).map((pos) => {
-                                const active = (settings?.subtitlePosition || 'bottom') === pos.id;
-                                return (
-                                  <button
-                                    key={pos.id}
-                                    type="button"
-                                    onClick={() => onUpdateSettings?.({ subtitlePosition: pos.id })}
-                                    className={`py-1 rounded-lg text-[11px] font-medium cursor-pointer transition-colors ${
-                                      active
-                                        ? 'bg-white/20 text-white font-semibold'
-                                        : 'bg-white/5 hover:bg-white/15 text-slate-300'
-                                    }`}
-                                  >
-                                    {pos.label}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-
-                          {/* Background Opacity Slider */}
-                          <div className="space-y-1">
-                            <div className="flex items-center justify-between text-[11px]">
-                              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                                Background Box
-                              </span>
-                              <span className="font-mono text-slate-300">
-                                {settings?.subtitleBgOpacity ?? 68}%
-                              </span>
-                            </div>
-                            <input
-                              type="range"
-                              min={0}
-                              max={95}
-                              step={5}
-                              value={settings?.subtitleBgOpacity ?? 68}
-                              onChange={(e) =>
-                                onUpdateSettings?.({ subtitleBgOpacity: Number(e.target.value) })
-                              }
-                              aria-label="Subtitle background opacity"
-                              className="w-full cursor-pointer"
-                            />
-                          </div>
-
-                          {/* Dual Subtitles Toggle */}
-                          <label className="flex items-center justify-between gap-2 pt-1 border-t border-white/10 cursor-pointer">
-                            <span className="text-slate-200 text-[11px]">Dual Subtitles</span>
-                            <input
-                              type="checkbox"
-                              checked={Boolean(settings?.dualSubtitlesEnabled)}
-                              onChange={(e) =>
-                                onUpdateSettings?.({ dualSubtitlesEnabled: e.target.checked })
-                              }
-                              className="w-3.5 h-3.5 accent-blue-500 cursor-pointer"
-                            />
-                          </label>
-                        </div>
-                      </div>
-
-                      {/* TAB 3: AUDIO (Stream Audio Tracks, Night Mode, Audio Sync) */}
-                      <div
-                        role="tabpanel"
-                        aria-labelledby="vtx-player-tab-audio"
-                        hidden={tracksMenuTab !== 'audio'}
-                      >
-                        <div className="space-y-3">
-                          {telemetry.audioTracks.length > 0 && (
-                            <div className="space-y-1 pb-2.5 border-b border-white/10">
-                              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                                Stream Audio Tracks
-                              </div>
-                              {telemetry.audioTracks.map((tr) => (
-                                <button
-                                  key={`a_${tr.id}`}
-                                  type="button"
-                                  onClick={() => {
-                                    void controller.setAudioTrack(tr.id);
-                                    setShowTracksMenu(false);
-                                  }}
-                                  className={`w-full text-left px-2 py-1 rounded-md cursor-pointer ${
-                                    tr.selected
-                                      ? 'bg-white/20 text-white font-semibold'
-                                      : 'text-slate-300 hover:bg-white/10'
-                                  }`}
-                                >
-                                  {tr.title || tr.lang || `Audio ${tr.id}`}{' '}
-                                  {tr.codec ? `(${tr.codec})` : ''}
-                                </button>
-                              ))}
-                            </div>
-                          )}
-
-                          <div className="space-y-2.5">
-                            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                              Audio Tuning
-                            </div>
-                            <label className="flex items-center justify-between gap-2 cursor-pointer">
-                              <span className="text-slate-200">Night Mode (Compressor)</span>
-                              <input
-                                type="checkbox"
-                                checked={Boolean(settings?.audioNightMode)}
-                                onChange={(e) => {
-                                  onUpdateSettings?.({ audioNightMode: e.target.checked });
-                                  showQuickFeedback(
-                                    e.target.checked ? 'Audio Night Mode: ON' : 'Audio Night Mode: OFF'
-                                  );
-                                }}
-                                className="w-3.5 h-3.5 accent-purple-500 cursor-pointer"
-                              />
-                            </label>
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-slate-300">Audio Sync</span>
-                              <div className="flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    onUpdateSettings?.({
-                                      audioDelayMs: Math.max(-500, (settings?.audioDelayMs || 0) - 50),
-                                    })
-                                  }
-                                  className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[11px] cursor-pointer"
-                                >
-                                  -50ms
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => onUpdateSettings?.({ audioDelayMs: 0 })}
-                                  title="Click to reset audio sync"
-                                  className="w-14 text-center font-mono text-[11px] text-slate-200 hover:text-white cursor-pointer"
-                                >
-                                  {(settings?.audioDelayMs || 0) > 0 ? '+' : ''}
-                                  {settings?.audioDelayMs || 0}ms
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    onUpdateSettings?.({
-                                      audioDelayMs: Math.min(2000, (settings?.audioDelayMs || 0) + 50),
-                                    })
-                                  }
-                                  className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[11px] cursor-pointer"
-                                >
-                                  +50ms
-                                </button>
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Live DVR Record Toggle (.ts) */}
-              {isLive && onToggleRecord && (
-                <button
-                  type="button"
-                  onClick={onToggleRecord}
-                  className={`px-2 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors ${
-                    isRecording
-                      ? 'bg-red-600 text-white animate-pulse'
-                      : 'bg-white/10 hover:bg-white/20 text-slate-200'
-                  }`}
-                  title={isRecording ? 'Stop DVR Recording' : 'Record Live Channel (.ts)'}
-                  aria-label={isRecording ? 'Stop DVR recording' : 'Record live channel'}
-                >
-                  <CircleDot className="w-3 h-3" />
-                  <span>{isRecording ? 'REC' : 'Rec'}</span>
-                </button>
-              )}
-
-              {/* One-Click Engine Switchers (Embedded MPV / Pop-Out MPV / Web / VLC) */}
-              {isEmbeddedMpv ? (
-                <>
-                  {onSwitchToWeb && (
+              <div className="flex items-center gap-1.5 relative">
+                {isVodOrSeries && !isExternal && (
+                  <div className="relative">
                     <button
                       type="button"
-                      onClick={onSwitchToWeb}
-                      className="px-2 py-1 rounded-lg text-[11px] font-medium bg-white/10 hover:bg-white/20 text-slate-200 cursor-pointer"
-                      title="Switch back to built-in Web Player"
+                      onClick={() => {
+                        setShowSpeedMenu((v) => !v);
+                        setShowBookmarksMenu(false);
+                        setShowTracksMenu(false);
+                        setShowSleepMenu(false);
+                      }}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-mono font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                        (telemetry.playbackRate || 1) !== 1
+                          ? 'bg-cyan-500/25 border border-cyan-400/50 text-cyan-200'
+                          : 'bg-white/10 hover:bg-white/20 text-slate-200'
+                      }`}
+                      title="Playback Speed ([ / ])"
+                      aria-label="Playback speed"
                     >
-                      Web
+                      <Gauge className="w-3 h-3" />
+                      <span>{telemetry.playbackRate || 1}x</span>
                     </button>
-                  )}
+                    {showSpeedMenu && (
+                      <PlayerSpeedPopover
+                        options={VOD_SPEED_OPTIONS}
+                        currentSpeed={telemetry.playbackRate || 1}
+                        onSelectSpeed={(spd) => {
+                          const applied = controller.setPlaybackRate(spd);
+                          setShowSpeedMenu(false);
+                          showQuickFeedback(`Playback Speed: ${applied}x`);
+                        }}
+                      />
+                    )}
+                  </div>
+                )}
+
+                {isVodOrSeries && (
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowBookmarksMenu((v) => !v);
+                        setShowSpeedMenu(false);
+                        setShowTracksMenu(false);
+                        setShowSleepMenu(false);
+                      }}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                        bookmarks.length > 0
+                          ? 'bg-amber-500/20 border border-amber-400/40 text-amber-200'
+                          : 'bg-white/10 hover:bg-white/20 text-slate-200'
+                      }`}
+                      title="VOD Bookmarks (B to add)"
+                      aria-label="VOD Bookmarks"
+                    >
+                      <Bookmark className="w-3 h-3" />
+                      {bookmarks.length > 0 && <span>{bookmarks.length}</span>}
+                    </button>
+                    {showBookmarksMenu && (
+                      <PlayerBookmarksPopover
+                        positionSec={telemetry.positionSec}
+                        bookmarks={bookmarks}
+                        onAdd={() => {
+                          const updated = addVodBookmark(
+                            media.id,
+                            telemetry.positionSec,
+                            `At ${formatTimeSec(telemetry.positionSec)}`
+                          );
+                          setBookmarks(updated);
+                          showQuickFeedback(`Bookmarked ${formatTimeSec(telemetry.positionSec)}`);
+                        }}
+                        onJump={(sec) => {
+                          void controller.seek(sec);
+                          setShowBookmarksMenu(false);
+                          showQuickFeedback(`Jumped to ${formatTimeSec(sec)}`);
+                        }}
+                        onRemove={(id) => setBookmarks(removeVodBookmark(media.id, id))}
+                      />
+                    )}
+                  </div>
+                )}
+
+                {isLive && previousLiveChannel && onRecallPreviousChannel && (
                   <button
                     type="button"
-                    onClick={() => onFallbackToExternal('mpv', { forceExternalWindow: true })}
+                    onClick={() => {
+                      onRecallPreviousChannel();
+                      showQuickFeedback(`Recalled: ${previousLiveChannel.name}`);
+                    }}
+                    className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                    title={`Recall previous channel: ${previousLiveChannel.name} (L)`}
+                    aria-label="Recall previous channel"
+                  >
+                    <History className="w-3.5 h-3.5" />
+                    <span className="hidden md:inline">Prev</span>
+                  </button>
+                )}
+
+                {!isExternal && (
+                  <button
+                    type="button"
+                    onClick={cycleAspectRatio}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-mono font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                      aspectMode !== 'fit'
+                        ? 'bg-blue-500/25 border border-blue-400/50 text-blue-200'
+                        : 'bg-white/10 hover:bg-white/20 text-slate-200'
+                    }`}
+                    title="Cycle Aspect Ratio (A): Fit / 16:9 / Zoom / Stretch"
+                    aria-label="Cycle aspect ratio"
+                  >
+                    <Ratio className="w-3 h-3" />
+                    <span className="uppercase">{aspectMode}</span>
+                  </button>
+                )}
+
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowSleepMenu((v) => !v);
+                      setShowTracksMenu(false);
+                      setShowSpeedMenu(false);
+                      setShowBookmarksMenu(false);
+                    }}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                      sleepRemainingMin > 0
+                        ? 'bg-amber-500/25 border border-amber-400/50 text-amber-200 font-semibold'
+                        : 'bg-white/10 hover:bg-white/20 text-slate-200'
+                    }`}
+                    title="Sleep Timer"
+                    aria-label="Sleep timer"
+                  >
+                    <Moon className="w-3.5 h-3.5" />
+                    {sleepRemainingMin > 0 && <span>{sleepRemainingMin}m</span>}
+                  </button>
+                  {showSleepMenu && (
+                    <PlayerSleepPopover
+                      options={SLEEP_TIMER_OPTIONS}
+                      onSelectMinutes={(mins) => {
+                        if (mins === 0) {
+                          setSleepEndAtMs(null);
+                          showQuickFeedback('Sleep Timer: Off');
+                        } else {
+                          setSleepEndAtMs(Date.now() + mins * 60_000);
+                          showQuickFeedback(`Sleep Timer: ${mins} minutes`);
+                        }
+                        setShowSleepMenu(false);
+                      }}
+                    />
+                  )}
+                </div>
+
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowTracksMenu((v) => !v);
+                      setShowSpeedMenu(false);
+                      setShowBookmarksMenu(false);
+                      setShowSleepMenu(false);
+                    }}
+                    className={`p-1.5 rounded-lg cursor-pointer transition-colors ${
+                      primarySub || settings?.audioNightMode || pictureSettings.deinterlace
+                        ? 'bg-purple-500/25 border border-purple-400/50 text-purple-200'
+                        : 'bg-white/10 hover:bg-white/20 text-slate-200'
+                    }`}
+                    title="Subtitles, Style, Picture & Audio"
+                    aria-label="Audio and subtitle tracks"
+                  >
+                    <Subtitles className="w-4 h-4" />
+                  </button>
+                  {showTracksMenu && (
+                    <PlayerTrackMenu
+                      activeTab={tracksMenuTab}
+                      onChangeTab={setTracksMenuTab}
+                      settings={settings}
+                      subtitleTracks={telemetry.subtitleTracks}
+                      audioTracks={telemetry.audioTracks}
+                      primarySub={primarySub}
+                      secondarySub={secondarySub}
+                      subOffsetSec={subOffsetSec}
+                      subtitleCueStyle={subtitleCueStyle}
+                      pictureSettings={pictureSettings}
+                      isEmbeddedMpv={isEmbeddedMpv}
+                      onlineSubQuery={onlineSubQuery}
+                      onlineSubLang={onlineSubLang}
+                      onlineSubProvider={onlineSubProvider}
+                      onlineSubLoading={onlineSubLoading}
+                      onlineSubErr={onlineSubErr}
+                      onlineSubResults={onlineSubResults}
+                      onSetOnlineSubQuery={setOnlineSubQuery}
+                      onSetOnlineSubLang={setOnlineSubLang}
+                      onSetOnlineSubProvider={setOnlineSubProvider}
+                      onSearchOnlineSubtitles={handleSearchOpenSubtitles}
+                      onApplyOnlineSubtitle={handleApplyOnlineSub}
+                      onLoadLocalSubtitle={handleLoadLocalSubtitle}
+                      onClearExternalSubtitles={() => {
+                        setPrimarySub(null);
+                        setSecondarySub(null);
+                        if (isEmbeddedMpv) void controller.setSubtitleTrack('no');
+                      }}
+                      onChangeSubOffset={(nextOffset) => {
+                        setSubOffsetSec(nextOffset);
+                        if (media?.seriesId) {
+                          saveSeriesTrackPrefs(media.seriesId, { subtitleOffsetSec: nextOffset });
+                        }
+                      }}
+                      onSelectEmbeddedSubTrack={(trackId, tr) => {
+                        void controller.setSubtitleTrack(trackId);
+                        if (media?.seriesId) {
+                          saveSeriesTrackPrefs(media.seriesId, {
+                            subtitleLang:
+                              trackId === 'no' ? 'off' : normalizeLangCode(tr?.lang || tr?.title),
+                          });
+                        }
+                        setShowTracksMenu(false);
+                      }}
+                      onSelectAudioTrack={(trackId, tr) => {
+                        void controller.setAudioTrack(trackId);
+                        if (media?.seriesId && (tr?.lang || tr?.title)) {
+                          saveSeriesTrackPrefs(media.seriesId, {
+                            audioLang: normalizeLangCode(tr.lang || tr.title),
+                          });
+                        }
+                        setShowTracksMenu(false);
+                      }}
+                      onUpdateSettings={onUpdateSettings}
+                      onQuickFeedback={showQuickFeedback}
+                    />
+                  )}
+                </div>
+
+                {isLive && onToggleRecord && (
+                  <button
+                    type="button"
+                    onClick={onToggleRecord}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                      isRecording
+                        ? 'bg-red-600 text-white animate-pulse'
+                        : 'bg-white/10 hover:bg-white/20 text-slate-200'
+                    }`}
+                    title={isRecording ? 'Stop DVR Recording' : 'Record Live Channel (.ts)'}
+                    aria-label={isRecording ? 'Stop DVR recording' : 'Record live channel'}
+                  >
+                    <CircleDot className="w-3 h-3" />
+                    <span>{isRecording ? 'REC' : 'Rec'}</span>
+                  </button>
+                )}
+
+                {isEmbeddedMpv ? (
+                  <>
+                    {onSwitchToWeb && (
+                      <button
+                        type="button"
+                        onClick={onSwitchToWeb}
+                        className="px-2 py-1 rounded-lg text-[11px] font-medium bg-white/10 hover:bg-white/20 text-slate-200 cursor-pointer"
+                        title="Switch back to built-in Web Player"
+                      >
+                        Web
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onFallbackToExternal('mpv', { forceExternalWindow: true })}
+                      className="px-2 py-1 rounded-lg text-[11px] font-medium bg-white/10 hover:bg-white/20 text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                      title="Pop out stream into separate external MPV window"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      Pop Out
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onFallbackToExternal('mpv')}
                     className="px-2 py-1 rounded-lg text-[11px] font-medium bg-white/10 hover:bg-white/20 text-slate-200 inline-flex items-center gap-1 cursor-pointer"
-                    title="Pop out stream into separate external MPV window"
+                    title="Play current stream in native MPV (4K HDR / HEVC / DTS)"
                   >
                     <ExternalLink className="w-3 h-3" />
-                    Pop Out
+                    MPV
                   </button>
-                </>
-              ) : (
+                )}
                 <button
                   type="button"
-                  onClick={() => onFallbackToExternal('mpv')}
+                  onClick={() => onFallbackToExternal('vlc')}
                   className="px-2 py-1 rounded-lg text-[11px] font-medium bg-white/10 hover:bg-white/20 text-slate-200 inline-flex items-center gap-1 cursor-pointer"
-                  title="Play current stream in native MPV (4K HDR / HEVC / DTS)"
+                  title="Open current stream in VLC"
                 >
                   <ExternalLink className="w-3 h-3" />
-                  MPV
+                  VLC
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => onFallbackToExternal('vlc')}
-                className="px-2 py-1 rounded-lg text-[11px] font-medium bg-white/10 hover:bg-white/20 text-slate-200 inline-flex items-center gap-1 cursor-pointer"
-                title="Open current stream in VLC"
-              >
-                <ExternalLink className="w-3 h-3" />
-                VLC
-              </button>
 
-              {/* In-Player Episodes Drawer Button (E key) */}
-              {hasSeriesEpisodes && onToggleEpisodesDrawer && onSelectEpisode && (
-                <button
-                  type="button"
-                  onClick={() => onToggleEpisodesDrawer()}
-                  className={`px-2 py-1 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
-                    episodesDrawerOpen
-                      ? 'bg-white/25 text-white'
-                      : 'bg-white/10 hover:bg-white/20 text-slate-200'
-                  }`}
-                  title="Episodes Drawer (E)"
-                  aria-label="Episodes drawer"
-                >
-                  <Layers className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Episodes</span>
-                </button>
-              )}
+                {hasSeriesEpisodes && onToggleEpisodesDrawer && onSelectEpisode && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleEpisodesDrawer()}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                      episodesDrawerOpen
+                        ? 'bg-white/25 text-white'
+                        : 'bg-white/10 hover:bg-white/20 text-slate-200'
+                    }`}
+                    title="Episodes Drawer (E)"
+                    aria-label="Episodes drawer"
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Episodes</span>
+                  </button>
+                )}
 
-              {/* Fullscreen Channel Drawer Button (C key) */}
-              {channelsForDrawer.length > 0 && onSelectChannel && isLive && (
-                <button
-                  type="button"
-                  onClick={() => onToggleDrawer()}
-                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 cursor-pointer"
-                  title="Channel Drawer (C)"
-                  aria-label="Channel drawer"
-                >
-                  <List className="w-4 h-4" />
-                </button>
-              )}
+                {channelsForDrawer.length > 0 && onSelectChannel && isLive && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleDrawer()}
+                    className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 cursor-pointer"
+                    title="Channel Drawer (C)"
+                    aria-label="Channel drawer"
+                  >
+                    <List className="w-4 h-4" />
+                  </button>
+                )}
 
-              {/* Native Picture-in-Picture (PiP) */}
-              {!isExternal && !isEmbeddedMpv && typeof document !== 'undefined' && document.pictureInPictureEnabled && (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const v = videoRef.current;
-                    if (!v) return;
-                    try {
-                      if (document.pictureInPictureElement) {
-                        await document.exitPictureInPicture();
-                      } else if (v.readyState >= 1) {
-                        await v.requestPictureInPicture();
-                      }
-                    } catch {
-                      // ignore if browser declines PiP before metadata
-                    }
-                  }}
-                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 cursor-pointer"
-                  title="Picture-in-Picture (Floating Video)"
-                  aria-label="Picture in Picture"
-                >
-                  <PictureInPicture2 className="w-4 h-4" />
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => void toggleFullscreen()}
-                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white cursor-pointer"
-                title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
-                aria-label="Toggle fullscreen"
-              >
-                {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
-              </button>
-            </div>
-          </div>
-        </div>
-        ) : null
-      )}
-
-      {/* Fullscreen / Overlay Channel Drawer (C key) — stays inside fullscreen element */}
-      {!isEmbeddedMpv && drawerOpen && channelsForDrawer.length > 0 && onSelectChannel && (
-        <div className="absolute inset-y-0 right-0 w-72 z-30 border-l vtx-panel-strong flex flex-col shadow-2xl">
-          <div className="p-2.5 border-b border-white/10 flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-white">Channels (C)</span>
-            <button
-              type="button"
-              onClick={() => onToggleDrawer(false)}
-              className="p-1 rounded hover:bg-white/10 text-slate-300 cursor-pointer"
-              aria-label="Close channel drawer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <div className="p-2 border-b border-white/10">
-            <input
-              type="search"
-              value={drawerQuery}
-              onChange={(e) => setDrawerQuery(e.target.value)}
-              placeholder="Filter channels…"
-              className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-white/5 border border-white/10 text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-400"
-            />
-          </div>
-          <div className="flex-1 overflow-y-auto vtx-scroll p-1.5 space-y-0.5">
-            {filteredDrawerChannels.map((ch) => {
-              const active = media?.id === ch.id;
-              return (
-                <button
-                  key={ch.id}
-                  type="button"
-                  onClick={() => onSelectChannel(ch)}
-                  className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs text-left transition-colors cursor-pointer ${
-                    active ? 'text-white font-semibold' : 'text-slate-300 hover:bg-white/10'
-                  }`}
-                  style={
-                    active
-                      ? { background: 'var(--accent-surface)', border: '1px solid var(--accent-border)' }
-                      : undefined
-                  }
-                >
-                  {ch.num !== undefined && (
-                    <span className="text-[10px] font-mono text-slate-400 w-7 shrink-0">
-                      {ch.num}
-                    </span>
+                {!isExternal &&
+                  !isEmbeddedMpv &&
+                  typeof document !== 'undefined' &&
+                  document.pictureInPictureEnabled && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const v = videoRef.current;
+                        if (!v) return;
+                        try {
+                          if (document.pictureInPictureElement) await document.exitPictureInPicture();
+                          else if (v.readyState >= 1) await v.requestPictureInPicture();
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                      className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 cursor-pointer"
+                      title="Picture-in-Picture (Floating Video)"
+                      aria-label="Picture in Picture"
+                    >
+                      <PictureInPicture2 className="w-4 h-4" />
+                    </button>
                   )}
-                  <span className="truncate flex-1">{ch.name}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
 
-      {/* Fullscreen / In-Player Episodes Drawer (E key) — stays inside fullscreen element */}
-      {!isEmbeddedMpv && episodesDrawerOpen && hasSeriesEpisodes && media?.sourceSeries && onSelectEpisode && (
-        <div className="absolute inset-y-0 right-0 w-80 z-30 border-l vtx-panel-strong flex flex-col shadow-2xl">
-          <div className="p-2.5 border-b border-white/10 flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-white truncate">
-                {media.sourceSeries.name}
+                <button
+                  type="button"
+                  onClick={() => void toggleFullscreen()}
+                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                  title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+                  aria-label="Toggle fullscreen"
+                >
+                  {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
+                </button>
               </div>
-              <div className="text-[10px] text-slate-400">Episodes Drawer (E)</div>
             </div>
-            <button
-              type="button"
-              onClick={() => onToggleEpisodesDrawer?.(false)}
-              className="p-1 rounded hover:bg-white/10 text-slate-300 cursor-pointer"
-              aria-label="Close episodes drawer"
-            >
-              <X className="w-4 h-4" />
-            </button>
           </div>
+        ) : null)}
 
-          <div className="px-2.5 py-2 border-b border-white/10 flex items-center gap-1.5 overflow-x-auto vtx-scroll">
-            {(media.seriesSeasons || []).map((s) => (
-              <button
-                key={s.seasonNum}
-                type="button"
-                onClick={() => setEpisodeDrawerSeasonNum(s.seasonNum)}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold shrink-0 cursor-pointer ${
-                  s.seasonNum === activeDrawerSeason?.seasonNum
-                    ? 'text-white'
-                    : 'text-slate-400 hover:bg-white/10'
-                }`}
-                style={
-                  s.seasonNum === activeDrawerSeason?.seasonNum
-                    ? { background: 'var(--accent-primary)' }
-                    : undefined
-                }
-              >
-                S{s.seasonNum}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex-1 overflow-y-auto vtx-scroll p-2 space-y-1">
-            {(activeDrawerSeason?.episodes || []).map((ep) => {
-              const active = media.id === ep.id || media.currentEpisode?.id === ep.id;
-              const rec = progressByMediaId.get(ep.id);
-              const pct =
-                rec && rec.durationSec > 0
-                  ? Math.min(100, Math.round((rec.positionSec / rec.durationSec) * 100))
-                  : 0;
-              return (
-                <button
-                  key={ep.id}
-                  type="button"
-                  onClick={() => {
-                    onSelectEpisode(media.sourceSeries!, ep);
-                    onToggleEpisodesDrawer?.(false);
-                  }}
-                  className={`w-full text-left p-2 rounded-xl text-xs transition-colors cursor-pointer space-y-1 ${
-                    active ? 'text-white font-semibold' : 'text-slate-300 hover:bg-white/10'
-                  }`}
-                  style={
-                    active
-                      ? { background: 'var(--accent-surface)', border: '1px solid var(--accent-border)' }
-                      : { border: '1px solid transparent' }
-                  }
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate">
-                      E{ep.episodeNum} · {ep.title}
-                    </span>
-                    {rec?.completed ? (
-                      <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    ) : rec && rec.positionSec > 10 ? (
-                      <span className="text-[10px] font-mono text-blue-300 shrink-0">
-                        {formatTimeSec(rec.positionSec)}
-                      </span>
-                    ) : null}
-                  </div>
-                  {pct > 0 && !rec?.completed && (
-                    <div className="h-1 rounded-full bg-white/10 overflow-hidden">
-                      <div
-                        className="h-full rounded-full"
-                        style={{ width: `${pct}%`, background: 'var(--accent-primary)' }}
-                      />
-                    </div>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
+      {/* Overlay Drawers for Web Player */}
+      {!isEmbeddedMpv && drawerOpen && channelsForDrawer.length > 0 && onSelectChannel && (
+        <PlayerChannelDrawer
+          docked={false}
+          channels={filteredDrawerChannels}
+          activeMediaId={media?.id}
+          query={drawerQuery}
+          onChangeQuery={setDrawerQuery}
+          onSelectChannel={onSelectChannel}
+          onClose={() => onToggleDrawer(false)}
+        />
       )}
+
+      {!isEmbeddedMpv &&
+        episodesDrawerOpen &&
+        hasSeriesEpisodes &&
+        media?.sourceSeries &&
+        onSelectEpisode && (
+          <PlayerEpisodesDrawer
+            docked={false}
+            series={media.sourceSeries}
+            seasons={media.seriesSeasons || []}
+            activeSeason={activeDrawerSeason}
+            activeMediaId={media.id}
+            activeEpisodeId={media.currentEpisode?.id}
+            progressByMediaId={progressByMediaId}
+            onSelectSeasonNum={setEpisodeDrawerSeasonNum}
+            onSelectEpisode={onSelectEpisode}
+            onClose={() => onToggleEpisodesDrawer?.(false)}
+          />
+        )}
     </div>
   );
 };

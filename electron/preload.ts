@@ -17,6 +17,7 @@ const CHANNELS: typeof MainIpcChannels = {
   APP_GET_USER_DATA_PATH: 'app:get-user-data-path',
   APP_OPEN_PLAYLIST_FILE: 'app:open-playlist-file',
   APP_OPEN_EXTERNAL: 'app:open-external',
+  APP_NOTIFY: 'app:notify',
 
   WINDOW_MINIMIZE: 'window:minimize',
   WINDOW_TOGGLE_MAXIMIZE: 'window:toggle-maximize',
@@ -138,6 +139,7 @@ const CHANNELS: typeof MainIpcChannels = {
   DOWNLOADS_RESUME: 'downloads:resume',
   DOWNLOADS_DELETE: 'downloads:delete',
   DOWNLOADS_GET_PLAY_URL: 'downloads:get-play-url',
+  DOWNLOADS_GET_SIDECAR_SUBTITLE: 'downloads:get-sidecar-subtitle',
   DOWNLOADS_BROWSE_DIR: 'downloads:browse-dir',
   DOWNLOADS_OPEN_DIR: 'downloads:open-dir',
   DOWNLOADS_GET_DEFAULT_DIR: 'downloads:get-default-dir',
@@ -181,6 +183,7 @@ const vortixDesktopApi: VortixDesktopApi = {
     getUserDataPath: () => ipcRenderer.invoke(CHANNELS.APP_GET_USER_DATA_PATH),
     onOpenPlaylistFile: createPushSubscriber<string>(CHANNELS.APP_OPEN_PLAYLIST_FILE),
     openExternal: (url) => ipcRenderer.invoke(CHANNELS.APP_OPEN_EXTERNAL, url),
+    notify: (req) => ipcRenderer.invoke(CHANNELS.APP_NOTIFY, req),
   },
   window: {
     minimize: () => ipcRenderer.invoke(CHANNELS.WINDOW_MINIMIZE),
@@ -338,6 +341,7 @@ const vortixDesktopApi: VortixDesktopApi = {
     resume: (id, freshProxyUrl) => ipcRenderer.invoke(CHANNELS.DOWNLOADS_RESUME, id, freshProxyUrl),
     delete: (id) => ipcRenderer.invoke(CHANNELS.DOWNLOADS_DELETE, id),
     getPlayUrl: (id) => ipcRenderer.invoke(CHANNELS.DOWNLOADS_GET_PLAY_URL, id),
+    getSidecarSubtitle: (id) => ipcRenderer.invoke(CHANNELS.DOWNLOADS_GET_SIDECAR_SUBTITLE, id),
     browseDir: () => ipcRenderer.invoke(CHANNELS.DOWNLOADS_BROWSE_DIR),
     openDir: () => ipcRenderer.invoke(CHANNELS.DOWNLOADS_OPEN_DIR),
     getDefaultDir: () => ipcRenderer.invoke(CHANNELS.DOWNLOADS_GET_DEFAULT_DIR),

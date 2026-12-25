@@ -86,6 +86,7 @@ export interface BackendServices {
     install: () => boolean;
   };
   setKeepAwake: (webContentsId: number, active: boolean) => boolean;
+  showNotification?: (title: string, body: string) => Promise<boolean> | boolean;
 }
 
 const ALLOWED_EXTERNAL_HOSTS = new Set([
@@ -215,6 +216,13 @@ export function registerIpcHandlers(services: BackendServices): void {
       return false;
     }
   });
+  ipcMain.handle(
+    IPC_CHANNELS.APP_NOTIFY,
+    async (_e, req: { title: string; body: string }) => {
+      if (!services.showNotification || !req?.title) return false;
+      return Boolean(await services.showNotification(String(req.title), String(req.body || '')));
+    }
+  );
 
   // Window controls (sender-scoped)
   ipcMain.handle(IPC_CHANNELS.WINDOW_MINIMIZE, (event) => {
@@ -999,12 +1007,27 @@ export function registerIpcHandlers(services: BackendServices): void {
         proxyUrl: string;
         ext?: string;
         outputDir?: string;
+        downloadSidecarSub?: boolean;
+        subtitleQuery?: string;
+        subtitleLanguage?: string;
+        seasonNum?: number;
+        episodeNum?: number;
+        tmdbId?: number;
+        imdbId?: string;
       }
     ) => {
       const settings = await services.profileStore.getSettings();
+      const wantSub = req.downloadSidecarSub ?? settings.downloadSidecarSubtitles !== false;
+      const prefLang =
+        req.subtitleLanguage ||
+        (settings.preferredSubLang && settings.preferredSubLang !== 'off'
+          ? settings.preferredSubLang
+          : 'en');
       return services.vodDownloader.enqueue({
         ...req,
         outputDir: req.outputDir || settings.downloadsDir || undefined,
+        downloadSidecarSub: wantSub,
+        subtitleLanguage: prefLang,
       });
     }
   );
@@ -1022,6 +1045,32 @@ export function registerIpcHandlers(services: BackendServices): void {
     const rec = await services.vodDownloader.getById(id);
     if (!rec || rec.status !== 'completed') return null;
     return services.localProxy.registerLocalFile(rec.id, rec.filePath);
+  });
+  ipcMain.handle(IPC_CHANNELS.DOWNLOADS_GET_SIDECAR_SUBTITLE, async (_e, id: string) => {
+    const rec = await services.vodDownloader.getById(id);
+    if (!rec) return null;
+    const ext = path.extname(rec.filePath);
+    const stem = ext ? rec.filePath.slice(0, -ext.length) : rec.filePath;
+    const candidates = [
+      rec.subtitleFilePath,
+      `${stem}.srt`,
+      `${stem}.vtt`,
+      `${stem}.ass`,
+    ].filter((p): p is string => Boolean(p));
+    for (const subPath of candidates) {
+      try {
+        const buf = await fs.readFile(subPath);
+        const decoded = decodeSubtitleBytes(buf);
+        return {
+          fileName: path.basename(subPath),
+          text: decoded.text,
+          encoding: decoded.encoding,
+        };
+      } catch {
+        // try next sidecar candidate
+      }
+    }
+    return null;
   });
   ipcMain.handle(IPC_CHANNELS.DOWNLOADS_BROWSE_DIR, async (event) => {
     const win = getSenderWindow(event);
@@ -1057,9 +1106,9 @@ export function registerIpcHandlers(services: BackendServices): void {
   ipcMain.handle(IPC_CHANNELS.SUBTITLES_OPEN_LOCAL_FILE, async (event) => {
     const win = getSenderWindow(event);
     const res = await dialog.showOpenDialog(win ?? undefined!, {
-      title: 'Load External Subtitle (.srt / .vtt)',
+      title: 'Load External Subtitle (.srt / .vtt / .ass)',
       properties: ['openFile'],
-      filters: [{ name: 'Subtitles', extensions: ['srt', 'vtt', 'sub'] }],
+      filters: [{ name: 'Subtitles', extensions: ['srt', 'vtt', 'ass', 'ssa', 'sub'] }],
     });
     if (res.canceled || !res.filePaths[0]) return null;
     const filePath = res.filePaths[0];

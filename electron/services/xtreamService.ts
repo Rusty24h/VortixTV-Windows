@@ -136,6 +136,7 @@ export class XtreamService {
   private readonly allowLoopbackUpstream: boolean;
   private readonly defaultTimeoutMs: number;
   private readonly infoCache = new Map<string, Record<string, unknown>>();
+  private readonly inFlightInfo = new Map<string, Promise<Record<string, unknown>>>();
 
   constructor(opts: XtreamServiceOptions = {}) {
     this.allowLoopbackUpstream = Boolean(opts.allowLoopbackUpstream);
@@ -385,19 +386,52 @@ export class XtreamService {
     });
   }
 
+  private async fetchInfoDeduplicated(
+    cacheKey: string,
+    fetcher: () => Promise<Record<string, unknown> | null>
+  ): Promise<Record<string, unknown>> {
+    const cached = this.infoCache.get(cacheKey);
+    if (cached) return cached;
+    const inflight = this.inFlightInfo.get(cacheKey);
+    if (inflight) return inflight;
+
+    const req = (async () => {
+      let data: Record<string, unknown> | null = null;
+      try {
+        data = await fetcher();
+      } catch (err) {
+        // Brief one-shot retry for rate-limited 1-connection Xtream portals right after playback stop
+        await new Promise((r) => setTimeout(r, 450));
+        data = await fetcher().catch(() => {
+          throw err;
+        });
+      }
+      const result = data && typeof data === 'object' ? data : {};
+      if (Object.keys(result).length > 0) {
+        this.setCache(cacheKey, result);
+      }
+      return result;
+    })().finally(() => {
+      this.inFlightInfo.delete(cacheKey);
+    });
+
+    this.inFlightInfo.set(cacheKey, req);
+    return req;
+  }
+
   public async getVodInfo(
     profile: PortalProfile,
     vodId: string
   ): Promise<Record<string, unknown>> {
     const cacheKey = `vod:${profile.id}:${vodId}`;
-    const cached = this.infoCache.get(cacheKey);
-    if (cached) return cached;
-    const data = (await this.requestJson(profile, 'get_vod_info', { vod_id: vodId }, 15000)) as
-      | Record<string, unknown>
-      | null;
-    const result = data && typeof data === 'object' ? data : {};
-    this.setCache(cacheKey, result);
-    return result;
+    return this.fetchInfoDeduplicated(
+      cacheKey,
+      () =>
+        this.requestJson(profile, 'get_vod_info', { vod_id: vodId }, 15000) as Promise<Record<
+          string,
+          unknown
+        > | null>
+    );
   }
 
   public async getSeriesInfo(
@@ -405,17 +439,13 @@ export class XtreamService {
     seriesId: string
   ): Promise<Record<string, unknown>> {
     const cacheKey = `series:${profile.id}:${seriesId}`;
-    const cached = this.infoCache.get(cacheKey);
-    if (cached) return cached;
-    const data = (await this.requestJson(
-      profile,
-      'get_series_info',
-      { series_id: seriesId },
-      15000
-    )) as Record<string, unknown> | null;
-    const result = data && typeof data === 'object' ? data : {};
-    this.setCache(cacheKey, result);
-    return result;
+    return this.fetchInfoDeduplicated(
+      cacheKey,
+      () =>
+        this.requestJson(profile, 'get_series_info', { series_id: seriesId }, 15000) as Promise<
+          Record<string, unknown> | null
+        >
+    );
   }
 
   private setCache(key: string, value: Record<string, unknown>): void {

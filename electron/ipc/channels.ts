@@ -4,6 +4,7 @@ export const IPC_CHANNELS = {
   APP_GET_USER_DATA_PATH: 'app:get-user-data-path',
   APP_OPEN_PLAYLIST_FILE: 'app:open-playlist-file',
   APP_OPEN_EXTERNAL: 'app:open-external',
+  APP_NOTIFY: 'app:notify',
 
   // Window
   WINDOW_MINIMIZE: 'window:minimize',
@@ -138,6 +139,7 @@ export const IPC_CHANNELS = {
   DOWNLOADS_RESUME: 'downloads:resume',
   DOWNLOADS_DELETE: 'downloads:delete',
   DOWNLOADS_GET_PLAY_URL: 'downloads:get-play-url',
+  DOWNLOADS_GET_SIDECAR_SUBTITLE: 'downloads:get-sidecar-subtitle',
   DOWNLOADS_BROWSE_DIR: 'downloads:browse-dir',
   DOWNLOADS_OPEN_DIR: 'downloads:open-dir',
   DOWNLOADS_GET_DEFAULT_DIR: 'downloads:get-default-dir',

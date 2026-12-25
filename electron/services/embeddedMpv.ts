@@ -10,15 +10,22 @@ import type {
   EmbeddedMpvStateEvent,
   EmbeddedMpvSubtitleStyle,
   PlaybackTrack,
+  VideoPictureSettings,
 } from '../../src/shared/types/playback';
 import { buildMpvPipePath, detectMpvExecutable, type MpvSpawnFn } from './mpvPlayer';
 import type { PlaybackProgressStore } from './progressStore';
+import {
+  createWin32WindowCompositor,
+  type Win32CompositorApi,
+  type Win32Rect,
+} from './win32WindowCompositor';
 
 export interface EmbeddedMpvControllerOptions {
   progressStore?: PlaybackProgressStore;
   onStateChange?: (event: EmbeddedMpvStateEvent) => void;
   onInput?: (event: EmbeddedMpvInputEvent) => void;
   spawnFn?: MpvSpawnFn;
+  win32Compositor?: Win32CompositorApi;
   dipToScreenRect?: (win: BrowserWindow, rect: EmbeddedMpvBounds) => EmbeddedMpvBounds;
   getDisplayWorkAreaOrigin?: (win: BrowserWindow, dipRect: EmbeddedMpvBounds) => { x: number; y: number };
   connectTimeoutMs?: number;
@@ -144,6 +151,7 @@ export class EmbeddedMpvController {
   private readonly onStateChange?: (event: EmbeddedMpvStateEvent) => void;
   private readonly onInput?: (event: EmbeddedMpvInputEvent) => void;
   private readonly spawnFn: MpvSpawnFn;
+  private readonly win32Compositor: Win32CompositorApi;
   private readonly dipToScreenRectFn: (
     win: BrowserWindow,
     rect: EmbeddedMpvBounds
@@ -162,6 +170,9 @@ export class EmbeddedMpvController {
   private socket: net.Socket | null = null;
   private pipePath: string | null = null;
   private activeExePath: string | null = null;
+  private mpvNativeHwnd: bigint | null = null;
+  private nativeOwnerAttached = false;
+  private lastCutoutsKey = '';
 
   private state: EmbeddedMpvStateEvent = createInitialState();
   private currentIsLive = false;
@@ -189,6 +200,7 @@ export class EmbeddedMpvController {
     this.progressStore = opts.progressStore;
     this.onStateChange = opts.onStateChange;
     this.onInput = opts.onInput;
+    this.win32Compositor = opts.win32Compositor ?? createWin32WindowCompositor();
     this.spawnFn =
       opts.spawnFn ??
       ((command, args, spawnOpts) =>
@@ -313,11 +325,22 @@ export class EmbeddedMpvController {
   }
 
   public setBounds(bounds: EmbeddedMpvBounds): boolean {
+    const cleanCutouts = Array.isArray(bounds.cutouts)
+      ? bounds.cutouts
+          .filter((c) => c && c.width > 1 && c.height > 1)
+          .map((c) => ({
+            x: Math.round(c.x),
+            y: Math.round(c.y),
+            width: Math.round(c.width),
+            height: Math.round(c.height),
+          }))
+      : [];
     const clean: EmbeddedMpvBounds = {
       x: Math.round(bounds.x),
       y: Math.round(bounds.y),
       width: Math.max(0, Math.round(bounds.width)),
       height: Math.max(0, Math.round(bounds.height)),
+      cutouts: cleanCutouts,
     };
     this.lastDomBounds = clean;
     this.applyHostBoundsAndVisibility();
@@ -330,9 +353,40 @@ export class EmbeddedMpvController {
     return true;
   }
 
+  private ensureNativeWindowAttached(): bigint | null {
+    if (!this.win32Compositor.available) return null;
+    const pid = this.child?.pid;
+    if (!pid || pid <= 0) return null;
+
+    if (!this.mpvNativeHwnd) {
+      this.mpvNativeHwnd = this.win32Compositor.findMpvWindowByPid(pid);
+    }
+    if (!this.mpvNativeHwnd) return null;
+
+    if (!this.nativeOwnerAttached && this.parentWin && !this.parentWin.isDestroyed()) {
+      const getNative = (this.parentWin as unknown as { getNativeWindowHandle?: () => Buffer })
+        .getNativeWindowHandle;
+      if (typeof getNative === 'function') {
+        const ownerHwnd = this.win32Compositor.readNativeHandle(getNative.call(this.parentWin));
+        if (ownerHwnd) {
+          this.nativeOwnerAttached = this.win32Compositor.attachOwnerAndToolWindow(
+            this.mpvNativeHwnd,
+            ownerHwnd
+          );
+          if (this.nativeOwnerAttached) {
+            // Owned windows stay directly above VortixTV automatically without global --ontop
+            this.setMpvOntop(false);
+          }
+        }
+      }
+    }
+    return this.mpvNativeHwnd;
+  }
+
   private computePhysicalPlacement(): {
     rect: EmbeddedMpvBounds;
     monitorOrigin: { x: number; y: number };
+    cutouts: Win32Rect[];
   } | null {
     if (!this.parentWin || this.parentWin.isDestroyed()) return null;
     const b = this.lastDomBounds;
@@ -362,7 +416,25 @@ export class EmbeddedMpvController {
     };
     const physRect = this.dipToScreenRectFn(this.parentWin, dipRect);
     const monitorOrigin = this.getDisplayWorkAreaOriginFn(this.parentWin, dipRect);
-    return { rect: physRect, monitorOrigin };
+
+    const scaleX = dipRect.width > 0 ? physRect.width / dipRect.width : 1;
+    const scaleY = dipRect.height > 0 ? physRect.height / dipRect.height : 1;
+    const cutouts: Win32Rect[] = [];
+    for (const c of b.cutouts || []) {
+      const localDipX = cb.x + c.x * zoom - clampedX;
+      const localDipY = cb.y + c.y * zoom - clampedY;
+      const cw = c.width * zoom;
+      const ch = c.height * zoom;
+      if (cw <= 1 || ch <= 1) continue;
+      cutouts.push({
+        x: Math.round(localDipX * scaleX),
+        y: Math.round(localDipY * scaleY),
+        width: Math.round(cw * scaleX),
+        height: Math.round(ch * scaleY),
+      });
+    }
+
+    return { rect: physRect, monitorOrigin, cutouts };
   }
 
   private setMpvOntop(ontop: boolean): void {
@@ -376,8 +448,13 @@ export class EmbeddedMpvController {
     if (!this.socket || this.socket.destroyed) return;
     if (this.lastAppliedVisible === false) return;
     this.lastAppliedVisible = false;
+    this.lastCutoutsKey = '';
     this.setMpvOntop(false);
-    this.sendRaw(['set_property', 'window-minimized', true]);
+    if (this.mpvNativeHwnd && this.win32Compositor.available) {
+      this.win32Compositor.hideWindow(this.mpvNativeHwnd);
+    } else {
+      this.sendRaw(['set_property', 'window-minimized', true]);
+    }
   }
 
   private applyHostBoundsAndVisibility(force = false): void {
@@ -395,9 +472,34 @@ export class EmbeddedMpvController {
       return;
     }
 
-    const { rect: physRect, monitorOrigin } = placement;
+    const { rect: physRect, monitorOrigin, cutouts } = placement;
     const rectKey = `${Math.round(physRect.x)},${Math.round(physRect.y)},${Math.round(physRect.width)}x${Math.round(physRect.height)}`;
+    const cutoutsKey = cutouts.map((c) => `${c.x},${c.y},${c.width}x${c.height}`).join(';');
     const becomingVisible = this.lastAppliedVisible !== true;
+    const rectChanged = rectKey !== this.lastAppliedPhysicalRect;
+
+    const nativeHwnd = this.ensureNativeWindowAttached();
+    const useNative = Boolean(nativeHwnd && this.nativeOwnerAttached);
+
+    if (useNative && nativeHwnd) {
+      if (becomingVisible || force) {
+        this.lastAppliedVisible = true;
+        this.sendRaw(['set_property', 'window-minimized', false]);
+      }
+      if (rectChanged || becomingVisible || force) {
+        this.lastAppliedPhysicalRect = rectKey;
+        this.currentMpvMonitorOrigin = monitorOrigin;
+        this.win32Compositor.showAndPosition(nativeHwnd, physRect);
+      }
+      if (cutoutsKey !== this.lastCutoutsKey || rectChanged || becomingVisible || force) {
+        this.lastCutoutsKey = cutoutsKey;
+        this.win32Compositor.applyOverlayCutouts(nativeHwnd, physRect.width, physRect.height, cutouts);
+      }
+      this.setMpvOntop(false);
+      return;
+    }
+
+    // Standard MPV IPC fallback (used when Win32 native handle isn't attached yet or in tests)
     if (becomingVisible || force) {
       this.lastAppliedVisible = true;
       this.sendRaw(['set_property', 'window-minimized', false]);
@@ -597,6 +699,9 @@ export class EmbeddedMpvController {
       if (typeof req.subDelaySec === 'number') {
         await this.sendCommand(['set_property', 'sub-delay', req.subDelaySec]);
       }
+      if (req.picture) {
+        await this.applyPictureSettings(req.picture);
+      }
 
       const loadOpts: Record<string, string> = {};
       if (!req.isLive && typeof req.resumeSec === 'number' && req.resumeSec > 1) {
@@ -761,6 +866,9 @@ export class EmbeddedMpvController {
         case 'setSubtitleStyle':
           await this.applySubtitleStyle(command.style);
           return true;
+        case 'setPictureSettings':
+          await this.applyPictureSettings(command.picture);
+          return true;
         default:
           return false;
       }
@@ -824,6 +932,23 @@ export class EmbeddedMpvController {
     ]);
   }
 
+  private async applyPictureSettings(picture: VideoPictureSettings): Promise<void> {
+    const deinterlace = picture.deinterlace ? 'yes' : 'no';
+    const validToneModes = new Set(['auto', 'bt.2446a', 'hable', 'clip']);
+    const toneMode = validToneModes.has(picture.hdrToneMapping) ? picture.hdrToneMapping : 'auto';
+    const brightness = Math.max(-50, Math.min(50, Math.round(picture.brightness || 0)));
+    const contrast = Math.max(-50, Math.min(50, Math.round(picture.contrast || 0)));
+    const saturation = Math.max(-50, Math.min(50, Math.round(picture.saturation || 0)));
+
+    await Promise.allSettled([
+      this.sendCommand(['set_property', 'deinterlace', deinterlace]),
+      this.sendCommand(['set_property', 'tone-mapping', toneMode]),
+      this.sendCommand(['set_property', 'brightness', brightness]),
+      this.sendCommand(['set_property', 'contrast', contrast]),
+      this.sendCommand(['set_property', 'saturation', saturation]),
+    ]);
+  }
+
   public async dispose(): Promise<void> {
     this.activeLoad = false;
     this.desiredVisible = false;
@@ -859,6 +984,9 @@ export class EmbeddedMpvController {
     }
     this.child = null;
     this.pipePath = null;
+    this.mpvNativeHwnd = null;
+    this.nativeOwnerAttached = false;
+    this.lastCutoutsKey = '';
     this.lastAppliedPhysicalRect = '';
     this.currentMpvMonitorOrigin = { x: 0, y: 0 };
     this.lastAppliedVisible = null;

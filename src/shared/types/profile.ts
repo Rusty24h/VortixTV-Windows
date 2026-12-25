@@ -164,6 +164,13 @@ export interface AppSettings {
   checkUpdatesOnStartup?: boolean;
   autoFallbackExternalMpv?: boolean;
   minimizeToTray?: boolean;
+  desktopNotifications?: boolean;
+  downloadSidecarSubtitles?: boolean;
+  videoDeinterlace?: boolean;
+  videoHdrToneMapping?: 'auto' | 'bt.2446a' | 'hable' | 'clip';
+  videoBrightness?: number;
+  videoContrast?: number;
+  videoSaturation?: number;
 }
 
 export interface PortalAccountStatus {

@@ -7,6 +7,7 @@ import {
   dialog,
   Menu,
   nativeImage,
+  Notification,
   powerSaveBlocker,
   screen,
   session,
@@ -405,11 +406,56 @@ if (!singleInstanceLock) {
 
     const defaultRecordingsDir = path.join(app.getPath('videos'), 'VortixTV Recordings');
     const defaultDownloadsDir = path.join(app.getPath('downloads'), 'VortixTV Downloads');
+    const isSmokeTest = process.argv.includes('--smoke-test');
+    const iconPath = path.join(app.getAppPath(), 'build', 'icon.png');
+
+    const showDesktopNotification = async (title: string, body: string): Promise<boolean> => {
+      if (isSmokeTest || !Notification.isSupported()) return false;
+      try {
+        const s = await profileStore.getSettings().catch(() => undefined);
+        if (s?.desktopNotifications === false) return false;
+        const notif = new Notification({
+          title: title.slice(0, 120),
+          body: body.slice(0, 240),
+          icon: iconPath,
+        });
+        notif.on('click', () => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            if (mainWindow.isMinimized()) mainWindow.restore();
+            mainWindow.show();
+            mainWindow.focus();
+          }
+        });
+        notif.show();
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    let lastDvrStatuses = new Map<string, string>();
+    let lastDownloadStatuses = new Map<string, string>();
+    let latestDvrSnapshot: Array<{ id: string; channelName: string; status: string }> = [];
+    let latestDownloadsSnapshot: Array<{ id: string; title: string; status: string }> = [];
+    let refreshTrayUi = () => {};
 
     dvrRecorder = new DvrRecorderService({
       userDataDir,
       defaultRecordingsDir,
       onStateChange: (recordings) => {
+        latestDvrSnapshot = recordings;
+        for (const r of recordings) {
+          const prev = lastDvrStatuses.get(r.id);
+          if (prev !== r.status) {
+            lastDvrStatuses.set(r.id, r.status);
+            if (!prev && r.status === 'recording') {
+              void showDesktopNotification('DVR Recording Started', `Recording ${r.channelName}`);
+            } else if (prev === 'recording' && (r.status === 'completed' || r.status === 'stopped')) {
+              void showDesktopNotification('DVR Recording Saved', `${r.channelName} (${r.fileName})`);
+            }
+          }
+        }
+        refreshTrayUi();
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send(IPC_CHANNELS.DVR_STATE_CHANGED, recordings);
         }
@@ -418,7 +464,47 @@ if (!singleInstanceLock) {
     vodDownloader = new VodDownloaderService({
       userDataDir,
       defaultDownloadsDir,
+      fetchSidecarSubtitle: async (subReq) => {
+        const settings = await profileStore.getSettings().catch(() => undefined);
+        const hits = await openSubtitles.search({
+          apiKey: settings?.openSubtitlesApiKey || '',
+          query: subReq.query,
+          language: subReq.language || 'en',
+          kind: subReq.kind,
+          seasonNum: subReq.seasonNum,
+          episodeNum: subReq.episodeNum,
+          tmdbId: subReq.tmdbId,
+          imdbId: subReq.imdbId,
+          provider: 'free',
+        });
+        const first = hits[0];
+        if (!first) return null;
+        const dl = await openSubtitles.download({
+          apiKey: settings?.openSubtitlesApiKey || '',
+          fileId: first.fileId,
+          downloadUrl: first.downloadUrl,
+          fileName: first.fileName,
+          source: first.source || 'free',
+        });
+        return { text: dl.text, fileName: dl.fileName };
+      },
       onStateChange: (downloads) => {
+        latestDownloadsSnapshot = downloads;
+        for (const d of downloads) {
+          const prev = lastDownloadStatuses.get(d.id);
+          if (prev !== d.status) {
+            lastDownloadStatuses.set(d.id, d.status);
+            if (prev === 'downloading' && d.status === 'completed') {
+              void showDesktopNotification(
+                'Offline Download Complete',
+                d.subtitleFilePath
+                  ? `${d.title} (with .srt subtitle)`
+                  : `${d.title} is ready for offline playback`
+              );
+            }
+          }
+        }
+        refreshTrayUi();
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send(IPC_CHANNELS.DOWNLOADS_STATE_CHANGED, downloads);
         }
@@ -524,6 +610,7 @@ if (!singleInstanceLock) {
       openSubtitles,
       updater: updaterController,
       setKeepAwake: updateKeepAwake,
+      showNotification: showDesktopNotification,
     });
 
     const initialSettings = await profileStore.getSettings().catch(() => undefined);
@@ -531,9 +618,8 @@ if (!singleInstanceLock) {
     embeddedMpv.attachParentWindow(mainWindow);
 
     // Windows System Tray for background DVR/downloads & quick restore
-    if (!process.argv.includes('--smoke-test')) {
+    if (!isSmokeTest) {
       try {
-        const iconPath = path.join(app.getAppPath(), 'build', 'icon.png');
         const trayIcon = nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 });
         appTray = new Tray(trayIcon);
         appTray.setToolTip('VortixTV');
@@ -546,34 +632,75 @@ if (!singleInstanceLock) {
         const rebuildTrayMenu = () => {
           if (!appTray) return;
           const pinned = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isAlwaysOnTop());
-          appTray.setContextMenu(
-            Menu.buildFromTemplate([
-              { label: 'Open VortixTV', click: showApp },
-              {
-                label: 'Always on Top (PiP)',
-                type: 'checkbox',
-                checked: pinned,
-                click: () => {
-                  if (!mainWindow || mainWindow.isDestroyed()) return;
-                  mainWindow.setAlwaysOnTop(!mainWindow.isAlwaysOnTop(), 'screen-saver');
-                  mainWindow.webContents.send(
-                    IPC_CHANNELS.WINDOW_STATE_CHANGED,
-                    getWindowStateSnapshot(mainWindow)
-                  );
-                  rebuildTrayMenu();
-                },
-              },
-              { type: 'separator' },
-              {
-                label: 'Quit VortixTV',
-                click: () => {
-                  allowWindowClose = true;
-                  app.quit();
-                },
-              },
-            ])
+          const activeRecs = latestDvrSnapshot.filter((r) => r.status === 'recording');
+          const activeDls = latestDownloadsSnapshot.filter(
+            (d) => d.status === 'downloading' || d.status === 'queued'
           );
+
+          const tipParts: string[] = [];
+          if (activeRecs.length > 0) {
+            tipParts.push(`${activeRecs.length} DVR recording${activeRecs.length > 1 ? 's' : ''}`);
+          }
+          if (activeDls.length > 0) {
+            tipParts.push(`${activeDls.length} download${activeDls.length > 1 ? 's' : ''}`);
+          }
+          appTray.setToolTip(tipParts.length > 0 ? `VortixTV — ${tipParts.join(' · ')}` : 'VortixTV');
+
+          const template: Electron.MenuItemConstructorOptions[] = [
+            { label: 'Open VortixTV', click: showApp },
+          ];
+          if (activeRecs.length > 0 || activeDls.length > 0) {
+            template.push({ type: 'separator' });
+            if (activeRecs.length > 0) {
+              template.push({
+                label: `● Recording: ${activeRecs.map((r) => r.channelName).slice(0, 2).join(', ')}`,
+                enabled: false,
+              });
+            }
+            if (activeDls.length > 0) {
+              template.push({
+                label: `↓ Active Downloads: ${activeDls.length}`,
+                enabled: false,
+              });
+              template.push({
+                label: 'Pause All Downloads',
+                click: () => {
+                  void vodDownloader?.pauseAll();
+                },
+              });
+            }
+          }
+          template.push(
+            { type: 'separator' },
+            {
+              label: 'Always on Top (PiP)',
+              type: 'checkbox',
+              checked: pinned,
+              click: () => {
+                if (!mainWindow || mainWindow.isDestroyed()) return;
+                mainWindow.setAlwaysOnTop(!mainWindow.isAlwaysOnTop(), 'screen-saver');
+                mainWindow.webContents.send(
+                  IPC_CHANNELS.WINDOW_STATE_CHANGED,
+                  getWindowStateSnapshot(mainWindow)
+                );
+                rebuildTrayMenu();
+              },
+            },
+            { type: 'separator' },
+            {
+              label: 'Quit VortixTV',
+              click: () => {
+                allowWindowClose = true;
+                app.quit();
+              },
+            }
+          );
+          appTray.setContextMenu(Menu.buildFromTemplate(template));
         };
+        refreshTrayUi = rebuildTrayUi;
+        function rebuildTrayUi() {
+          rebuildTrayMenu();
+        }
         rebuildTrayMenu();
         appTray.on('click', showApp);
         appTray.on('double-click', showApp);

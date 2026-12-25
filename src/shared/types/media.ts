@@ -244,5 +244,7 @@ export interface VodDownloadRecord {
   createdAt: number;
   updatedAt: number;
   completedAt?: number;
+  retryCount?: number;
+  subtitleFilePath?: string;
   error?: string;
 }
