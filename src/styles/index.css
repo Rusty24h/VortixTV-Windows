@@ -312,18 +312,20 @@ select {
   -webkit-app-region: no-drag;
 }
 
-/* Native <dialog> modal scroll containment & backdrop */
-dialog.vtx-dialog {
-  padding: 0;
-  margin: auto;
-  border: 1px solid var(--border-strong);
-  border-radius: 16px;
-  background: var(--bg-surface-strong);
-  backdrop-filter: var(--glass-blur);
-  color: var(--text-primary);
-  box-shadow: 0 24px 72px rgba(0, 0, 0, 0.72);
-  max-width: calc(100vw - 32px);
-  max-height: calc(100vh - 48px);
+/* Native <dialog> modal scroll containment & backdrop (in @layer components so Tailwind max-w/max-h utilities override cleanly) */
+@layer components {
+  dialog.vtx-dialog {
+    padding: 0;
+    margin: auto;
+    border: 1px solid var(--border-strong);
+    border-radius: 16px;
+    background: var(--bg-surface-strong);
+    backdrop-filter: var(--glass-blur);
+    color: var(--text-primary);
+    box-shadow: 0 24px 72px rgba(0, 0, 0, 0.72);
+    max-width: calc(100vw - 32px);
+    max-height: calc(100vh - 48px);
+  }
 }
 
 dialog.vtx-dialog:modal {

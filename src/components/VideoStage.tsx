@@ -147,6 +147,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const [showSleepMenu, setShowSleepMenu] = useState(false);
   const [muted, setMuted] = useState(false);
   const [volume, setVolume] = useState(100);
+  const volumeRef = useRef(100);
+  const mutedRef = useRef(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [osdVisible, setOsdVisible] = useState(true);
   const [wakeNonce, setWakeNonce] = useState(0);
@@ -273,6 +275,23 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     setOsdFeedback(msg);
     if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
     feedbackTimerRef.current = setTimeout(() => setOsdFeedback(''), 2000);
+  };
+
+  const applyVolumeLevel = (nextRaw: number, showOsd = false) => {
+    const next = Math.max(0, Math.min(100, Math.round(nextRaw)));
+    volumeRef.current = next;
+    mutedRef.current = next === 0;
+    setVolume(next);
+    setMuted(next === 0);
+    void controller.setVolume(next, { showOsd });
+    if (showOsd) {
+      showQuickFeedback(next === 0 ? '🔇 Muted (0%)' : `🔊 Volume ${next}%`);
+    }
+  };
+
+  const adjustVolumeBy = (delta: number) => {
+    const base = mutedRef.current ? 0 : volumeRef.current;
+    applyVolumeLevel(base + delta, true);
   };
 
   // Track seekable live buffer range for HLS/MPEG-TS Live Time-Shift
@@ -646,6 +665,13 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         return;
       }
 
+      // ArrowUp / ArrowDown -> Increase / Decrease Volume by 5%
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        adjustVolumeBy(e.key === 'ArrowUp' ? 5 : -5);
+        return;
+      }
+
       // ArrowLeft / ArrowRight -> Skip -10s / +10s (Shift for +/-30s) on VOD, Series, Catch-Up, Offline & Time-Shift
       if (
         (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
@@ -813,6 +839,10 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             void controller.pause();
             showQuickFeedback('Paused');
           }
+          return;
+        }
+        if (evt.key === 'ArrowUp' || evt.key === 'ArrowDown') {
+          adjustVolumeBy(evt.key === 'ArrowUp' ? 5 : -5);
           return;
         }
         if (
@@ -1271,7 +1301,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
               <Play className="w-10 h-10 opacity-35" />
               <p className="text-sm font-medium text-slate-300">Select a channel, movie, or episode</p>
               <p className="text-xs text-slate-500">
-                Shortcuts: Ctrl+K Search · ←/→ ±10s · Space Play/Pause · G EPG · C Channels · E Episodes · 0–9 Seek %
+                Shortcuts: Ctrl+K Search · ←/→ ±10s · ↑/↓ Volume · Space Play/Pause · G EPG · C Channels · E Episodes
               </p>
             </div>
           )}
@@ -1584,6 +1614,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                 type="button"
                 onClick={() => {
                   const nextMuted = !muted;
+                  mutedRef.current = nextMuted;
                   setMuted(nextMuted);
                   void controller.setVolume(nextMuted ? 0 : volume);
                 }}
@@ -1730,7 +1761,12 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
               <button
                 type="button"
-                onClick={onStop}
+                onClick={() => {
+                  if (document.fullscreenElement) {
+                    void document.exitFullscreen().catch(() => undefined);
+                  }
+                  onStop();
+                }}
                 className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 transition-colors cursor-pointer"
                 aria-label="Stop"
               >
@@ -1753,6 +1789,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                 type="button"
                 onClick={() => {
                   const nextMuted = !muted;
+                  mutedRef.current = nextMuted;
                   setMuted(nextMuted);
                   void controller.setVolume(nextMuted ? 0 : volume);
                 }}
@@ -1772,9 +1809,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                 value={muted ? 0 : volume}
                 onChange={(e) => {
                   const v = Number(e.target.value);
-                  setVolume(v);
-                  setMuted(v === 0);
-                  void controller.setVolume(v);
+                  applyVolumeLevel(v, false);
                 }}
                 className="w-20 h-1 cursor-pointer hidden sm:block"
                 aria-label="Volume"

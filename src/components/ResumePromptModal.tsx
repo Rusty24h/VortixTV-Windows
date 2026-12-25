@@ -59,9 +59,9 @@ export const ResumePromptModal: React.FC<ResumePromptModalProps> = ({
         else if (val === 'restart') onStartOver();
         else onCancel();
       }}
-      className="vtx-dialog bg-transparent p-0 m-auto max-w-md w-[92vw] rounded-2xl overflow-hidden text-slate-100"
+      className="vtx-dialog w-[440px] max-w-[92vw] overflow-hidden text-slate-100"
     >
-      <div className="vtx-panel-strong border border-white/15 rounded-2xl shadow-2xl overflow-hidden">
+      <div className="overflow-hidden">
         <div className="p-4 flex gap-3.5 items-start border-b border-white/10">
           {target.poster && (
             <img

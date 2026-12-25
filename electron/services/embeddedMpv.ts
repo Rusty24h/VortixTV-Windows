@@ -514,6 +514,8 @@ export class EmbeddedMpvController {
         ['Shift+LEFT', 'Shift+ArrowLeft'],
         ['RIGHT', 'ArrowRight'],
         ['Shift+RIGHT', 'Shift+ArrowRight'],
+        ['UP', 'ArrowUp'],
+        ['DOWN', 'ArrowDown'],
         ['f', 'f'],
         ['F', 'f'],
         ['a', 'a'],
@@ -644,9 +646,34 @@ export class EmbeddedMpvController {
     this.activeLoad = false;
     this.desiredVisible = false;
     this.hideMpvWindow();
-    if (this.socket && !this.socket.destroyed) {
-      await this.sendCommand(['stop']).catch(() => undefined);
+
+    const child = this.child;
+    const sock = this.socket;
+    if (sock && !sock.destroyed) {
+      this.sendRaw(['quit']);
+      try {
+        sock.end();
+        sock.destroy();
+      } catch {
+        // ignore
+      }
     }
+
+    const pid = child?.pid;
+    if (child && child.exitCode === null && pid) {
+      const exited = await new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => resolve(false), 350);
+        child.once('exit', () => {
+          clearTimeout(timer);
+          resolve(true);
+        });
+      });
+      if (!exited && child.exitCode === null) {
+        forceKillPid(pid);
+      }
+    }
+
+    this.cleanupProcess();
     this.state = createInitialState();
     this.emitState();
     return true;
@@ -678,13 +705,18 @@ export class EmbeddedMpvController {
             1100,
           ]);
           return true;
-        case 'setVolume':
-          await this.sendCommand([
-            'set_property',
-            'volume',
-            Math.max(0, Math.min(100, Math.round(command.volume))),
-          ]);
+        case 'setVolume': {
+          const vol = Math.max(0, Math.min(100, Math.round(command.volume)));
+          await this.sendCommand(['set_property', 'volume', vol]);
+          if (command.showOsd) {
+            this.sendRaw([
+              'show-text',
+              vol === 0 ? 'Muted (0%)' : `Volume: ${vol}%`,
+              1100,
+            ]);
+          }
           return true;
+        }
         case 'setMute':
           await this.sendCommand(['set_property', 'mute', Boolean(command.muted)]);
           return true;

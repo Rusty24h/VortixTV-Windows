@@ -361,7 +361,9 @@ export const App: React.FC = () => {
   const profilesRef = useRef<PortalProfile[]>([]);
   const activeProfileRef = useRef<PortalProfile | null>(null);
   const detectedPlayersRef = useRef<DetectedPlayersResult | null>(null);
-  const handlePlayChannelRef = useRef<((ch: CatalogItem) => Promise<void>) | null>(null);
+  const handlePlayChannelRef = useRef<
+    ((ch: CatalogItem, playerOverride?: 'web' | ExternalPlayerKind) => Promise<void>) | null
+  >(null);
   const liveChannelsRef = useRef<CatalogItem[]>([]);
 
   useEffect(() => {
@@ -448,7 +450,35 @@ export const App: React.FC = () => {
           },
           onEnded: (info) => {
             void refreshProgress();
-            sendTraktScrobble('stop', activeMediaRef.current, info.eof ? 100 : undefined);
+            const currentMedia = activeMediaRef.current;
+            sendTraktScrobble('stop', currentMedia, info.eof ? 100 : undefined);
+
+            // When user closes external VLC or external MPV during Live TV, automatically resume the channel in Web player
+            if (
+              (info.engine === 'vlc' || info.engine === 'mpv') &&
+              currentMedia &&
+              currentMedia.kind === 'live' &&
+              !currentMedia.isArchive
+            ) {
+              const ch = currentMedia.sourceChannel;
+              showToast(
+                `${info.engine.toUpperCase()} closed — replaying "${currentMedia.title}" in Web player.`
+              );
+              if (ch && handlePlayChannelRef.current) {
+                void handlePlayChannelRef.current(ch, 'web');
+              } else {
+                void controller.load({
+                  proxyUrl: currentMedia.proxyUrl,
+                  originalUrl: currentMedia.originalUrl,
+                  mediaId: currentMedia.id,
+                  title: currentMedia.title,
+                  isLive: true,
+                  drmMeta: currentMedia.drmMeta,
+                });
+              }
+              return;
+            }
+
             if (info.eof) {
               setPlaybackEndedNonce((n) => n + 1);
               showToast('Playback finished.');
@@ -2350,6 +2380,7 @@ export const App: React.FC = () => {
           (activeTab === 'downloads' && offlineTheaterOpen))
           ? () => {
               sendTraktScrobble('stop');
+              activeMediaRef.current = null;
               void controller.stop().then(() => refreshProgress());
               setActiveMedia(null);
               setUnsupportedCodec(null);
@@ -2370,6 +2401,7 @@ export const App: React.FC = () => {
           quickCleanKind !== null
       )}
       onStop={() => {
+        activeMediaRef.current = null;
         void controller.stop().then(() => refreshProgress());
         setActiveMedia(null);
         setUnsupportedCodec(null);

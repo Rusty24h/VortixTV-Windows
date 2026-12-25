@@ -247,6 +247,7 @@ export class PlayerController {
   private activeEngine: ActivePlayerEngine = 'none';
   private activeExternalSessionId: string | null = null;
   private activeExternalPlayer: ExternalPlayerKind | null = null;
+  private readonly disposedExternalSessionIds = new Set<string>();
 
   private hlsInstance: HlsType | null = null;
   private mpegtsInstance: MpegtsType.Player | null = null;
@@ -642,6 +643,14 @@ export class PlayerController {
     if (this.activeEngine === 'mpv-embedded') {
       await this.bridge?.embeddedMpv?.stop().catch(() => undefined);
     }
+    if (this.activeExternalPlayer) {
+      if (this.activeExternalSessionId) {
+        this.disposedExternalSessionIds.add(this.activeExternalSessionId);
+      }
+      await this.controlExternal({ action: 'stop' }).catch(() => undefined);
+      this.activeExternalPlayer = null;
+      this.activeExternalSessionId = null;
+    }
     await this.stopWebPlayback();
 
     this.currentSource = source;
@@ -726,6 +735,9 @@ export class PlayerController {
       this.silentAudioTriggered = false;
     }
     if (this.activeExternalPlayer) {
+      if (this.activeExternalSessionId) {
+        this.disposedExternalSessionIds.add(this.activeExternalSessionId);
+      }
       await this.controlExternal({ action: 'stop' }).catch(() => undefined);
       this.activeExternalPlayer = null;
       this.activeExternalSessionId = null;
@@ -838,6 +850,9 @@ export class PlayerController {
     if (!this.bridge) {
       throw new Error('window.vortixDesktop bridge is unavailable');
     }
+    if (this.activeExternalSessionId) {
+      this.disposedExternalSessionIds.add(this.activeExternalSessionId);
+    }
     await this.stopWebPlayback();
     this.currentSource = {
       proxyUrl: req.proxyUrl,
@@ -846,6 +861,7 @@ export class PlayerController {
       resumeSec: req.resumeSec,
     };
     const result = await this.bridge.launchExternal(req);
+    this.disposedExternalSessionIds.delete(result.sessionId);
     this.activeExternalSessionId = result.sessionId;
     this.activeExternalPlayer = result.player;
     this.activeEngine = result.player;
@@ -959,12 +975,16 @@ export class PlayerController {
     return this.telemetry.positionSec;
   }
 
-  public async setVolume(volume0To100: number): Promise<void> {
+  public async setVolume(volume0To100: number, opts?: { showOsd?: boolean }): Promise<void> {
     const clamped = Math.max(0, Math.min(100, volume0To100));
     this.currentVolume = clamped;
     this.currentMuted = clamped === 0;
     if (this.activeEngine === 'mpv-embedded') {
-      await this.bridge?.embeddedMpv?.control({ action: 'setVolume', volume: clamped });
+      await this.bridge?.embeddedMpv?.control({
+        action: 'setVolume',
+        volume: clamped,
+        showOsd: opts?.showOsd,
+      });
       return;
     }
     if (this.activeExternalPlayer) {
@@ -1047,6 +1067,9 @@ export class PlayerController {
       await this.bridge?.embeddedMpv?.stop().catch(() => undefined);
     }
     if (this.activeExternalPlayer) {
+      if (this.activeExternalSessionId) {
+        this.disposedExternalSessionIds.add(this.activeExternalSessionId);
+      }
       await this.controlExternal({ action: 'stop' });
       this.activeExternalPlayer = null;
       this.activeExternalSessionId = null;
@@ -1648,6 +1671,12 @@ export class PlayerController {
   }
 
   private handleExternalStateEvent(evt: ExternalPlaybackStateEvent): void {
+    if (this.disposedExternalSessionIds.has(evt.sessionId)) {
+      if (evt.state === 'ended' || evt.state === 'closed') {
+        this.disposedExternalSessionIds.delete(evt.sessionId);
+      }
+      return;
+    }
     if (this.activeExternalSessionId && evt.sessionId !== this.activeExternalSessionId) {
       return;
     }

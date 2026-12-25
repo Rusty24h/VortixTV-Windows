@@ -210,6 +210,12 @@ describe('v1.2.1 Features — Embedded MPV, Smart Failover, EPG Presets, Mini-Pl
     expect(
       receivedCommands.some((c) => c[0] === 'keybind' && c[1] === 'ESC' && c[2] === 'script-message vortix-key Escape')
     ).toBe(true);
+    expect(
+      receivedCommands.some((c) => c[0] === 'keybind' && c[1] === 'UP' && c[2] === 'script-message vortix-key ArrowUp')
+    ).toBe(true);
+    expect(
+      receivedCommands.some((c) => c[0] === 'keybind' && c[1] === 'DOWN' && c[2] === 'script-message vortix-key ArrowDown')
+    ).toBe(true);
     const serverSock = activeServerSocket as net.Socket | null;
     serverSock?.write(
       `${JSON.stringify({ event: 'property-change', name: 'mouse-pos', data: { x: 420, y: 210, hover: true } })}\n`
@@ -220,6 +226,12 @@ describe('v1.2.1 Features — Embedded MPV, Smart Failover, EPG Presets, Mini-Pl
     await new Promise((r) => setTimeout(r, 40));
     expect(inputEvents).toContainEqual({ kind: 'mouse-move', x: 420, y: 210 });
     expect(inputEvents).toContainEqual({ kind: 'key', key: 'Escape' });
+
+    // Stopping embedded MPV exits the MPV process cleanly (sends 'quit', not idle 'stop')
+    await ctrl.stop();
+    await new Promise((r) => setTimeout(r, 40));
+    expect(receivedCommands.some((c) => c[0] === 'quit')).toBe(true);
+    expect(ctrl.getState().state).toBe('idle');
     expect(states).toContain('playing');
   });
 
@@ -511,5 +523,91 @@ describe('v1.2.1 Features — Embedded MPV, Smart Failover, EPG Presets, Mini-Pl
     });
     expect(path.dirname(rec.filePath)).toBe(customDir);
     expect(rec.fileName).toBe('Custom Folder Test Movie.mp4');
+  });
+
+  it('notifies onEnded when external VLC closes manually so Live TV replays in Web, but ignores intentional stop()', async () => {
+    const listenerHolder: {
+      fn: ((evt: import('../src/shared/types/playback').ExternalPlaybackStateEvent) => void) | null;
+    } = { fn: null };
+    const endedEvents: Array<{ eof: boolean; engine: string }> = [];
+
+    const controller = new PlayerController({
+      desktopBridge: {
+        detectPlayers: async () => ({
+          mpv: { player: 'mpv', found: false, exePath: null, source: 'none' },
+          vlc: { player: 'vlc', found: true, exePath: 'C:\\VLC\\vlc.exe', source: 'program-files' },
+        }),
+        browsePlayerExe: async () => null,
+        launchExternal: async (req) => ({
+          sessionId: `vlc_sess_${Date.now()}_${Math.random()}`,
+          player: req.player,
+          pid: 1234,
+          exePath: 'C:\\VLC\\vlc.exe',
+        }),
+        controlExternal: async () => true,
+        onPlaybackState: (cb) => {
+          listenerHolder.fn = cb;
+          return () => {
+            listenerHolder.fn = null;
+          };
+        },
+        playback: {
+          setKeepAwake: async () => true,
+          getProxyInfo: async () => ({ baseUrl: 'http://127.0.0.1:9', port: 9, token: 't' }),
+          buildProxyUrl: async () => 'http://127.0.0.1:9/stream',
+          abortStreams: async () => undefined,
+          getProgress: async () => null,
+          saveProgress: async (r) => ({ ...r, updatedAt: Date.now() }),
+          listProgress: async () => [],
+        },
+      },
+      callbacks: {
+        onEnded: (info) => endedEvents.push({ eof: info.eof, engine: info.engine }),
+      },
+    });
+    cleanupFns.push(() => controller.destroy());
+
+    // 1. User closes VLC manually -> onEnded fires with engine='vlc'
+    const res1 = await controller.launchExternal({
+      player: 'vlc',
+      proxyUrl: 'http://127.0.0.1:9/live.ts',
+      mediaId: 'live_ch_1',
+      title: 'Sky Sports',
+    });
+    listenerHolder.fn?.({
+      sessionId: res1.sessionId,
+      player: 'vlc',
+      mediaId: 'live_ch_1',
+      state: 'closed',
+      positionSec: 0,
+      durationSec: 0,
+      paused: false,
+      tracks: [],
+      eof: false,
+      updatedAt: Date.now(),
+    });
+    expect(endedEvents).toEqual([{ eof: false, engine: 'vlc' }]);
+
+    // 2. Intentional stop() followed by late VLC 'closed' event -> suppressed (no spurious replay!)
+    const res2 = await controller.launchExternal({
+      player: 'vlc',
+      proxyUrl: 'http://127.0.0.1:9/live.ts',
+      mediaId: 'live_ch_2',
+      title: 'BBC News',
+    });
+    await controller.stop();
+    listenerHolder.fn?.({
+      sessionId: res2.sessionId,
+      player: 'vlc',
+      mediaId: 'live_ch_2',
+      state: 'closed',
+      positionSec: 0,
+      durationSec: 0,
+      paused: false,
+      tracks: [],
+      eof: false,
+      updatedAt: Date.now(),
+    });
+    expect(endedEvents).toHaveLength(1);
   });
 });

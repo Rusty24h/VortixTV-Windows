@@ -159,7 +159,7 @@ export type EmbeddedMpvControlCommand =
   | { action: 'stop' }
   | { action: 'seek'; positionSec: number }
   | { action: 'seekBy'; deltaSec: number }
-  | { action: 'setVolume'; volume: number }
+  | { action: 'setVolume'; volume: number; showOsd?: boolean }
   | { action: 'setMute'; muted: boolean }
   | { action: 'setSpeed'; speed: number }
   | { action: 'setAspectMode'; mode: 'fit' | '16:9' | 'zoom' | 'stretch' }
