@@ -5,7 +5,7 @@
 
   <p>
     <a href="https://github.com/Rusty24h/VortixTV-Windows/releases/latest">
-      <img src="https://img.shields.io/badge/Version-1.1.0-00e676?style=for-the-badge" alt="Version 1.1.0" />
+      <img src="https://img.shields.io/badge/Version-1.1.1-00e676?style=for-the-badge" alt="Version 1.1.1" />
     </a>
     <img src="https://img.shields.io/badge/Windows-10_%2F_11_(x64)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows 10/11 x64" />
     <img src="https://img.shields.io/badge/Electron_35-React_19_+_TypeScript-3b82f6?style=for-the-badge&logo=electron&logoColor=white" alt="Electron 35 + React 19" />
@@ -83,8 +83,8 @@ No Node.js, coding tools, or external player installation required — `mpv.exe`
 
 1. Open the **[Releases Page](https://github.com/Rusty24h/VortixTV-Windows/releases/latest)**.
 2. Download either:
-   - **`VortixTV-1.1.0-win-x64-setup.exe`** — Standard Windows x64 installer (creates Start Menu/Desktop shortcuts, associates `.m3u`/`.m3u8` files, and supports in-app auto-updates).
-   - **`VortixTV-1.1.0-win-x64-portable.exe`** — Standalone portable build (run from any folder or USB drive with zero installation).
+   - **`VortixTV-1.1.1-win-x64-setup.exe`** — Standard Windows x64 installer (creates Start Menu/Desktop shortcuts, associates `.m3u`/`.m3u8` files, and supports in-app auto-updates).
+   - **`VortixTV-1.1.1-win-x64-portable.exe`** — Standalone portable build (run from any folder or USB drive with zero installation).
 3. Launch **VortixTV** → click the **⚙️ Settings** icon (top-right) → **Profiles** → add your **Stalker MAG**, **Xtream Codes**, or **M3U / M3U8** portal (or paste a **`VTX1:`** sync code from your Samsung TV!).
 
 > 💡 **Windows SmartScreen Note:** Because community builds are unsigned, Windows Defender SmartScreen may prompt on first run. Click **More info → Run anyway** to launch.

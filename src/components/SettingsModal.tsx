@@ -2085,7 +2085,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </p>
                     </div>
                     <span className="px-2.5 py-1 rounded-full text-[11px] font-mono bg-white/10 text-slate-200 shrink-0">
-                      v{effectiveUpdaterStatus?.currentVersion || '1.1.0'}
+                      v{effectiveUpdaterStatus?.currentVersion || '1.1.1'}
                     </span>
                   </div>
 
