@@ -60,6 +60,10 @@ export class VodDownloaderService {
     this.onStateChange = opts.onStateChange;
   }
 
+  public getActiveCount(): number {
+    return this.active.size;
+  }
+
   private ensureLoaded(): Promise<void> {
     if (!this.loadPromise) {
       this.loadPromise = (async () => {

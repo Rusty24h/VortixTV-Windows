@@ -175,6 +175,7 @@ export interface VortixDesktopApi {
     getState(): Promise<WindowStateSnapshot>;
     onStateChanged(callback: (state: WindowStateSnapshot) => void): () => void;
     setZoomFactor(factor: number): Promise<number>;
+    setAlwaysOnTop(active: boolean): Promise<boolean>;
   };
   playback: {
     setKeepAwake(active: boolean): Promise<boolean>;
@@ -260,6 +261,7 @@ export interface VortixDesktopApi {
   };
   epg: {
     loadXmltv(req: XmltvLoadRequest): Promise<XmltvLoadSummary>;
+    loadCached(profileId: string): Promise<XmltvLoadSummary | null>;
     getNowNext(req: {
       profileId?: string;
       channels: Array<{

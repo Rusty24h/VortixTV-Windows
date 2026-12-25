@@ -1,6 +1,8 @@
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
+import path from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
 import zlib from 'node:zlib';
 import type {
@@ -534,16 +536,83 @@ export function mergeXmltvCatalogs(catalogs: XmltvCatalog[]): XmltvCatalog {
   };
 }
 
+function sanitizeCacheKey(profileId: string): string {
+  return String(profileId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'default';
+}
+
+function pruneExpiredPrograms(catalog: XmltvCatalog, nowSec = Math.floor(Date.now() / 1000)): XmltvCatalog {
+  const cutoffSec = nowSec - 24 * 3600;
+  const prunedPrograms: Record<string, EpgProgram[]> = {};
+  for (const [cid, list] of Object.entries(catalog.programsByChannel)) {
+    const kept = list.filter((p) => (p.stopSec || p.startSec) >= cutoffSec);
+    if (kept.length > 0) {
+      prunedPrograms[cid] = kept;
+    }
+  }
+  return {
+    channelsById: catalog.channelsById,
+    programsByChannel: prunedPrograms,
+    sourceUrls: catalog.sourceUrls,
+    fetchedAt: catalog.fetchedAt,
+  };
+}
+
 export class XmltvService {
   private readonly allowLoopbackUpstream: boolean;
+  private readonly cacheDir?: string;
   private activeCatalog: XmltvCatalog | null = null;
   private matcherIndex: XmltvMatcherIndex | null = null;
 
   constructor(
     private readonly mappingStore: EpgMappingStore,
-    opts?: { allowLoopbackUpstream?: boolean }
+    opts?: { allowLoopbackUpstream?: boolean; cacheDir?: string }
   ) {
     this.allowLoopbackUpstream = Boolean(opts?.allowLoopbackUpstream);
+    this.cacheDir = opts?.cacheDir;
+  }
+
+  private getCacheFilePath(profileId: string): string | null {
+    if (!this.cacheDir) return null;
+    return path.join(this.cacheDir, `${sanitizeCacheKey(profileId)}.json`);
+  }
+
+  public async saveToDiskCache(profileId: string, catalog: XmltvCatalog): Promise<void> {
+    const filePath = this.getCacheFilePath(profileId);
+    if (!filePath) return;
+    try {
+      const pruned = pruneExpiredPrograms(catalog);
+      await fsp.mkdir(path.dirname(filePath), { recursive: true });
+      const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+      await fsp.writeFile(tmp, JSON.stringify(pruned), 'utf8');
+      await fsp.rename(tmp, filePath);
+    } catch {
+      // non-fatal disk cache failure
+    }
+  }
+
+  public async loadFromDiskCache(profileId: string): Promise<XmltvCatalog | null> {
+    const filePath = this.getCacheFilePath(profileId);
+    if (!filePath) return null;
+    try {
+      const raw = await fsp.readFile(filePath, 'utf8');
+      const parsed = JSON.parse(raw) as XmltvCatalog;
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        !parsed.channelsById ||
+        !parsed.programsByChannel
+      ) {
+        return null;
+      }
+      const pruned = pruneExpiredPrograms(parsed);
+      if (Object.keys(pruned.programsByChannel).length === 0) {
+        return null;
+      }
+      this.setCatalog(pruned);
+      return pruned;
+    } catch {
+      return null;
+    }
   }
 
   public setCatalog(catalog: XmltvCatalog): void {
@@ -568,7 +637,7 @@ export class XmltvService {
 
   public async loadFromUrls(
     urls: string[],
-    opts?: { userAgent?: string; referer?: string } & StreamingXmltvParseOptions
+    opts?: { profileId?: string; userAgent?: string; referer?: string } & StreamingXmltvParseOptions
   ): Promise<XmltvCatalog> {
     const cleanUrls = urls.map((u) => String(u || '').trim()).filter(Boolean).slice(0, 5);
     const results = await Promise.all(
@@ -576,6 +645,9 @@ export class XmltvService {
     );
     const merged = results.length === 1 ? results[0] : mergeXmltvCatalogs(results);
     this.setCatalog(merged);
+    if (opts?.profileId) {
+      void this.saveToDiskCache(opts.profileId, merged);
+    }
     return merged;
   }
 

@@ -159,6 +159,8 @@ export interface AppSettings {
   lastBackupAt?: number;
   keymap?: Partial<AppKeymap>;
   checkUpdatesOnStartup?: boolean;
+  autoFallbackExternalMpv?: boolean;
+  minimizeToTray?: boolean;
 }
 
 export interface PortalAccountStatus {
@@ -216,4 +218,5 @@ export interface WindowStateSnapshot {
   isMaximized: boolean;
   isFullScreen: boolean;
   isMinimized: boolean;
+  isAlwaysOnTop?: boolean;
 }

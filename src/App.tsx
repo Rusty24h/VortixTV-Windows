@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { Maximize2, Pin, X } from 'lucide-react';
 import type {
   CatalogCategory,
   CatalogItem,
@@ -340,6 +341,9 @@ export const App: React.FC = () => {
   const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
   const profilesRef = useRef<PortalProfile[]>([]);
   const activeProfileRef = useRef<PortalProfile | null>(null);
+  const detectedPlayersRef = useRef<DetectedPlayersResult | null>(null);
+  const handlePlayChannelRef = useRef<((ch: CatalogItem) => Promise<void>) | null>(null);
+  const liveChannelsRef = useRef<CatalogItem[]>([]);
 
   useEffect(() => {
     try {
@@ -393,7 +397,16 @@ export const App: React.FC = () => {
             telemetryRef.current = snap;
             telemetryListenersRef.current.forEach((fn) => fn(snap));
           },
-          onUnsupportedCodec: (notice) => setUnsupportedCodec(notice),
+          onUnsupportedCodec: (notice) => {
+            setUnsupportedCodec(notice);
+            if (
+              settingsRef.current.autoFallbackExternalMpv &&
+              detectedPlayersRef.current?.mpv.found
+            ) {
+              showToast(`Unsupported codec (${notice.detectedCodecs.join('/')}) — launching bundled MPV…`);
+              void controller.fallbackToExternal('mpv').then(() => setUnsupportedCodec(null)).catch(() => undefined);
+            }
+          },
           onEnded: (info) => {
             void refreshProgress();
             sendTraktScrobble('stop', activeMediaRef.current, info.eof ? 100 : undefined);
@@ -564,6 +577,12 @@ export const App: React.FC = () => {
     profilesRef.current = profiles;
     activeProfileRef.current = activeProfile;
   }, [profiles, activeProfile]);
+  useEffect(() => {
+    detectedPlayersRef.current = detectedPlayers;
+  }, [detectedPlayers]);
+  useEffect(() => {
+    liveChannelsRef.current = liveChannels;
+  }, [liveChannels]);
 
   const activeAccountStatus = activeProfileId ? accountStatusByProfile[activeProfileId] || null : null;
 
@@ -714,6 +733,26 @@ export const App: React.FC = () => {
       if (urls.length === 0) return;
 
       const cacheKey = `${prof.id}|${urls.join(',')}`;
+      if (!opts?.forceReload && !loadedEpgKeysRef.current.has(cacheKey)) {
+        // Hydrate immediately from userData disk EPG cache before any network download
+        const cached = await bridge.epg.loadCached(prof.id).catch(() => null);
+        if (cached && cached.programCount > 0) {
+          if (activeProfileIdRef.current && activeProfileIdRef.current !== prof.id) return;
+          await refreshMappingsAndNowNext(
+            prof.id,
+            channels,
+            prof.epgOffsetHours || 0,
+            settings.epgFuzzyEnabled
+          );
+          const refreshMs = (settingsRef.current.epgRefreshHours ?? 12) * 3600_000;
+          const isFresh =
+            refreshMs === 0 || (cached.fetchedAt > 0 && Date.now() - cached.fetchedAt < refreshMs);
+          if (isFresh) {
+            loadedEpgKeysRef.current.add(cacheKey);
+            return;
+          }
+        }
+      }
       if (opts?.forceReload || !loadedEpgKeysRef.current.has(cacheKey)) {
         loadedEpgKeysRef.current.add(cacheKey);
         try {
@@ -1524,6 +1563,105 @@ export const App: React.FC = () => {
     [nowNextByChannel, recordWatchHistoryEntry, resolveStreamToProxy, startPlayback]
   );
 
+  useEffect(() => {
+    handlePlayChannelRef.current = handlePlayChannel;
+  }, [handlePlayChannel]);
+
+  // Windows Hardware Media Keys & System Media Transport Controls (SMTC via navigator.mediaSession)
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    if (!activeMedia) {
+      try {
+        ms.metadata = null;
+        ms.playbackState = 'none';
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    try {
+      const art = activeMedia.logo || activeMedia.sourceSeries?.poster;
+      ms.metadata = new MediaMetadata({
+        title: activeMedia.title,
+        artist: activeMedia.subtitle || (activeMedia.kind === 'live' ? 'Live TV' : 'VortixTV'),
+        album: activeProfile?.name || 'VortixTV',
+        artwork:
+          art && /^https?:\/\//i.test(art) ? [{ src: art, sizes: '256x256', type: 'image/png' }] : [],
+      });
+      ms.playbackState = 'playing';
+    } catch {
+      // ignore unsupported artwork/metadata
+    }
+
+    const safeSetHandler = (
+      action: MediaSessionAction,
+      handler: MediaSessionActionHandler | null
+    ) => {
+      try {
+        ms.setActionHandler(action, handler);
+      } catch {
+        // ignore unsupported action on older Chromium builds
+      }
+    };
+
+    const stepLiveChannel = (delta: number) => {
+      const cur = activeMediaRef.current?.sourceChannel;
+      const list = liveChannelsRef.current;
+      if (!cur || list.length < 2) return;
+      const idx = list.findIndex((c) => c.id === cur.id);
+      if (idx < 0) return;
+      const nextCh = list[(idx + delta + list.length) % list.length];
+      if (nextCh && handlePlayChannelRef.current) {
+        void handlePlayChannelRef.current(nextCh);
+      }
+    };
+
+    safeSetHandler('play', () => {
+      void controller.play();
+      try {
+        ms.playbackState = 'playing';
+      } catch {
+        // ignore
+      }
+    });
+    safeSetHandler('pause', () => {
+      void controller.pause();
+      try {
+        ms.playbackState = 'paused';
+      } catch {
+        // ignore
+      }
+    });
+    safeSetHandler('stop', () => {
+      sendTraktScrobble('stop');
+      void controller.stop().then(() => refreshProgress());
+      setActiveMedia(null);
+      setUnsupportedCodec(null);
+    });
+    safeSetHandler('seekbackward', (details) => {
+      const offset = details?.seekOffset || 15;
+      void controller.seek(Math.max(0, telemetryRef.current.positionSec - offset));
+    });
+    safeSetHandler('seekforward', (details) => {
+      const offset = details?.seekOffset || 15;
+      void controller.seek(telemetryRef.current.positionSec + offset);
+    });
+    safeSetHandler('previoustrack', () => stepLiveChannel(-1));
+    safeSetHandler('nexttrack', () => stepLiveChannel(1));
+
+    return () => {
+      safeSetHandler('play', null);
+      safeSetHandler('pause', null);
+      safeSetHandler('stop', null);
+      safeSetHandler('seekbackward', null);
+      safeSetHandler('seekforward', null);
+      safeSetHandler('previoustrack', null);
+      safeSetHandler('nexttrack', null);
+    };
+  }, [activeMedia, activeProfile, controller, refreshProgress, sendTraktScrobble]);
+
   const handlePlayArchive = useCallback(
     async (channel: CatalogItem, program: EpgProgram) => {
       const bridge = getDesktopBridge();
@@ -1969,6 +2107,15 @@ export const App: React.FC = () => {
         activeProfile?.type === 'stalker')
   );
 
+  const showFloatingMiniPlayer = Boolean(
+    activeMedia &&
+      !epgGridOpen &&
+      (activeTab === 'home' ||
+        activeTab === 'favorites' ||
+        activeTab === 'history' ||
+        (activeTab === 'downloads' && !offlineTheaterOpen))
+  );
+
   const persistentVideoStagePortal = createPortal(
     <TelemetryVideoStage
       controller={controller}
@@ -2030,6 +2177,7 @@ export const App: React.FC = () => {
       }}
       playbackEndedNonce={playbackEndedNonce}
       compact={epgGridOpen}
+      miniMode={showFloatingMiniPlayer}
     />,
     videoHostEl
   );
@@ -2110,6 +2258,7 @@ export const App: React.FC = () => {
                 0,
                 profiles.findIndex((p) => p.id === activeProfileId)
               )}
+              profileCount={profiles.length}
               settings={settings}
               parentalUnlocked={parentalUnlocked}
               progressRecords={progressRecords}
@@ -2151,6 +2300,28 @@ export const App: React.FC = () => {
               onOpenSearch={() => setCommandPaletteOpen(true)}
               onOpenEpgGrid={() => setEpgGridOpen(true)}
               onOpenProfilePicker={() => setProfilePickerOpen(true)}
+              onOpenSettings={(tab) => {
+                setSettingsTab(tab);
+                setSettingsOpen(true);
+              }}
+              onOpenLocalM3u={async () => {
+                const bridge = getDesktopBridge();
+                if (!bridge) return;
+                const picked = await bridge.m3u.openFileDialog();
+                if (!picked) return;
+                const name = picked.split(/[\\/]/).pop() || 'Local M3U';
+                const prof: PortalProfile = {
+                  id: `prof_file_${Date.now()}`,
+                  name,
+                  type: 'm3u',
+                  m3uUrl: picked,
+                };
+                await bridge.profiles.save(prof);
+                await bridge.profiles.setActive(prof.id);
+                await loadAppState();
+                await syncProfileCatalog(prof);
+              }}
+              t={t}
             />
           )}
 
@@ -2504,6 +2675,7 @@ export const App: React.FC = () => {
         liveItems={liveChannels}
         vodItems={vodItems}
         seriesItems={seriesItems}
+        t={t}
         onSelectMedia={(item) => {
           const go = () => {
             if (item.kind === 'live') {
@@ -2535,6 +2707,7 @@ export const App: React.FC = () => {
         open={settingsOpen}
         initialTab={settingsTab}
         onClose={() => setSettingsOpen(false)}
+        t={t}
         profiles={profiles}
         activeProfileId={activeProfileId}
         settings={settings}
@@ -2815,12 +2988,84 @@ export const App: React.FC = () => {
           </div>
         )}
 
+      {/* Floating Corner Mini-Player (keeps Live TV / VOD playing seamlessly while browsing Home, Favorites, History, or Downloads) */}
+      {showFloatingMiniPlayer && activeMedia && (
+          <div
+            data-floating-mini-player="true"
+            className="fixed bottom-4 right-4 z-40 w-[340px] max-w-[40vw] rounded-2xl border border-white/20 bg-black/95 shadow-2xl overflow-hidden backdrop-blur-xl"
+          >
+            <div className="h-8 px-2.5 bg-slate-950/90 border-b border-white/10 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    activeMedia.kind === 'live' ? 'bg-red-500 animate-pulse' : 'bg-blue-400'
+                  }`}
+                />
+                <span className="text-[11px] font-semibold text-white truncate">
+                  {activeMedia.title}
+                </span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (activeMedia.kind === 'live') setActiveTab('live');
+                    else if (activeMedia.kind === 'series') setActiveTab('series');
+                    else setActiveTab('vod');
+                  }}
+                  className="p-1 rounded-md hover:bg-white/15 text-slate-300 hover:text-white cursor-pointer"
+                  title="Return to full player"
+                  aria-label="Return to full player"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const bridge = getDesktopBridge();
+                    if (!bridge) return;
+                    const st = await bridge.window.getState().catch(() => null);
+                    const next = await bridge.window.setAlwaysOnTop(!st?.isAlwaysOnTop);
+                    showToast(next ? 'Window pinned Always on Top.' : 'Unpinned Always on Top.');
+                  }}
+                  className="p-1 rounded-md hover:bg-white/15 text-slate-300 hover:text-white cursor-pointer"
+                  title="Toggle Always on Top"
+                  aria-label="Pin mini-player always on top"
+                >
+                  <Pin className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    sendTraktScrobble('stop');
+                    void controller.stop().then(() => refreshProgress());
+                    setActiveMedia(null);
+                    setUnsupportedCodec(null);
+                  }}
+                  className="p-1 rounded-md hover:bg-red-500/25 text-slate-300 hover:text-red-300 cursor-pointer"
+                  title="Stop & close mini-player"
+                  aria-label="Close mini-player"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+            <div className="w-full aspect-video bg-black flex">
+              <VideoStageSlot
+                host={videoHostEl}
+                parkingRef={videoParkingRef}
+                active={showFloatingMiniPlayer}
+              />
+            </div>
+          </div>
+      )}
+
       {/* Toast Notification */}
       {toast && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-4 right-4 z-50 max-w-md px-4 py-2 rounded-xl border vtx-panel-strong shadow-2xl text-xs font-medium text-white break-words"
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 max-w-md px-4 py-2 rounded-xl border vtx-panel-strong shadow-2xl text-xs font-medium text-white break-words"
         >
           {toast}
         </div>

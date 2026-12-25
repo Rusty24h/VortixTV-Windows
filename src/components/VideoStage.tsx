@@ -17,6 +17,7 @@ import {
   Minimize,
   Moon,
   Pause,
+  PictureInPicture2,
   Play,
   Radio,
   Ratio,
@@ -91,6 +92,7 @@ interface VideoStageProps {
   onUpdateSettings?: (patch: Partial<AppSettings>) => void;
   playbackEndedNonce?: number;
   compact?: boolean;
+  miniMode?: boolean;
   className?: string;
 }
 
@@ -124,6 +126,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   onUpdateSettings,
   playbackEndedNonce = 0,
   compact = false,
+  miniMode = false,
   className = '',
 }) => {
   const stageRef = useRef<HTMLDivElement>(null);
@@ -900,8 +903,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         </div>
       )}
 
-      {/* Top Overlay: Title + Stream Telemetry HUD */}
-      {media && (
+      {/* Top Overlay: Title + Stream Telemetry HUD (hidden inside compact corner mini-player) */}
+      {media && !(miniMode && !isFullscreen) && (
         <div
           className={`absolute top-0 inset-x-0 p-3 flex items-start justify-between gap-3 bg-gradient-to-b from-black/80 via-black/40 to-transparent transition-opacity duration-300 ${
             showChrome ? 'opacity-100 pointer-events-none' : 'opacity-0 invisible pointer-events-none'
@@ -1136,6 +1139,70 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
       {/* Bottom Transport Controls */}
       {media && (
+        miniMode && !isFullscreen ? (
+          <div className="absolute bottom-0 inset-x-0 p-2 bg-gradient-to-t from-black/85 via-black/45 to-transparent flex items-center justify-between gap-2 opacity-0 group-hover:opacity-100 transition-opacity duration-200">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => (telemetry.paused ? void controller.play() : void controller.pause())}
+                className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer"
+                aria-label={telemetry.paused ? 'Play' : 'Pause'}
+              >
+                {telemetry.paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const nextMuted = !muted;
+                  setMuted(nextMuted);
+                  void controller.setVolume(nextMuted ? 0 : volume);
+                }}
+                className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer"
+                aria-label={muted ? 'Unmute' : 'Mute'}
+              >
+                {muted || volume === 0 ? (
+                  <VolumeX className="w-3.5 h-3.5" />
+                ) : (
+                  <Volume2 className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {!isExternal && typeof document !== 'undefined' && document.pictureInPictureEnabled && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const v = videoRef.current;
+                    if (!v) return;
+                    try {
+                      if (document.pictureInPictureElement) {
+                        await document.exitPictureInPicture();
+                      } else if (v.readyState >= 1) {
+                        await v.requestPictureInPicture();
+                      }
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer"
+                  title="Picture-in-Picture"
+                  aria-label="Picture in Picture"
+                >
+                  <PictureInPicture2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void toggleFullscreen()}
+                className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer"
+                title="Fullscreen"
+                aria-label="Toggle fullscreen"
+              >
+                <Maximize className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        ) : (
         <div
           className={`absolute bottom-0 inset-x-0 p-2.5 bg-gradient-to-t from-black/90 via-black/60 to-transparent space-y-1.5 transition-opacity duration-300 ${
             showChrome ? 'opacity-100 pointer-events-auto' : 'opacity-0 invisible pointer-events-none'
@@ -1835,6 +1902,31 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                 </button>
               )}
 
+              {/* Native Picture-in-Picture (PiP) */}
+              {!isExternal && typeof document !== 'undefined' && document.pictureInPictureEnabled && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const v = videoRef.current;
+                    if (!v) return;
+                    try {
+                      if (document.pictureInPictureElement) {
+                        await document.exitPictureInPicture();
+                      } else if (v.readyState >= 1) {
+                        await v.requestPictureInPicture();
+                      }
+                    } catch {
+                      // ignore if browser declines PiP before metadata
+                    }
+                  }}
+                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 cursor-pointer"
+                  title="Picture-in-Picture (Floating Video)"
+                  aria-label="Picture in Picture"
+                >
+                  <PictureInPicture2 className="w-4 h-4" />
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => void toggleFullscreen()}
@@ -1847,6 +1939,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             </div>
           </div>
         </div>
+        )
       )}
 
       {/* Fullscreen / Overlay Channel Drawer (C key) — stays inside fullscreen element */}

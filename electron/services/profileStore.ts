@@ -97,6 +97,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   backupReminderDays: 30,
   checkUpdatesOnStartup: true,
   parentalEnabled: true,
+  autoFallbackExternalMpv: false,
+  minimizeToTray: false,
 };
 
 const VALID_THEMES = new Set<ThemeAccent>(['blue', 'purple', 'cyan', 'green', 'red', 'amber', 'rose']);

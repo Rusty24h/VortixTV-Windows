@@ -115,6 +115,7 @@ interface SettingsModalProps {
   onDeadChannelsHidden?: (count: number) => void;
   initialEditProfile?: PortalProfile | null;
   onConsumedInitialEditProfile?: () => void;
+  t?: (key: string, fallback?: string) => string;
 }
 
 const ACCENT_PALETTES: Array<{ id: ThemeAccent; label: string; swatch: string }> = [
@@ -333,6 +334,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onDeadChannelsHidden,
   initialEditProfile,
   onConsumedInitialEditProfile,
+  t = (_key: string, fallback?: string) => fallback || _key,
 }) => {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const pointerDownOutsideRef = useRef(false);
@@ -757,7 +759,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 id="settings-modal-title"
                 className="text-base font-bold text-white tracking-tight"
               >
-                Settings
+                {t('settings_title', 'Settings')}
               </h1>
               <p className="text-[11px] text-slate-400 mt-0.5">VortixTV Preferences</p>
             </div>
@@ -795,7 +797,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         }
                       >
                         <Icon className="w-4 h-4 shrink-0" />
-                        <span className="truncate">{item.label}</span>
+                        <span className="truncate">
+                          {item.id === 'general'
+                            ? t('settings_cat_general', item.label)
+                            : item.id === 'appearance'
+                              ? t('settings_cat_appearance', item.label)
+                              : item.id === 'player'
+                                ? t('settings_cat_playback', item.label)
+                                : item.id === 'subtitles'
+                                  ? t('settings_cat_subtitles', item.label)
+                                  : item.id === 'profiles'
+                                    ? t('mode_profiles', item.label)
+                                    : item.id === 'parental'
+                                      ? t('parental_control_title', item.label)
+                                      : item.label}
+                        </span>
                       </button>
                     );
                   })}
@@ -822,7 +838,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       aria-label="Update available"
                     />
                   )}
-                  v{effectiveUpdaterStatus?.currentVersion || '1.1.1'}
+                  v{effectiveUpdaterStatus?.currentVersion || '1.2.0'}
                 </span>
               </button>
             </div>
@@ -973,6 +989,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             </option>
                           </select>
                         }
+                      />
+
+                      <SettingsToggleRow
+                        title="Minimize to system tray on close"
+                        description="Keep VortixTV running in the Windows system tray when closing the window. Active DVR recordings and downloads always prompt before exiting."
+                        checked={Boolean(settings.minimizeToTray)}
+                        onChange={(next) => void onUpdateSettings({ minimizeToTray: next })}
                       />
                     </SettingsGroup>
 
@@ -1534,7 +1557,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                       <SettingsRow
                         title="Live Stream Format"
-                        description="Preferred Xtream / Stalker transport format."
+                        description="Preferred Xtream / Stalker transport format. Applies immediately on next channel tune."
                         action={
                           <select
                             value={settings.streamFormat}
@@ -1555,6 +1578,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               MPEG-TS (.ts)
                             </option>
                           </select>
+                        }
+                      />
+
+                      <SettingsToggleRow
+                        title="Auto-launch bundled MPV on unsupported codecs"
+                        description="Automatically hand off streams with unsupported DTS, TrueHD, or HEVC tracks straight to bundled mpv.exe without needing a manual click."
+                        checked={Boolean(settings.autoFallbackExternalMpv)}
+                        onChange={(next) =>
+                          void onUpdateSettings({ autoFallbackExternalMpv: next })
                         }
                       />
                     </SettingsGroup>
@@ -2896,7 +2928,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             </p>
                           </div>
                           <span className="px-2.5 py-1 rounded-full text-[11px] font-mono bg-white/10 text-slate-200 shrink-0">
-                            v{effectiveUpdaterStatus?.currentVersion || '1.1.1'}
+                            v{effectiveUpdaterStatus?.currentVersion || '1.2.0'}
                           </span>
                         </div>
 

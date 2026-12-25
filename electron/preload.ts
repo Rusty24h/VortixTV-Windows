@@ -21,6 +21,7 @@ const CHANNELS: typeof MainIpcChannels = {
   WINDOW_GET_STATE: 'window:get-state',
   WINDOW_STATE_CHANGED: 'window:state-changed',
   WINDOW_SET_ZOOM_FACTOR: 'window:set-zoom-factor',
+  WINDOW_SET_ALWAYS_ON_TOP: 'window:set-always-on-top',
 
   PLAYBACK_SET_KEEP_AWAKE: 'playback:set-keep-awake',
   PLAYBACK_GET_PROXY_INFO: 'playback:get-proxy-info',
@@ -64,6 +65,7 @@ const CHANNELS: typeof MainIpcChannels = {
   M3U_OPEN_FILE_DIALOG: 'm3u:open-file-dialog',
 
   EPG_LOAD_XMLTV: 'epg:load-xmltv',
+  EPG_LOAD_CACHED: 'epg:load-cached',
   EPG_GET_NOW_NEXT: 'epg:get-now-next',
   EPG_GET_PROGRAMS: 'epg:get-programs',
   EPG_GET_MAPPINGS: 'epg:get-mappings',
@@ -170,6 +172,7 @@ const vortixDesktopApi: VortixDesktopApi = {
     getState: () => ipcRenderer.invoke(CHANNELS.WINDOW_GET_STATE),
     onStateChanged: createPushSubscriber<WindowStateSnapshot>(CHANNELS.WINDOW_STATE_CHANGED),
     setZoomFactor: (factor) => ipcRenderer.invoke(CHANNELS.WINDOW_SET_ZOOM_FACTOR, factor),
+    setAlwaysOnTop: (active) => ipcRenderer.invoke(CHANNELS.WINDOW_SET_ALWAYS_ON_TOP, active),
   },
   playback: {
     setKeepAwake: (active) => ipcRenderer.invoke(CHANNELS.PLAYBACK_SET_KEEP_AWAKE, active),
@@ -233,6 +236,7 @@ const vortixDesktopApi: VortixDesktopApi = {
   },
   epg: {
     loadXmltv: (req) => ipcRenderer.invoke(CHANNELS.EPG_LOAD_XMLTV, req),
+    loadCached: (profileId) => ipcRenderer.invoke(CHANNELS.EPG_LOAD_CACHED, profileId),
     getNowNext: (req) => ipcRenderer.invoke(CHANNELS.EPG_GET_NOW_NEXT, req),
     getPrograms: (req) => ipcRenderer.invoke(CHANNELS.EPG_GET_PROGRAMS, req),
     getMappings: (profileId) => ipcRenderer.invoke(CHANNELS.EPG_GET_MAPPINGS, profileId),

@@ -25,6 +25,7 @@ interface CommandPaletteProps {
   onSelectMedia: (item: CatalogItem) => void;
   onSelectProfile: (profileId: string) => void;
   onOpenSettings: (tab: SettingsTabId) => void;
+  t?: (key: string, fallback?: string) => string;
 }
 
 const SETTING_COMMANDS: CommandPaletteResult[] = [
@@ -140,6 +141,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onSelectMedia,
   onSelectProfile,
   onOpenSettings,
+  t = (_key: string, fallback?: string) => fallback || _key,
 }) => {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -482,7 +484,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 {tab.id === 'vod' && <Film className="w-4 h-4 text-blue-400 shrink-0" />}
                 {tab.id === 'series' && <Clapperboard className="w-4 h-4 text-purple-400 shrink-0" />}
                 {tab.id === 'all' && <Search className="w-4 h-4 text-slate-200 shrink-0" />}
-                <span className="truncate">{tab.label}</span>
+                <span className="truncate">
+                  {tab.id === 'all'
+                    ? t('scope_all', tab.label)
+                    : tab.id === 'live'
+                      ? t('mode_live', tab.label)
+                      : tab.id === 'vod'
+                        ? t('mode_vod', tab.label)
+                        : t('mode_series', tab.label)}
+                </span>
                 {count > 0 && (
                   <span className="text-[11px] font-mono px-1.5 py-0.5 rounded-md bg-black/35 text-slate-300 shrink-0">
                     {count.toLocaleString()}

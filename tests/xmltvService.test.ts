@@ -135,4 +135,50 @@ describe('XmltvService (.xml & .xml.gz) & EpgMappingStore persistence', () => {
     expect(batch[0].now?.title).toBe('Evening News & Weather');
     expect(batch[0].next?.title).toBe('Doctor Who Special');
   });
+
+  it('persists parsed XMLTV catalog to disk cache and reloads immediately while pruning expired items', async () => {
+    const cacheDir = path.join(tmpDir, 'epg-cache');
+    const mappingStore = new EpgMappingStore(tmpDir);
+    const writer = new XmltvService(mappingStore, { allowLoopbackUpstream: true, cacheDir });
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const liveCatalog = {
+      channelsById: {
+        'ch.live': { id: 'ch.live', displayNames: ['Live News'], icon: 'https://img.test/live.png' },
+      },
+      programsByChannel: {
+        'ch.live': [
+          {
+            channelId: 'ch.live',
+            title: 'Expired 3 Days Ago',
+            startSec: nowSec - 72 * 3600,
+            stopSec: nowSec - 71 * 3600,
+          },
+          {
+            channelId: 'ch.live',
+            title: 'Current Broadcast',
+            startSec: nowSec - 600,
+            stopSec: nowSec + 1800,
+          },
+        ],
+      },
+      sourceUrls: ['http://epg.test/live.xml.gz'],
+      fetchedAt: Date.now(),
+    };
+    await writer.saveToDiskCache('prof_cache_test', liveCatalog);
+
+    // Cold reload in a fresh XmltvService instance
+    const reader = new XmltvService(mappingStore, { allowLoopbackUpstream: true, cacheDir });
+    const cached = await reader.loadFromDiskCache('prof_cache_test');
+    expect(cached).not.toBeNull();
+    expect(cached!.programsByChannel['ch.live']).toHaveLength(1);
+    expect(cached!.programsByChannel['ch.live'][0].title).toBe('Current Broadcast');
+
+    const batch = await reader.getNowNextBatch({
+      profileId: 'prof_cache_test',
+      channels: [{ channelKey: 'live_1', epgChannelId: 'ch.live', name: 'Live News' }],
+      nowSec,
+    });
+    expect(batch[0].now?.title).toBe('Current Broadcast');
+  });
 });

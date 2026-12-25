@@ -13,6 +13,7 @@ export const IPC_CHANNELS = {
   WINDOW_GET_STATE: 'window:get-state',
   WINDOW_STATE_CHANGED: 'window:state-changed',
   WINDOW_SET_ZOOM_FACTOR: 'window:set-zoom-factor',
+  WINDOW_SET_ALWAYS_ON_TOP: 'window:set-always-on-top',
 
   // Playback & Loopback Proxy
   PLAYBACK_SET_KEEP_AWAKE: 'playback:set-keep-awake',
@@ -62,6 +63,7 @@ export const IPC_CHANNELS = {
 
   // XMLTV / EPG & Mappings
   EPG_LOAD_XMLTV: 'epg:load-xmltv',
+  EPG_LOAD_CACHED: 'epg:load-cached',
   EPG_GET_NOW_NEXT: 'epg:get-now-next',
   EPG_GET_PROGRAMS: 'epg:get-programs',
   EPG_GET_MAPPINGS: 'epg:get-mappings',

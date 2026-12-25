@@ -6,6 +6,8 @@ import {
   Maximize2,
   Minimize2,
   Minus,
+  Pin,
+  PinOff,
   Search,
   Settings,
   Tv,
@@ -59,6 +61,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     isMaximized: false,
     isFullScreen: false,
     isMinimized: false,
+    isAlwaysOnTop: false,
   });
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -290,6 +293,26 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             </span>
           </button>
         )}
+
+        <button
+          type="button"
+          onClick={() => void bridge?.window.setAlwaysOnTop(!winState.isAlwaysOnTop)}
+          className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+            winState.isAlwaysOnTop
+              ? 'bg-white/15 text-white'
+              : 'text-slate-300 hover:text-white hover:bg-white/10'
+          }`}
+          style={
+            winState.isAlwaysOnTop
+              ? { background: 'var(--accent-surface)', color: 'var(--accent-bright)' }
+              : undefined
+          }
+          title={winState.isAlwaysOnTop ? 'Unpin Always on Top' : 'Pin Window Always on Top'}
+          aria-label="Toggle Always on Top"
+          aria-pressed={Boolean(winState.isAlwaysOnTop)}
+        >
+          {winState.isAlwaysOnTop ? <PinOff className="w-4 h-4" /> : <Pin className="w-4 h-4" />}
+        </button>
 
         <button
           type="button"

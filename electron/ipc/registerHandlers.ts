@@ -181,12 +181,13 @@ function getSenderWindow(event: IpcMainInvokeEvent): BrowserWindow | null {
 
 export function getWindowStateSnapshot(win: BrowserWindow | null): WindowStateSnapshot {
   if (!win || win.isDestroyed()) {
-    return { isMaximized: false, isFullScreen: false, isMinimized: false };
+    return { isMaximized: false, isFullScreen: false, isMinimized: false, isAlwaysOnTop: false };
   }
   return {
     isMaximized: win.isMaximized(),
     isFullScreen: win.isFullScreen(),
     isMinimized: win.isMinimized(),
+    isAlwaysOnTop: win.isAlwaysOnTop(),
   };
 }
 
@@ -234,6 +235,14 @@ export function registerIpcHandlers(services: BackendServices): void {
     const clamped = Math.max(0.85, Math.min(1.5, Number(factor) || 1));
     event.sender.setZoomFactor(clamped);
     return clamped;
+  });
+  ipcMain.handle(IPC_CHANNELS.WINDOW_SET_ALWAYS_ON_TOP, (event, active: boolean) => {
+    const win = getSenderWindow(event);
+    if (!win || win.isDestroyed()) return false;
+    win.setAlwaysOnTop(Boolean(active), 'screen-saver');
+    const next = win.isAlwaysOnTop();
+    win.webContents.send(IPC_CHANNELS.WINDOW_STATE_CHANGED, getWindowStateSnapshot(win));
+    return next;
   });
 
   // Playback & Pure Pass-Through Loopback Proxy
@@ -530,9 +539,26 @@ export function registerIpcHandlers(services: BackendServices): void {
   // XMLTV / EPG & Manual Mappings
   ipcMain.handle(IPC_CHANNELS.EPG_LOAD_XMLTV, async (_e, req: XmltvLoadRequest) => {
     const catalog = await services.xmltv.loadFromUrls(req.urls, {
+      profileId: req.profileId,
       userAgent: req.userAgent,
       referer: req.referer,
     });
+    const programCount = Object.values(catalog.programsByChannel).reduce(
+      (sum, arr) => sum + arr.length,
+      0
+    );
+    return {
+      channelCount: Object.keys(catalog.channelsById).length,
+      programCount,
+      sourceUrls: catalog.sourceUrls,
+      fetchedAt: catalog.fetchedAt,
+    };
+  });
+
+  ipcMain.handle(IPC_CHANNELS.EPG_LOAD_CACHED, async (_e, profileId: string) => {
+    if (!profileId) return null;
+    const catalog = await services.xmltv.loadFromDiskCache(profileId);
+    if (!catalog) return null;
     const programCount = Object.values(catalog.programsByChannel).reduce(
       (sum, arr) => sum + arr.length,
       0

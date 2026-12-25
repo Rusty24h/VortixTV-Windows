@@ -1,7 +1,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { app, BrowserWindow, powerSaveBlocker, screen, session, shell } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  Menu,
+  nativeImage,
+  powerSaveBlocker,
+  screen,
+  session,
+  shell,
+  Tray,
+} from 'electron';
 import { autoUpdater } from 'electron-updater';
 import type { ExternalPlaybackStateEvent } from '../src/shared/types/playback';
 import { IPC_CHANNELS } from './ipc/channels';
@@ -32,6 +43,8 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 const DEV_SERVER_URL = process.env.VORTIX_DEV_URL || 'http://127.0.0.1:5173';
 
 let mainWindow: BrowserWindow | null = null;
+let appTray: Tray | null = null;
+let allowWindowClose = false;
 let localProxy: LocalProxyService | null = null;
 let catalogIndex: CatalogIndexClient | null = null;
 let mpvPlayer: MpvPlayerController | null = null;
@@ -257,6 +270,55 @@ function createMainWindow(profileStore?: ProfileStore, initialSettings?: {
   win.on('restore', pushState);
 
   const wcId = win.webContents.id;
+  win.on('close', (event) => {
+    if (allowWindowClose || process.argv.includes('--smoke-test')) {
+      return;
+    }
+    const activeRecs = dvrRecorder ? dvrRecorder.getActiveCount() : 0;
+    const activeDls = vodDownloader ? vodDownloader.getActiveCount() : 0;
+    if (activeRecs > 0 || activeDls > 0) {
+      event.preventDefault();
+      const parts: string[] = [];
+      if (activeRecs > 0) parts.push(`${activeRecs} live DVR recording${activeRecs > 1 ? 's' : ''}`);
+      if (activeDls > 0) parts.push(`${activeDls} offline download${activeDls > 1 ? 's' : ''}`);
+      const choice = dialog.showMessageBoxSync(win, {
+        type: 'warning',
+        title: 'Active Transfers Running',
+        message: `VortixTV has ${parts.join(' and ')} in progress.`,
+        detail: 'Minimize to the Windows system tray to keep transfers running in the background, or stop them and quit.',
+        buttons: ['Minimize to Tray', 'Stop & Quit', 'Cancel'],
+        defaultId: 0,
+        cancelId: 2,
+      });
+      if (choice === 0) {
+        win.hide();
+      } else if (choice === 1) {
+        allowWindowClose = true;
+        win.close();
+      }
+      return;
+    }
+
+    if (profileStore) {
+      // Honor minimize-to-tray preference cleanly on normal close
+      void profileStore
+        .getSettings()
+        .then((s) => {
+          if (s.minimizeToTray && !allowWindowClose && !win.isDestroyed()) {
+            win.hide();
+          } else {
+            allowWindowClose = true;
+            if (!win.isDestroyed()) win.close();
+          }
+        })
+        .catch(() => {
+          allowWindowClose = true;
+          if (!win.isDestroyed()) win.close();
+        });
+      event.preventDefault();
+    }
+  });
+
   win.on('closed', () => {
     if (boundsSaveTimer) clearTimeout(boundsSaveTimer);
     updateKeepAwake(wcId, false);
@@ -332,7 +394,9 @@ if (!singleInstanceLock) {
     const stalker = new StalkerService();
     const xtream = new XtreamService();
     const m3u = new M3uService();
-    const xmltv = new XmltvService(epgMappings);
+    const xmltv = new XmltvService(epgMappings, {
+      cacheDir: path.join(userDataDir, 'epg-cache'),
+    });
     const tmdb = new TmdbService();
     const trakt = new TraktService();
     const openSubtitles = new OpenSubtitlesService();
@@ -448,6 +512,58 @@ if (!singleInstanceLock) {
     const initialSettings = await profileStore.getSettings().catch(() => undefined);
     mainWindow = createMainWindow(profileStore, initialSettings);
 
+    // Windows System Tray for background DVR/downloads & quick restore
+    if (!process.argv.includes('--smoke-test')) {
+      try {
+        const iconPath = path.join(app.getAppPath(), 'build', 'icon.png');
+        const trayIcon = nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 });
+        appTray = new Tray(trayIcon);
+        appTray.setToolTip('VortixTV');
+        const showApp = () => {
+          if (!mainWindow || mainWindow.isDestroyed()) return;
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+        };
+        const rebuildTrayMenu = () => {
+          if (!appTray) return;
+          const pinned = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isAlwaysOnTop());
+          appTray.setContextMenu(
+            Menu.buildFromTemplate([
+              { label: 'Open VortixTV', click: showApp },
+              {
+                label: 'Always on Top (PiP)',
+                type: 'checkbox',
+                checked: pinned,
+                click: () => {
+                  if (!mainWindow || mainWindow.isDestroyed()) return;
+                  mainWindow.setAlwaysOnTop(!mainWindow.isAlwaysOnTop(), 'screen-saver');
+                  mainWindow.webContents.send(
+                    IPC_CHANNELS.WINDOW_STATE_CHANGED,
+                    getWindowStateSnapshot(mainWindow)
+                  );
+                  rebuildTrayMenu();
+                },
+              },
+              { type: 'separator' },
+              {
+                label: 'Quit VortixTV',
+                click: () => {
+                  allowWindowClose = true;
+                  app.quit();
+                },
+              },
+            ])
+          );
+        };
+        rebuildTrayMenu();
+        appTray.on('click', showApp);
+        appTray.on('double-click', showApp);
+      } catch {
+        // non-fatal tray creation failure
+      }
+    }
+
     // Forward-only startup update check (honors checkUpdatesOnStartup setting)
     if (app.isPackaged && !process.argv.includes('--smoke-test')) {
       void appUpdateService.checkOnStartup().catch(() => undefined);
@@ -512,10 +628,21 @@ if (!singleInstanceLock) {
   });
 
   let isShuttingDown = false;
+  app.on('before-quit', () => {
+    allowWindowClose = true;
+  });
   app.on('will-quit', (event) => {
     if (isShuttingDown) return;
     isShuttingDown = true;
     event.preventDefault();
+    if (appTray) {
+      try {
+        appTray.destroy();
+      } catch {
+        // ignore
+      }
+      appTray = null;
+    }
     releaseAllKeepAwake();
     Promise.race([
       Promise.allSettled([

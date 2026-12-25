@@ -5,9 +5,12 @@ import {
   ChevronRight,
   Clapperboard,
   Film,
+  FolderOpen,
   LayoutGrid,
   Play,
+  Plus,
   Search,
+  Share2,
   Sparkles,
   Tv,
   Users,
@@ -27,11 +30,13 @@ import {
   formatTimeSec,
   isItemLocked,
   type AppNavTab,
+  type SettingsTabId,
 } from '../core/desktopBridge';
 
 interface HomeHubViewProps {
   profile: PortalProfile | null;
   profileIndex: number;
+  profileCount: number;
   settings: AppSettings;
   parentalUnlocked: boolean;
   progressRecords: PlaybackProgressRecord[];
@@ -51,6 +56,9 @@ interface HomeHubViewProps {
   onOpenSearch: () => void;
   onOpenEpgGrid: () => void;
   onOpenProfilePicker: () => void;
+  onOpenSettings: (tab: SettingsTabId) => void;
+  onOpenLocalM3u: () => Promise<void>;
+  t: (key: string, fallback?: string) => string;
 }
 
 interface HomeMediaCard {
@@ -121,6 +129,7 @@ const ShelfCarousel: React.FC<{
 export const HomeHubView: React.FC<HomeHubViewProps> = ({
   profile,
   profileIndex,
+  profileCount,
   settings,
   parentalUnlocked,
   progressRecords,
@@ -136,6 +145,9 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
   onOpenSearch,
   onOpenEpgGrid,
   onOpenProfilePicker,
+  onOpenSettings,
+  onOpenLocalM3u,
+  t,
 }) => {
   const stripPrefixes = Boolean(settings.stripChannelPrefixes);
 
@@ -381,7 +393,7 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
   }> = [
     {
       id: 'quick-live',
-      title: 'Live TV',
+      title: t('mode_live', 'Live TV'),
       sub: 'Browse channels & EPG',
       badge: counts.live > 0 ? counts.live.toLocaleString() : undefined,
       icon: Tv,
@@ -389,7 +401,7 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
     },
     {
       id: 'quick-vod',
-      title: 'Movies',
+      title: t('mode_vod', 'Movies'),
       sub: 'Full-screen cinema poster wall',
       badge: counts.vod > 0 ? counts.vod.toLocaleString() : undefined,
       icon: Film,
@@ -397,7 +409,7 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
     },
     {
       id: 'quick-series',
-      title: 'Series',
+      title: t('mode_series', 'Series'),
       sub: 'Seasons & episode bingeing',
       badge: counts.series > 0 ? counts.series.toLocaleString() : undefined,
       icon: Clapperboard,
@@ -405,21 +417,21 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
     },
     {
       id: 'quick-search',
-      title: 'Global Search',
+      title: t('mode_search', 'Global Search'),
       sub: 'Channels, movies & shows · Ctrl+K',
       icon: Search,
       onClick: onOpenSearch,
     },
     {
       id: 'quick-epg',
-      title: 'TV Guide',
+      title: t('qa_epg', 'TV Guide'),
       sub: '2D schedule & catch-up · G',
       icon: CalendarRange,
       onClick: onOpenEpgGrid,
     },
     {
       id: 'quick-multiview',
-      title: 'Multi-View',
+      title: t('qa_multiview', 'Multi-View'),
       sub: 'Watch up to 4 streams · M',
       icon: LayoutGrid,
       onClick: () => onSelectTab('multiview'),
@@ -435,7 +447,9 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
       <div className="px-7 py-4 border-b border-white/10 vtx-panel flex flex-wrap items-center justify-between gap-4 shrink-0">
         <div className="min-w-0">
           <div className="flex items-center gap-2.5">
-            <h1 className="text-2xl font-extrabold tracking-tight text-white">Home</h1>
+            <h1 className="text-2xl font-extrabold tracking-tight text-white">
+              {t('mode_home', 'Home')}
+            </h1>
             <span
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider"
               style={{
@@ -459,7 +473,7 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
             className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-medium bg-white/[0.05] hover:bg-white/10 border border-white/10 text-slate-200 hover:text-white cursor-pointer transition-colors"
           >
             <Search className="w-3.5 h-3.5 text-slate-400" />
-            <span>Search catalog…</span>
+            <span>{t('mode_search', 'Search')}…</span>
             <kbd className="text-[10px] font-mono text-slate-500 px-1.5 py-0.5 rounded bg-black/40">
               Ctrl+K
             </kbd>
@@ -468,7 +482,7 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
           <button
             type="button"
             onClick={onOpenProfilePicker}
-            title="Switch Profile (Who's Watching?)"
+            title={t('whos_watching', "Who's watching?")}
             className="inline-flex items-center gap-2.5 pl-1.5 pr-3 py-1 rounded-xl border cursor-pointer transition-colors hover:brightness-110"
             style={{
               background: 'var(--accent-surface)',
@@ -486,7 +500,7 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
               </div>
               <div className="text-[10px] uppercase tracking-wider text-slate-300 flex items-center gap-1">
                 <Users className="w-2.5 h-2.5" />
-                {profile?.type || 'Profile'}
+                {profile?.type || t('mode_profiles', 'Profiles')}
               </div>
             </div>
           </button>
@@ -495,10 +509,63 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
 
       {/* Scrollable Shelves Body */}
       <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden vtx-scroll px-7 py-6 space-y-7">
+        {/* First-Run Onboarding Card (shown when 0 profiles exist) */}
+        {profileCount === 0 && (
+          <section
+            data-home-onboarding="true"
+            className="rounded-2xl border border-white/15 bg-gradient-to-br from-white/[0.07] via-white/[0.03] to-transparent p-6 space-y-4"
+          >
+            <div className="space-y-1.5 max-w-2xl">
+              <div
+                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider"
+                style={{
+                  background: 'var(--accent-surface)',
+                  border: '1px solid var(--accent-border)',
+                  color: 'var(--accent-bright)',
+                }}
+              >
+                <Sparkles className="w-3 h-3" /> Welcome to VortixTV
+              </div>
+              <h2 className="text-xl font-bold text-white tracking-tight">
+                Connect your first IPTV portal or playlist
+              </h2>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Add a Stalker / Ministra MAG portal, Xtream Codes account, or M3U/M3U8 playlist —
+                or paste a portable <code className="font-mono text-white">VTX1:</code> sync code
+                from VortixTV on Samsung Tizen TV to bring over your entire setup in seconds.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => onOpenSettings('profiles')}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold text-white cursor-pointer"
+                style={{ background: 'var(--accent-primary)' }}
+              >
+                <Plus className="w-4 h-4" /> Add Portal Profile
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenSettings('sync')}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-white/10 hover:bg-white/15 border border-white/15 text-white cursor-pointer"
+              >
+                <Share2 className="w-4 h-4" /> Import VTX1: Sync Code
+              </button>
+              <button
+                type="button"
+                onClick={() => void onOpenLocalM3u()}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-white/[0.05] hover:bg-white/12 border border-white/15 text-slate-200 hover:text-white cursor-pointer"
+              >
+                <FolderOpen className="w-4 h-4" /> Open Local .m3u File
+              </button>
+            </div>
+          </section>
+        )}
+
         {/* 1. Continue Watching */}
         {continueCards.length > 0 && (
           <ShelfCarousel
-            title="Continue Watching"
+            title={t('vcat_continue_watching', 'Continue Watching')}
             countLabel={`${continueCards.length} ${continueCards.length === 1 ? 'item' : 'items'}`}
           >
             {continueCards.map(renderMediaCard)}

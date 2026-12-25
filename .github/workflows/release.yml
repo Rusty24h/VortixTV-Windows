@@ -1,0 +1,40 @@
+name: Release Windows Builds
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck & unit tests
+        run: |
+          npx tsc --noEmit
+          npm test
+
+      - name: Bundle MPV for Windows x64
+        run: npm run fetch:mpv
+
+      - name: Build & Publish Windows x64 NSIS + Portable installers
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          npm run build
+          npx electron-builder --win --publish always
