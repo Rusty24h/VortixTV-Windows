@@ -22,6 +22,7 @@ export interface PortalProfile {
 
 export type ThemeAccent = 'blue' | 'purple' | 'cyan' | 'green' | 'red' | 'amber' | 'rose';
 export type SurfaceTheme = 'liquid-glass' | 'classic-dark';
+export type UiDensity = 'compact' | 'comfortable' | 'large';
 export type AspectRatioMode = 'fit' | '16:9' | 'zoom' | 'stretch';
 export type SubtitleFontKind = 'sans' | 'serif' | 'mono' | 'rounded';
 export type SubtitleSizeKind = 'small' | 'medium' | 'large' | 'xlarge';
@@ -87,8 +88,12 @@ export interface ChannelProbeResult {
 export interface AppSettings {
   theme: ThemeAccent;
   surfaceTheme: SurfaceTheme;
+  uiScale?: number;
   uiFontSize: 'compact' | 'normal' | 'large' | 'xlarge';
   uiEffectsMode: 'full' | 'lite';
+  posterDensity?: UiDensity;
+  channelDensity?: UiDensity;
+  reduceMotion?: boolean;
   language: string;
   streamFormat: StreamFormatPreference;
   epgFuzzyEnabled: boolean;

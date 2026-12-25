@@ -56,6 +56,7 @@ import type {
   SubtitleSizeKind,
   SurfaceTheme,
   ThemeAccent,
+  UiDensity,
 } from '../shared/types/profile';
 import {
   getProfileAvatar,
@@ -547,7 +548,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       onClick={(e) => {
         if (e.target === dialogRef.current) onClose();
       }}
-      className="vtx-dialog w-[840px] h-[600px]"
+      className="vtx-dialog w-[840px] max-w-[94vw] h-[620px] max-h-[90vh]"
     >
       {open && (
       <div className="flex flex-col h-full">
@@ -1961,7 +1962,217 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {activeTab === 'appearance' && (
               <div className="space-y-5">
-                {/* Surface Theme Switcher: Liquid Glass vs Classic Dark */}
+                {/* 1. UI Scale (Native Electron Interface Zoom) */}
+                <div className="p-4 rounded-xl border border-white/10 bg-white/5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-sm font-semibold text-white">UI Scale (Interface Size)</h2>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Scale the entire app bigger or smaller for 4K monitors, TVs, or easier reading.
+                        Shortcuts: <kbd className="px-1 py-0.5 rounded bg-white/10 font-mono text-[10px]">Ctrl +</kbd>{' '}
+                        <kbd className="px-1 py-0.5 rounded bg-white/10 font-mono text-[10px]">Ctrl -</kbd>{' '}
+                        <kbd className="px-1 py-0.5 rounded bg-white/10 font-mono text-[10px]">Ctrl 0</kbd>
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        aria-label="Decrease UI scale"
+                        onClick={() =>
+                          void onUpdateSettings({
+                            uiScale: Math.max(85, (settings.uiScale || 100) - 5),
+                          })
+                        }
+                        className="px-2.5 py-1 rounded-lg text-xs font-bold bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                      >
+                        −
+                      </button>
+                      <span
+                        data-ui-scale-badge="true"
+                        className="w-14 text-center font-mono text-xs font-bold text-white px-2 py-1 rounded-lg bg-black/40 border border-white/15"
+                      >
+                        {settings.uiScale || 100}%
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Increase UI scale"
+                        onClick={() =>
+                          void onUpdateSettings({
+                            uiScale: Math.min(150, (settings.uiScale || 100) + 5),
+                          })
+                        }
+                        className="px-2.5 py-1 rounded-lg text-xs font-bold bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+
+                  <input
+                    type="range"
+                    min={85}
+                    max={150}
+                    step={5}
+                    value={settings.uiScale || 100}
+                    onChange={(e) => void onUpdateSettings({ uiScale: Number(e.target.value) })}
+                    aria-label="UI Scale percentage"
+                    className="w-full cursor-pointer"
+                  />
+
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                    {[90, 100, 110, 125, 140, 150].map((pct) => {
+                      const active = (settings.uiScale || 100) === pct;
+                      return (
+                        <button
+                          key={pct}
+                          type="button"
+                          onClick={() => void onUpdateSettings({ uiScale: pct })}
+                          className={`py-1.5 px-2 rounded-lg border text-xs font-semibold cursor-pointer transition-colors ${
+                            active
+                              ? 'text-white'
+                              : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
+                          }`}
+                          style={
+                            active
+                              ? {
+                                  background: 'var(--accent-surface)',
+                                  borderColor: 'var(--accent-border)',
+                                }
+                              : undefined
+                          }
+                        >
+                          {pct}%{pct === 100 ? ' Default' : ''}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 2. Text Size & Layout Density */}
+                <div className="p-4 rounded-xl border border-white/10 bg-white/5 space-y-4">
+                  <div className="space-y-2">
+                    <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                      Text Size
+                    </h2>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {(
+                        [
+                          { id: 'compact', label: 'Compact', sub: 'More on screen' },
+                          { id: 'normal', label: 'Normal', sub: 'Balanced default' },
+                          { id: 'large', label: 'Large', sub: 'Easier to read' },
+                          { id: 'xlarge', label: 'Extra Large', sub: 'Living room / TV' },
+                        ] as const
+                      ).map((opt) => {
+                        const active = (settings.uiFontSize || 'normal') === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => void onUpdateSettings({ uiFontSize: opt.id })}
+                            className={`p-2.5 rounded-xl border text-left cursor-pointer transition-colors ${
+                              active
+                                ? 'text-white'
+                                : 'border-white/10 bg-black/25 text-slate-300 hover:bg-white/10'
+                            }`}
+                            style={
+                              active
+                                ? {
+                                    background: 'var(--accent-surface)',
+                                    borderColor: 'var(--accent-border)',
+                                  }
+                                : undefined
+                            }
+                          >
+                            <div className="text-xs font-bold">{opt.label}</div>
+                            <div className="text-[10px] text-slate-400 mt-0.5">{opt.sub}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-white/10">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-semibold text-slate-300 block">
+                        Movies &amp; Series Poster Size
+                      </label>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(
+                          [
+                            { id: 'compact' as UiDensity, label: 'Compact' },
+                            { id: 'comfortable' as UiDensity, label: 'Balanced' },
+                            { id: 'large' as UiDensity, label: 'Large' },
+                          ] as const
+                        ).map((opt) => {
+                          const active = (settings.posterDensity || 'comfortable') === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => void onUpdateSettings({ posterDensity: opt.id })}
+                              className={`py-1.5 px-2 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
+                                active
+                                  ? 'text-white font-semibold'
+                                  : 'border-white/10 bg-black/25 text-slate-300 hover:bg-white/10'
+                              }`}
+                              style={
+                                active
+                                  ? {
+                                      background: 'var(--accent-surface)',
+                                      borderColor: 'var(--accent-border)',
+                                    }
+                                  : undefined
+                              }
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-semibold text-slate-300 block">
+                        Live Channel List Rows
+                      </label>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(
+                          [
+                            { id: 'compact' as UiDensity, label: 'Compact' },
+                            { id: 'comfortable' as UiDensity, label: 'Normal' },
+                            { id: 'large' as UiDensity, label: 'Large' },
+                          ] as const
+                        ).map((opt) => {
+                          const active = (settings.channelDensity || 'comfortable') === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => void onUpdateSettings({ channelDensity: opt.id })}
+                              className={`py-1.5 px-2 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
+                                active
+                                  ? 'text-white font-semibold'
+                                  : 'border-white/10 bg-black/25 text-slate-300 hover:bg-white/10'
+                              }`}
+                              style={
+                                active
+                                  ? {
+                                      background: 'var(--accent-surface)',
+                                      borderColor: 'var(--accent-border)',
+                                    }
+                                  : undefined
+                              }
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 3. Surface Theme Switcher: Liquid Glass vs Classic Dark */}
                 <div className="space-y-2">
                   <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                     Surface Theme
@@ -2006,7 +2217,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
-                {/* 7 VortixTV Accent Color Themes */}
+                {/* 4. 7 VortixTV Accent Color Themes */}
                 <div className="space-y-2">
                   <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                     VortixTV Accent Palette
@@ -2036,7 +2247,55 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
-                {/* 43-Language Localization Picker */}
+                {/* 5. Visual Effects & Accessibility Comfort */}
+                <div className="p-4 rounded-xl border border-white/10 bg-white/5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-semibold text-white">Visual Effects Mode</div>
+                      <div className="text-[11px] text-slate-400">
+                        Switch to Lite to disable glass blur &amp; glow for maximum laptop/HTPC performance.
+                      </div>
+                    </div>
+                    <div className="inline-flex rounded-lg border border-white/10 bg-black/35 p-0.5 text-xs shrink-0">
+                      {(
+                        [
+                          { id: 'full', label: 'Full Glass' },
+                          { id: 'lite', label: 'Lite (Fast)' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => void onUpdateSettings({ uiEffectsMode: opt.id })}
+                          className={`px-3 py-1 rounded-md cursor-pointer transition-colors ${
+                            (settings.uiEffectsMode || 'full') === opt.id
+                              ? 'bg-white/15 text-white font-semibold'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <label className="flex items-center justify-between gap-3 pt-2 border-t border-white/10 cursor-pointer">
+                    <div>
+                      <div className="text-xs font-semibold text-white">Reduce Motion</div>
+                      <div className="text-[11px] text-slate-400">
+                        Minimize animations, spinners, and hover scale effects for visual comfort.
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(settings.reduceMotion)}
+                      onChange={(e) => void onUpdateSettings({ reduceMotion: e.target.checked })}
+                      className="w-4 h-4 accent-blue-500 cursor-pointer shrink-0"
+                    />
+                  </label>
+                </div>
+
+                {/* 6. 43-Language Localization Picker */}
                 <div className="space-y-2">
                   <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                     Display Language ({LANGUAGES.length} Locales · Auto RTL)
@@ -2054,6 +2313,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </option>
                     ))}
                   </select>
+                </div>
+
+                {/* Reset Appearance Defaults */}
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void onUpdateSettings({
+                        uiScale: 100,
+                        uiFontSize: 'normal',
+                        posterDensity: 'comfortable',
+                        channelDensity: 'comfortable',
+                        surfaceTheme: 'liquid-glass',
+                        theme: 'blue',
+                        uiEffectsMode: 'full',
+                        reduceMotion: false,
+                      });
+                      setStatusMsg('Appearance reset to defaults (100% scale, Normal text).');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/5 hover:bg-white/15 border border-white/10 text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" /> Reset Appearance to Defaults
+                  </button>
                 </div>
               </div>
             )}

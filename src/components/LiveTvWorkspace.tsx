@@ -376,12 +376,27 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
     );
   }, [activeMedia, channels, favoriteLiveItems]);
 
+  const rowHeight =
+    settings.channelDensity === 'compact'
+      ? 48
+      : settings.channelDensity === 'large'
+        ? 68
+        : ROW_HEIGHT;
+  const logoSizeClass =
+    settings.channelDensity === 'compact'
+      ? 'w-7 h-7'
+      : settings.channelDensity === 'large'
+        ? 'w-10 h-10'
+        : 'w-8 h-8';
+  const channelTitleClass =
+    settings.channelDensity === 'large' ? 'text-sm font-semibold truncate' : 'text-xs font-medium truncate';
+
   // Virtualized window indices
-  const totalHeight = filteredChannels.length * ROW_HEIGHT;
-  const startIdx = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
+  const totalHeight = filteredChannels.length * rowHeight;
+  const startIdx = Math.max(0, Math.floor(scrollTop / rowHeight) - OVERSCAN);
   const endIdx = Math.min(
     filteredChannels.length,
-    Math.ceil((scrollTop + viewportHeight) / ROW_HEIGHT) + OVERSCAN
+    Math.ceil((scrollTop + viewportHeight) / rowHeight) + OVERSCAN
   );
   const visibleSlice = filteredChannels.slice(startIdx, endIdx);
 
@@ -576,7 +591,7 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
               <div
                 style={{
                   position: 'absolute',
-                  top: startIdx * ROW_HEIGHT,
+                  top: startIdx * rowHeight,
                   left: 0,
                   right: 0,
                 }}
@@ -606,7 +621,7 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
                     <div
                       key={ch.id}
                       style={{
-                        height: ROW_HEIGHT,
+                        height: rowHeight,
                         ...(isActive
                           ? {
                               background: 'var(--accent-surface)',
@@ -632,13 +647,15 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
                             src={ch.logo}
                             alt=""
                             loading="lazy"
-                            className="w-8 h-8 rounded-md object-contain bg-black/40 p-0.5 shrink-0"
+                            className={`${logoSizeClass} rounded-md object-contain bg-black/40 p-0.5 shrink-0`}
                             onError={(e) => {
                               e.currentTarget.style.display = 'none';
                             }}
                           />
                         ) : (
-                          <div className="w-8 h-8 rounded-md bg-white/5 flex items-center justify-center text-[10px] font-bold text-slate-400 shrink-0">
+                          <div
+                            className={`${logoSizeClass} rounded-md bg-white/5 flex items-center justify-center text-[10px] font-bold text-slate-400 shrink-0`}
+                          >
                             {ch.num ?? 'TV'}
                           </div>
                         )}
@@ -651,7 +668,7 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
                                 aria-label="Parental locked"
                               />
                             )}
-                            <span className="text-xs font-medium truncate">{ch.name}</span>
+                            <span className={channelTitleClass}>{ch.name}</span>
                             {ch.cmds && ch.cmds.length > 1 && (
                               <span
                                 title={`${ch.cmds.length} merged quality backup streams (right-click to switch)`}

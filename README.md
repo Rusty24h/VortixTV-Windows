@@ -144,7 +144,8 @@ All primary shortcuts can be rebound anytime in **Settings â†’ System & Tools â†
 
 | Shortcut | Action |
 | :--- | :--- |
-| `Ctrl` + `K` | Open unified **Command Palette** search (Live, VOD, Series, Profiles, Settings) |
+| `Ctrl` + `K` | Open 4-tab **Global Search** (`All`, `Live TV`, `Movies`, `Series`) |
+| `Ctrl` + `+` / `-` / `0` | Scale **UI Size** bigger, smaller, or reset to `100%` |
 | `G` *(customizable)* | Toggle **2D Multi-Channel EPG Guide** |
 | `C` *(customizable)* | Toggle fullscreen **Live Channel Drawer** |
 | `E` *(customizable)* | Toggle in-player **Episodes Drawer** (Series) |

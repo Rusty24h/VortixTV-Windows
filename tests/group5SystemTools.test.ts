@@ -116,6 +116,25 @@ describe('Group 5 — System Tools, Backups, M3U Export, Clock/Keymap & Network 
         expect(restoredSettings.clockFormat).toBe('12h');
         expect(restoredSettings.startupMode).toBe('profile-picker');
 
+        // Verify UI Scale clamping (85..150) & appearance density/comfort persistence
+        const clampedHigh = await storeB.updateSettings({
+          uiScale: 240,
+          uiFontSize: 'xlarge',
+          posterDensity: 'large',
+          channelDensity: 'large',
+          uiEffectsMode: 'lite',
+          reduceMotion: true,
+        });
+        expect(clampedHigh.uiScale).toBe(150);
+        expect(clampedHigh.uiFontSize).toBe('xlarge');
+        expect(clampedHigh.posterDensity).toBe('large');
+        expect(clampedHigh.channelDensity).toBe('large');
+        expect(clampedHigh.uiEffectsMode).toBe('lite');
+        expect(clampedHigh.reduceMotion).toBe(true);
+        const clampedLow = await storeB.updateSettings({ uiScale: 40 });
+        expect(clampedLow.uiScale).toBe(85);
+        await storeB.updateSettings({ uiScale: 125 });
+
         // Verify cold-boot concurrent Promise.all([listProfiles, getSettings]) has no race condition
         const coldStore = new ProfileStore(tmpDirB);
         const [coldProfs, coldSettings] = await Promise.all([
@@ -125,6 +144,7 @@ describe('Group 5 — System Tools, Backups, M3U Export, Clock/Keymap & Network 
         expect(coldProfs.profiles).toHaveLength(1);
         expect(coldSettings.theme).toBe('cyan');
         expect(coldSettings.clockFormat).toBe('12h');
+        expect(coldSettings.uiScale).toBe(125);
       } finally {
         await fs.rm(tmpDirB, { recursive: true, force: true });
       }

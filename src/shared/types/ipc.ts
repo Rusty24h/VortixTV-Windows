@@ -174,6 +174,7 @@ export interface VortixDesktopApi {
     close(): Promise<void>;
     getState(): Promise<WindowStateSnapshot>;
     onStateChanged(callback: (state: WindowStateSnapshot) => void): () => void;
+    setZoomFactor(factor: number): Promise<number>;
   };
   playback: {
     setKeepAwake(active: boolean): Promise<boolean>;

@@ -83,8 +83,12 @@ import { VodSeriesBrowser } from './components/VodSeriesBrowser';
 const DEFAULT_SETTINGS: AppSettings = {
   theme: 'blue',
   surfaceTheme: 'liquid-glass',
+  uiScale: 100,
   uiFontSize: 'normal',
   uiEffectsMode: 'full',
+  posterDensity: 'comfortable',
+  channelDensity: 'comfortable',
+  reduceMotion: false,
   language: 'en',
   streamFormat: 'auto',
   epgFuzzyEnabled: true,
@@ -414,14 +418,38 @@ export const App: React.FC = () => {
     };
   }, [controller]);
 
-  // Apply Liquid Glass / Classic Dark surface + 7 VortixTV accent themes + 12h/24h Clock format
+  // Apply Liquid Glass / Classic Dark surface, 7 VortixTV accent themes, Text Size, Effects Mode, Reduced Motion & Native UI Zoom
   useEffect(() => {
     const body = document.body;
-    body.className = `theme-${settings.theme} surface-${settings.surfaceTheme}`;
+    const classes = [
+      `theme-${settings.theme || 'blue'}`,
+      `surface-${settings.surfaceTheme || 'liquid-glass'}`,
+      `font-${settings.uiFontSize || 'normal'}`,
+      `effects-${settings.uiEffectsMode || 'full'}`,
+    ];
+    if (settings.reduceMotion) {
+      classes.push('reduce-motion');
+    }
+    body.className = classes.join(' ');
     setPreferredClockFormat(settings.clockFormat || '24h');
     applyDocumentLanguage(settings.language);
     void loadLocale(settings.language).then(() => setLocaleReadyRev((r) => r + 1));
-  }, [settings.theme, settings.surfaceTheme, settings.language, settings.clockFormat]);
+
+    const bridge = getDesktopBridge();
+    const scalePct = Math.max(85, Math.min(150, Number(settings.uiScale) || 100));
+    if (bridge?.window?.setZoomFactor) {
+      void bridge.window.setZoomFactor(scalePct / 100).catch(() => undefined);
+    }
+  }, [
+    settings.theme,
+    settings.surfaceTheme,
+    settings.uiFontSize,
+    settings.uiEffectsMode,
+    settings.reduceMotion,
+    settings.uiScale,
+    settings.language,
+    settings.clockFormat,
+  ]);
 
   const t = useCallback(
     (key: string, fallback?: string) => {
@@ -984,13 +1012,40 @@ export const App: React.FC = () => {
     });
   }, [loadAppState, syncProfileCatalog]);
 
-  // Global keyboard shortcuts: Ctrl+K (CommandPalette), G (EPG Grid), C (Channel Drawer)
+  // Global keyboard shortcuts: Ctrl+K (Search), Ctrl+=/-/0 (UI Scale), G (EPG), C (Channels), E (Episodes), M (Multi-View)
   useEffect(() => {
+    const applyScaleStep = (nextScale: number) => {
+      const clamped = Math.max(85, Math.min(150, Math.round(nextScale)));
+      setSettings((s) => ({ ...s, uiScale: clamped }));
+      const bridge = getDesktopBridge();
+      if (bridge) {
+        void bridge.profiles.updateSettings({ uiScale: clamped }).then((saved) => setSettings(saved));
+      }
+      showToast(`UI Scale: ${clamped}%`);
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setCommandPaletteOpen((v) => !v);
         return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        if (e.key === '=' || e.key === '+') {
+          e.preventDefault();
+          applyScaleStep((settingsRef.current.uiScale || 100) + 10);
+          return;
+        }
+        if (e.key === '-' || e.key === '_') {
+          e.preventDefault();
+          applyScaleStep((settingsRef.current.uiScale || 100) - 10);
+          return;
+        }
+        if (e.key === '0') {
+          e.preventDefault();
+          applyScaleStep(100);
+          return;
+        }
       }
       const target = e.target as HTMLElement | null;
       const inInput =
@@ -1022,7 +1077,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [settingsOpen, commandPaletteOpen, profilePickerOpen]);
+  }, [settingsOpen, commandPaletteOpen, profilePickerOpen, showToast]);
 
   const startPlayback = useCallback(
     async (

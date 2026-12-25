@@ -49,8 +49,12 @@ function verifyParentalPinHash(pin: string, storedHash?: string): boolean {
 const DEFAULT_SETTINGS: AppSettings = {
   theme: 'blue',
   surfaceTheme: 'liquid-glass',
+  uiScale: 100,
   uiFontSize: 'normal',
   uiEffectsMode: 'full',
+  posterDensity: 'comfortable',
+  channelDensity: 'comfortable',
+  reduceMotion: false,
   language: 'en',
   streamFormat: 'auto',
   epgFuzzyEnabled: true,
@@ -217,6 +221,11 @@ export class ProfileStore {
     }
     if (!VALID_SURFACES.has(merged.surfaceTheme)) {
       merged.surfaceTheme = this.state.settings.surfaceTheme;
+    }
+    if (typeof merged.uiScale === 'number' && Number.isFinite(merged.uiScale)) {
+      merged.uiScale = Math.max(85, Math.min(150, Math.round(merged.uiScale)));
+    } else {
+      merged.uiScale = 100;
     }
     merged.parentalEnabled = Boolean(this.state.parentalPinHash && merged.parentalEnabled);
     this.state.settings = merged;

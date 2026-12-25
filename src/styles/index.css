@@ -46,6 +46,65 @@ body.surface-classic-dark {
   --glass-blur: none;
 }
 
+/* Lite performance effects mode (disables blur & ambient backdrop gradients) */
+body.effects-lite {
+  --bg-canvas: #060913;
+  --bg-surface: #0c1324;
+  --bg-surface-elevated: #121b30;
+  --bg-surface-strong: #090f1d;
+  --glass-blur: none;
+}
+
+body.effects-lite .backdrop-blur-xl,
+body.effects-lite .backdrop-blur-md,
+body.effects-lite .backdrop-blur-sm,
+body.effects-lite .vtx-panel,
+body.effects-lite .vtx-panel-strong {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Text size scale tokens (scales Tailwind v4 text-* utilities while respecting root OS text-scale) */
+body.font-compact {
+  --text-xs: 0.7rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.9375rem;
+  --text-lg: 1.0625rem;
+  --text-xl: 1.1875rem;
+}
+
+body.font-large {
+  --text-xs: 0.875rem;
+  --text-sm: 1rem;
+  --text-base: 1.125rem;
+  --text-lg: 1.25rem;
+  --text-xl: 1.4rem;
+}
+
+body.font-xlarge {
+  --text-xs: 0.95rem;
+  --text-sm: 1.08rem;
+  --text-base: 1.22rem;
+  --text-lg: 1.38rem;
+  --text-xl: 1.55rem;
+}
+
+/* User Reduced Motion preference (disables spatial/pulse/spin animations while preserving color feedback) */
+body.reduce-motion .animate-pulse,
+body.reduce-motion .animate-spin,
+body.reduce-motion .animate-bounce {
+  animation: none !important;
+}
+
+body.reduce-motion .profile-card:hover .profile-avatar-box,
+body.reduce-motion .profile-card.focused .profile-avatar-box {
+  transform: none !important;
+}
+
+body.reduce-motion * {
+  scroll-behavior: auto !important;
+}
+
 /* 7 VortixTV Accent Palettes (exact color tokens ported from VortixTV) */
 body.theme-blue {
   --accent-primary: #3b82f6;
@@ -152,6 +211,7 @@ body,
   overflow: hidden;
   background: var(--bg-canvas);
   color: var(--text-primary);
+  accent-color: var(--accent-primary);
   font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
   -webkit-font-smoothing: antialiased;
   user-select: none;

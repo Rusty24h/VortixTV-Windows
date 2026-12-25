@@ -20,6 +20,7 @@ const CHANNELS: typeof MainIpcChannels = {
   WINDOW_CLOSE: 'window:close',
   WINDOW_GET_STATE: 'window:get-state',
   WINDOW_STATE_CHANGED: 'window:state-changed',
+  WINDOW_SET_ZOOM_FACTOR: 'window:set-zoom-factor',
 
   PLAYBACK_SET_KEEP_AWAKE: 'playback:set-keep-awake',
   PLAYBACK_GET_PROXY_INFO: 'playback:get-proxy-info',
@@ -168,6 +169,7 @@ const vortixDesktopApi: VortixDesktopApi = {
     close: () => ipcRenderer.invoke(CHANNELS.WINDOW_CLOSE),
     getState: () => ipcRenderer.invoke(CHANNELS.WINDOW_GET_STATE),
     onStateChanged: createPushSubscriber<WindowStateSnapshot>(CHANNELS.WINDOW_STATE_CHANGED),
+    setZoomFactor: (factor) => ipcRenderer.invoke(CHANNELS.WINDOW_SET_ZOOM_FACTOR, factor),
   },
   playback: {
     setKeepAwake: (active) => ipcRenderer.invoke(CHANNELS.PLAYBACK_SET_KEEP_AWAKE, active),

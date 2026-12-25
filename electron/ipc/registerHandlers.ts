@@ -230,6 +230,11 @@ export function registerIpcHandlers(services: BackendServices): void {
   ipcMain.handle(IPC_CHANNELS.WINDOW_GET_STATE, (event) =>
     getWindowStateSnapshot(getSenderWindow(event))
   );
+  ipcMain.handle(IPC_CHANNELS.WINDOW_SET_ZOOM_FACTOR, (event, factor: number) => {
+    const clamped = Math.max(0.85, Math.min(1.5, Number(factor) || 1));
+    event.sender.setZoomFactor(clamped);
+    return clamped;
+  });
 
   // Playback & Pure Pass-Through Loopback Proxy
   ipcMain.handle(IPC_CHANNELS.PLAYBACK_SET_KEEP_AWAKE, (event, active: boolean) =>
