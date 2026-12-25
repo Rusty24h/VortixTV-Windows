@@ -25,6 +25,7 @@ import {
 import { AvatarPickerModal } from './AvatarPickerModal';
 import { getDesktopBridge, type SettingsTabId } from '../core/desktopBridge';
 import { AppearanceTab } from './settings/AppearanceTab';
+import { AboutTab } from './settings/AboutTab';
 import { EpgPlaylistsTab } from './settings/EpgPlaylistsTab';
 import { GeneralTab } from './settings/GeneralTab';
 import { IntegrationsTab } from './settings/IntegrationsTab';
@@ -54,6 +55,7 @@ export interface SettingsModalProps {
   onChangePreferredPlayer: (p: 'web' | ExternalPlayerKind) => void;
   onRefreshDetectedPlayers: () => Promise<void>;
   onReloadEpg: (urls: string[]) => Promise<void>;
+  onLoadPortalEpg?: () => Promise<void>;
   onDeleteEpgMapping: (channelKey: string) => Promise<void>;
   onVtxImported: () => Promise<void>;
   parentalUnlocked?: boolean;
@@ -118,6 +120,7 @@ const TAB_LABEL_MAP: Record<SettingsTabId, string> = {
   parental: 'Parental Control',
   sync: 'VTX1: Sync',
   system: 'Backup & System',
+  about: 'About',
 };
 
 function createEmptyProfileForm(avatarIdx = 0): ProfileFormState {
@@ -133,6 +136,9 @@ function createEmptyProfileForm(avatarIdx = 0): ProfileFormState {
     xtreamPass: '',
     m3uUrl: '',
     epgUrlInput: '',
+    userAgentInput: '',
+    httpRefererInput: '',
+    httpOriginInput: '',
     avatarIdxInput: avatarIdx,
   };
 }
@@ -156,6 +162,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onChangePreferredPlayer,
   onRefreshDetectedPlayers,
   onReloadEpg,
+  onLoadPortalEpg,
   onDeleteEpgMapping,
   onVtxImported,
   parentalUnlocked = false,
@@ -180,10 +187,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     { mode: 'form' } | { mode: 'profile'; profile: PortalProfile; fallbackIdx: number } | null
   >(null);
   const [localUpdaterStatus, setLocalUpdaterStatus] = useState<AutoUpdateStatus | null>(null);
+  const [appVersion, setAppVersion] = useState<string>('');
   const [defaultDownloadsDir, setDefaultDownloadsDir] = useState('');
   const [defaultRecordingsDir, setDefaultRecordingsDir] = useState('');
 
   const effectiveUpdaterStatus = localUpdaterStatus || updaterStatus || null;
+  const displayVersion = effectiveUpdaterStatus?.currentVersion || appVersion || '1.3.2';
   const activeProfile = profiles.find((p) => p.id === activeProfileId);
 
   useEffect(() => {
@@ -200,6 +209,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (open && !dlg.open) {
       setStatusMsg('');
       const bridge = getDesktopBridge();
+      void bridge?.app
+        ?.getVersion?.()
+        .then((v) => {
+          if (v) setAppVersion(v);
+        })
+        .catch(() => undefined);
       void bridge?.downloads
         ?.getDefaultDir?.()
         .then((d) => setDefaultDownloadsDir(d || ''))
@@ -227,6 +242,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       xtreamPass: prof.xtreamPass || '',
       m3uUrl: prof.m3uUrl || '',
       epgUrlInput: prof.epgUrl || '',
+      userAgentInput: prof.userAgent || '',
+      httpRefererInput: prof.httpReferer || '',
+      httpOriginInput: prof.httpOrigin || '',
       avatarIdxInput: resolveProfileAvatarIndex(prof, 0),
     });
   };
@@ -258,6 +276,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       xtreamPass: profileForm.profType === 'xtream' ? profileForm.xtreamPass.trim() : undefined,
       m3uUrl: profileForm.profType === 'm3u' ? profileForm.m3uUrl.trim() : undefined,
       epgUrl: profileForm.epgUrlInput.trim() || undefined,
+      userAgent: profileForm.userAgentInput.trim() || undefined,
+      httpReferer: profileForm.httpRefererInput.trim() || undefined,
+      httpOrigin: profileForm.httpOriginInput.trim() || undefined,
       avatarIdx: profileForm.avatarIdxInput,
     };
     await onSaveProfile(next);
@@ -379,9 +400,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="px-2.5 py-2.5 border-t border-white/10">
               <button
                 type="button"
-                onClick={() => setActiveTab('system')}
-                className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-xs text-slate-300 hover:bg-white/[0.06] hover:text-white cursor-pointer transition-colors"
-                title="View version & software updates"
+                onClick={() => setActiveTab('about')}
+                className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-xs cursor-pointer transition-colors ${
+                  activeTab === 'about'
+                    ? 'text-white font-semibold'
+                    : 'text-slate-300 hover:bg-white/[0.06] hover:text-white'
+                }`}
+                style={
+                  activeTab === 'about'
+                    ? {
+                        background: 'var(--accent-surface)',
+                        border: '1px solid var(--accent-border)',
+                      }
+                    : { border: '1px solid transparent' }
+                }
+                title="About VortixTV & Ko-fi Support"
               >
                 <span className="inline-flex items-center gap-2 min-w-0">
                   <Info className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -394,7 +427,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       aria-label="Update available"
                     />
                   )}
-                  v{effectiveUpdaterStatus?.currentVersion || '1.3.0'}
+                  v{displayVersion}
                 </span>
               </button>
             </div>
@@ -469,6 +502,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onSaveProfile={onSaveProfile}
                     onUpdateProfileMetadata={onUpdateProfileMetadata}
                     onReloadEpg={onReloadEpg}
+                    onLoadPortalEpg={onLoadPortalEpg}
                     onDeleteEpgMapping={onDeleteEpgMapping}
                     onStatusMessage={setStatusMsg}
                   />
@@ -518,6 +552,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <SystemTab
                     settings={settings}
                     activeProfileId={activeProfileId}
+                    appVersion={displayVersion}
                     effectiveUpdaterStatus={effectiveUpdaterStatus}
                     liveCategories={liveCategories}
                     liveChannels={liveChannels}
@@ -526,6 +561,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onRefreshSettings={onRefreshSettings}
                     onVtxImported={onVtxImported}
                     onDeadChannelsHidden={onDeadChannelsHidden}
+                    onStatusMessage={setStatusMsg}
+                  />
+                )}
+                {activeTab === 'about' && (
+                  <AboutTab
+                    appVersion={displayVersion}
+                    onOpenUpdates={() => setActiveTab('system')}
                     onStatusMessage={setStatusMsg}
                   />
                 )}

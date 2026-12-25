@@ -37,7 +37,8 @@ export type SettingsTabId =
   | 'integrations'
   | 'parental'
   | 'sync'
-  | 'system';
+  | 'system'
+  | 'about';
 
 /**
  * Strips common country/group prefixes like "US | ", "UK - ", "AR: ", "[FR] ", "4K-EN | " from live channel display names.

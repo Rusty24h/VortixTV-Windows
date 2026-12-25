@@ -148,6 +148,7 @@ export function buildMagRequestHeaders(opts: {
   token?: string;
   portal?: string;
   referer?: string;
+  origin?: string;
   userAgent?: string;
   extraCookie?: string;
 }): Record<string, string> {
@@ -165,6 +166,10 @@ export function buildMagRequestHeaders(opts: {
   const ref = sanitizeHeaderValue(opts.referer) || (opts.portal ? buildPortalReferer(opts.portal) : '');
   if (ref) {
     headers.Referer = ref;
+  }
+  const cleanOrigin = sanitizeHeaderValue(opts.origin);
+  if (cleanOrigin) {
+    headers.Origin = cleanOrigin;
   }
   const cleanToken = sanitizeHeaderValue(opts.token);
   if (cleanToken) {

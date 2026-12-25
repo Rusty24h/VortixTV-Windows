@@ -303,6 +303,13 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
         onChange={(next) => void onUpdateSettings({ stripChannelPrefixes: next })}
       />
 
+      <SettingsToggleRow
+        title="Hide divider / header channels"
+        description='Hides decorative IPTV separator channels like "##### 4K UHD #####" or "## SPORTS ##" from the Live TV list. When off, they remain visible and clickable.'
+        checked={Boolean(settings.hideDividerChannels)}
+        onChange={(next) => void onUpdateSettings({ hideDividerChannels: next })}
+      />
+
       <SettingsRow
         title="Clock display format"
         description="Choose 24-hour or 12-hour formatting across the EPG timeline and clock."

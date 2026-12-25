@@ -807,7 +807,7 @@ export class DolbyVirtualSourceBuffer extends EventTarget {
 
   private syncGainFromVideo(): void {
     if (!this.gainNode || !this.videoEl || !this.audioCtx) return;
-    const { nightMode } = getGlobalAudioEffects();
+    const { nightMode, volumeGain } = getGlobalAudioEffects();
     if (this.compressorNode && nightMode !== this.lastNightModeApplied) {
       this.lastNightModeApplied = nightMode;
       try {
@@ -823,9 +823,10 @@ export class DolbyVirtualSourceBuffer extends EventTarget {
         this.gainNode.connect(this.audioCtx.destination);
       }
     }
-    const boost = nightMode ? 1.3 : 1.0;
+    const nightBoost = nightMode ? 1.3 : 1.0;
+    const volBoost = Math.max(1, Math.min(2.0, volumeGain || 1));
     const base = this.videoEl.muted ? 0 : Math.max(0, Math.min(1, this.videoEl.volume));
-    this.gainNode.gain.value = base * boost;
+    this.gainNode.gain.value = base * nightBoost * volBoost;
   }
 
   private stopScheduledAudio(): void {

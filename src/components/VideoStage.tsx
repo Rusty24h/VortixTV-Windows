@@ -26,7 +26,12 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import type { CatalogItem, OpenSubtitleSearchResult, SeriesEpisode } from '../shared/types/media';
+import type {
+  CatalogItem,
+  EpgProgram,
+  OpenSubtitleSearchResult,
+  SeriesEpisode,
+} from '../shared/types/media';
 import type {
   DetectedPlayersResult,
   EmbeddedMpvCutout,
@@ -41,9 +46,13 @@ import {
   addVodBookmark,
   computeSkipIntroState,
   findNextEpisode,
+  getChannelVolume,
   getSeriesIntroSkipSec,
   listVodBookmarks,
+  MAX_VOLUME_BOOST_PCT,
   removeVodBookmark,
+  resolveAdjacentChannel,
+  saveChannelVolume,
   saveSeriesIntroSkipSec,
   VOD_SPEED_OPTIONS,
   type VodBookmark,
@@ -69,6 +78,7 @@ import {
 import { resolveKeymap } from '../core/systemTools';
 import type { PlayerController } from '../core/playerController';
 import {
+  LiveZapBanner,
   PlayerChannelDrawer,
   PlayerEpisodesDrawer,
   SkipIntroPill,
@@ -81,6 +91,7 @@ import {
 } from './player/PlayerQuickPopovers';
 import { PlayerSubtitleOverlay } from './player/PlayerSubtitleOverlay';
 import { PlayerTrackMenu, type PlayerTrackMenuTab } from './player/PlayerTrackMenu';
+import { StreamHealthPopover, type StreamHealthSample } from './player/StreamHealthPopover';
 
 export interface VideoStageProps {
   controller: PlayerController;
@@ -101,6 +112,7 @@ export interface VideoStageProps {
   onToggleRecord?: () => void;
   channelsForDrawer?: CatalogItem[];
   onSelectChannel?: (channel: CatalogItem) => void;
+  activeChannelEpg?: { now?: EpgProgram; next?: EpgProgram } | null;
   drawerOpen: boolean;
   onToggleDrawer: (open?: boolean) => void;
   episodesDrawerOpen?: boolean;
@@ -113,6 +125,12 @@ export interface VideoStageProps {
   onUpdateSettings?: (patch: Partial<AppSettings>) => void;
   playbackEndedNonce?: number;
   playbackEndedMediaId?: string;
+  externalDroppedSubtitle?: {
+    fileName: string;
+    text: string;
+    encoding: string;
+    nonce: number;
+  } | null;
   compact?: boolean;
   miniMode?: boolean;
   className?: string;
@@ -139,6 +157,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   onToggleRecord,
   channelsForDrawer = [],
   onSelectChannel,
+  activeChannelEpg = null,
   drawerOpen,
   onToggleDrawer,
   episodesDrawerOpen = false,
@@ -151,6 +170,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   onUpdateSettings,
   playbackEndedNonce = 0,
   playbackEndedMediaId = '',
+  externalDroppedSubtitle = null,
   compact = false,
   miniMode = false,
   className = '',
@@ -160,6 +180,10 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const mpvViewportRef = useRef<HTMLDivElement>(null);
   const [hasOpenDialog, setHasOpenDialog] = useState(false);
   const [showTelemetry, setShowTelemetry] = useState(true);
+  const [showHealthGraph, setShowHealthGraph] = useState(false);
+  const [healthSamples, setHealthSamples] = useState<StreamHealthSample[]>([]);
+  const lastHealthSampleAtRef = useRef<number>(0);
+  const lastDroppedSubNonceRef = useRef<number>(0);
   const [showTracksMenu, setShowTracksMenu] = useState(false);
   const [tracksMenuTab, setTracksMenuTab] = useState<PlayerTrackMenuTab>('subtitles');
   const [showSpeedMenu, setShowSpeedMenu] = useState(false);
@@ -206,6 +230,9 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const numJumpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const zapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastZapMediaIdRef = useRef<string>('');
+  const [zapBannerVisible, setZapBannerVisible] = useState(false);
   const lastEndedNonceRef = useRef<number>(playbackEndedNonce);
   const appliedSeriesTrackMemForIdRef = useRef<string>('');
 
@@ -388,8 +415,10 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     showSpeedMenu,
     showBookmarksMenu,
     showSleepMenu,
+    showHealthGraph,
     upNextRemainingSec,
     osdFeedback,
+    zapBannerVisible,
     miniMode,
     compact,
   ]);
@@ -400,15 +429,51 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     feedbackTimerRef.current = setTimeout(() => setOsdFeedback(''), 2000);
   };
 
-  const applyVolumeLevel = (nextRaw: number, showOsd = false) => {
-    const next = Math.max(0, Math.min(100, Math.round(nextRaw)));
+  const triggerZapBanner = (durationMs = 4000) => {
+    setZapBannerVisible(true);
+    if (zapTimerRef.current) clearTimeout(zapTimerRef.current);
+    zapTimerRef.current = setTimeout(() => setZapBannerVisible(false), durationMs);
+  };
+
+  useEffect(() => {
+    if (!isFullscreen || !isLive || miniMode || !media?.id) {
+      setZapBannerVisible(false);
+      if (zapTimerRef.current) clearTimeout(zapTimerRef.current);
+      if (media?.id) lastZapMediaIdRef.current = media.id;
+      return;
+    }
+    if (lastZapMediaIdRef.current && lastZapMediaIdRef.current !== media.id) {
+      triggerZapBanner(4000);
+    }
+    lastZapMediaIdRef.current = media.id;
+  }, [isFullscreen, isLive, miniMode, media?.id]);
+
+  useEffect(
+    () => () => {
+      if (zapTimerRef.current) clearTimeout(zapTimerRef.current);
+    },
+    []
+  );
+
+  const applyVolumeLevel = (
+    nextRaw: number,
+    showOsd = false,
+    opts?: { persistForChannel?: boolean }
+  ) => {
+    const next = Math.max(0, Math.min(MAX_VOLUME_BOOST_PCT, Math.round(nextRaw)));
     volumeRef.current = next;
     mutedRef.current = next === 0;
     setVolume(next);
     setMuted(next === 0);
+    if (opts?.persistForChannel !== false) {
+      const volKey = media?.channelKey || media?.id;
+      if (volKey) saveChannelVolume(volKey, next);
+    }
     void controller.setVolume(next, { showOsd });
     if (showOsd) {
-      showQuickFeedback(next === 0 ? '🔇 Muted (0%)' : `🔊 Volume ${next}%`);
+      showQuickFeedback(
+        next === 0 ? '🔇 Muted (0%)' : next > 100 ? `🔊 Boost ${next}%` : `🔊 Volume ${next}%`
+      );
     }
   };
 
@@ -508,6 +573,20 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     setAspectMode(
       getChannelAspectRatio(media?.channelKey || media?.id, settings?.defaultAspectRatio || 'fit')
     );
+    // Restore per-channel remembered volume (0..200%); safely drop boost >100% back to 100% on unsaved channels
+    const volKey = media?.channelKey || media?.id;
+    if (volKey) {
+      const savedVol = getChannelVolume(volKey);
+      if (savedVol !== null) {
+        applyVolumeLevel(savedVol, false, { persistForChannel: false });
+      } else if (volumeRef.current > 100) {
+        applyVolumeLevel(100, false, { persistForChannel: false });
+      } else {
+        void controller.setVolume(mutedRef.current ? 0 : volumeRef.current, { showOsd: false });
+      }
+    }
+    setHealthSamples([]);
+    lastHealthSampleAtRef.current = 0;
     setBookmarks(media?.id ? listVodBookmarks(media.id) : []);
     setSeriesIntroSec(
       media?.seriesId
@@ -645,6 +724,59 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     return () => clearInterval(id);
   }, [sleepEndAtMs, onStop]);
 
+  // Collect rolling 30-sample telemetry history (~1 sample/sec) for Stream Health Graph
+  useEffect(() => {
+    if (!media?.id || telemetry.engine === 'none') return;
+    const now = Date.now();
+    if (now - lastHealthSampleAtRef.current < 850) return;
+    lastHealthSampleAtRef.current = now;
+    setHealthSamples((prev) => {
+      const next: StreamHealthSample = {
+        ts: now,
+        bitrateKbps: telemetry.bitrateKbps || 0,
+        bufferedSec: telemetry.bufferedSec || 0,
+        fps: telemetry.fps || 0,
+        droppedFrames: telemetry.droppedFrames || 0,
+      };
+      return prev.length >= 30 ? [...prev.slice(prev.length - 29), next] : [...prev, next];
+    });
+  }, [
+    media?.id,
+    telemetry.engine,
+    telemetry.bitrateKbps,
+    telemetry.bufferedSec,
+    telemetry.fps,
+    telemetry.droppedFrames,
+    telemetry.positionSec,
+  ]);
+
+  // Apply drag-and-drop or sibling sidecar external subtitle file onto active media
+  useEffect(() => {
+    if (!externalDroppedSubtitle || !media?.id) return;
+    if (externalDroppedSubtitle.nonce === lastDroppedSubNonceRef.current) return;
+    lastDroppedSubNonceRef.current = externalDroppedSubtitle.nonce;
+    const cues = parseSubtitleCues(externalDroppedSubtitle.text);
+    if (cues.length === 0) return;
+    setPrimarySub({
+      label: externalDroppedSubtitle.fileName,
+      encoding: externalDroppedSubtitle.encoding,
+      cues,
+    });
+    const bridge = getDesktopBridge();
+    if (bridge && controller.getTelemetry().engine === 'mpv-embedded') {
+      void bridge.subtitles
+        .applyToEmbeddedMpv({
+          text: externalDroppedSubtitle.text,
+          fileName: externalDroppedSubtitle.fileName,
+          slot: 'primary',
+        })
+        .catch(() => undefined);
+    }
+    showQuickFeedback(
+      `Loaded subtitle: ${externalDroppedSubtitle.fileName} (${cues.length} cues)`
+    );
+  }, [externalDroppedSubtitle, media?.id, controller]);
+
   const anyOverlayPinned =
     drawerOpen ||
     episodesDrawerOpen ||
@@ -652,6 +784,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     showSpeedMenu ||
     showBookmarksMenu ||
     showSleepMenu ||
+    showHealthGraph ||
     upNextRemainingSec !== null;
 
   const osdTimeoutMs = Math.max(2, Math.min(15, settings?.osdTimeoutSec ?? 3)) * 1000;
@@ -777,6 +910,17 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     }
   };
 
+  const stepLiveChannel = (delta: 1 | -1) => {
+    if (!isLive || !onSelectChannel || channelsForDrawer.length === 0) return;
+    const currentId = media?.sourceChannel?.id || media?.id || '';
+    const target = resolveAdjacentChannel(channelsForDrawer, currentId, delta);
+    if (!target) return;
+    if (isFullscreen) {
+      triggerZapBanner(4000);
+    }
+    onSelectChannel(target);
+  };
+
   const toggleFullscreen = async () => {
     const el = stageRef.current;
     if (!el) return;
@@ -790,7 +934,9 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   // Keyboard shortcuts inside VideoStage
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (isFullscreen) setWakeNonce((n) => n + 1);
+      const isQuietZapKey =
+        isLive && (e.key === 'PageUp' || e.key === 'PageDown' || e.key.toLowerCase() === 'i');
+      if (isFullscreen && !isQuietZapKey) setWakeNonce((n) => n + 1);
       if (!media) return;
 
       const target = e.target as HTMLElement | null;
@@ -868,8 +1014,21 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
       if (key === km.recall && isLive && previousLiveChannel && onRecallPreviousChannel) {
         e.preventDefault();
+        if (isFullscreen) triggerZapBanner(4000);
         onRecallPreviousChannel();
-        showQuickFeedback(`Recalled: ${previousLiveChannel.name}`);
+        if (!isFullscreen) showQuickFeedback(`Recalled: ${previousLiveChannel.name}`);
+        return;
+      }
+
+      if (isLive && (e.key === 'PageUp' || e.key === 'PageDown') && channelsForDrawer.length > 1) {
+        e.preventDefault();
+        stepLiveChannel(e.key === 'PageUp' ? 1 : -1);
+        return;
+      }
+
+      if (isLive && isFullscreen && key === 'i') {
+        e.preventDefault();
+        triggerZapBanner(4000);
         return;
       }
 
@@ -937,6 +1096,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     previousLiveChannel,
     onRecallPreviousChannel,
     channelsForDrawer,
+    onSelectChannel,
     numJumpBuffer,
     telemetry.durationSec,
     telemetry.paused,
@@ -977,7 +1137,20 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         return;
       }
       if (evt.kind === 'key') {
-        if (document.fullscreenElement) setWakeNonce((n) => n + 1);
+        const isQuietZapKey =
+          isLive &&
+          (evt.key === 'PageUp' || evt.key === 'PageDown' || evt.key.toLowerCase() === 'i');
+        if (document.fullscreenElement && !isQuietZapKey) setWakeNonce((n) => n + 1);
+        if (evt.key === 'PageUp' || evt.key === 'PageDown') {
+          if (isLive && channelsForDrawer.length > 1) {
+            stepLiveChannel(evt.key === 'PageUp' ? 1 : -1);
+          }
+          return;
+        }
+        if (evt.key.toLowerCase() === 'i' && isLive && document.fullscreenElement) {
+          triggerZapBanner(4000);
+          return;
+        }
         if (evt.key === 'Escape' || evt.key === 'Backspace') {
           if (document.fullscreenElement) {
             void document.exitFullscreen().catch(() => undefined);
@@ -1028,6 +1201,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     isVodOrSeries,
     telemetry.paused,
     telemetry.durationSec,
+    channelsForDrawer,
+    onSelectChannel,
     controller,
     onBack,
   ]);
@@ -1322,7 +1497,17 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
           <div className="flex items-center gap-1.5 pointer-events-auto shrink-0">
             {showTelemetry && telemetry.engine !== 'none' && (
-              <div className="hidden md:flex items-center gap-2 px-2.5 py-1 rounded-lg bg-black/65 border border-white/15 backdrop-blur-md text-[11px] font-mono text-slate-200">
+              <button
+                type="button"
+                onClick={() => setShowHealthGraph((v) => !v)}
+                className={`hidden md:flex items-center gap-2 px-2.5 py-1 rounded-lg backdrop-blur-md text-[11px] font-mono text-slate-200 transition-colors cursor-pointer ${
+                  showHealthGraph
+                    ? 'bg-cyan-500/20 border border-cyan-400/50 text-white'
+                    : 'bg-black/65 hover:bg-black/80 border border-white/15 hover:border-white/30'
+                }`}
+                title="Click to toggle Live Stream Health Graph"
+                aria-label="Inspect Stream Health"
+              >
                 <span className="uppercase font-bold" style={{ color: 'var(--accent-light)' }}>
                   {telemetry.engine === 'mpv-embedded' ? 'MPV HW' : telemetry.engine}
                 </span>
@@ -1359,12 +1544,18 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                 {telemetry.droppedFrames > 0 && (
                   <span className="text-amber-400">drop:{telemetry.droppedFrames}</span>
                 )}
-              </div>
+              </button>
             )}
 
             <button
               type="button"
-              onClick={() => setShowTelemetry((v) => !v)}
+              onClick={() =>
+                setShowTelemetry((v) => {
+                  const next = !v;
+                  if (!next) setShowHealthGraph(false);
+                  return next;
+                })
+              }
               className="p-1.5 rounded-lg bg-black/55 hover:bg-black/80 border border-white/15 text-slate-200 cursor-pointer"
               title="Toggle Stream Telemetry HUD"
               aria-label="Toggle Stream Telemetry"
@@ -1373,6 +1564,14 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             </button>
           </div>
         </div>
+      )}
+
+      {showHealthGraph && telemetry.engine !== 'none' && media && !miniMode && !compact && (
+        <StreamHealthPopover
+          telemetry={telemetry}
+          samples={healthSamples}
+          onClose={() => setShowHealthGraph(false)}
+        />
       )}
 
       {/* Middle Video Canvas Row */}
@@ -1556,6 +1755,22 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           />
         )}
       </div>
+
+      {isFullscreen && isLive && !miniMode && media && zapBannerVisible && !drawerOpen && (
+        <LiveZapBanner
+          channelName={media.sourceChannel?.name || media.title}
+          channelNum={media.sourceChannel?.num}
+          categoryName={media.sourceChannel?.categoryName}
+          logo={media.logo || media.sourceChannel?.logo}
+          epgNow={activeChannelEpg?.now}
+          epgNext={activeChannelEpg?.next}
+          clockFormat={settings?.clockFormat}
+          liftedForControls={showChrome}
+          canZap={channelsForDrawer.length > 1 && Boolean(onSelectChannel)}
+          onZapPrev={() => stepLiveChannel(-1)}
+          onZapNext={() => stepLiveChannel(1)}
+        />
+      )}
 
       {skipIntroState.visible && upNextRemainingSec === null && (
         <SkipIntroPill
@@ -1786,12 +2001,30 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                 <input
                   type="range"
                   min={0}
-                  max={100}
+                  max={MAX_VOLUME_BOOST_PCT}
                   value={muted ? 0 : volume}
                   onChange={(e) => applyVolumeLevel(Number(e.target.value), false)}
-                  className="w-20 h-1 cursor-pointer hidden sm:block"
+                  className="w-24 h-1 cursor-pointer hidden sm:block"
+                  title="Volume (drag past 100% for up to 200% Software Boost)"
                   aria-label="Volume"
                 />
+                <button
+                  type="button"
+                  onClick={() => applyVolumeLevel(100, true)}
+                  className={`hidden sm:inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold tabular-nums cursor-pointer transition-colors ${
+                    !muted && volume > 100
+                      ? 'bg-amber-500/20 border border-amber-400/50 text-amber-300'
+                      : 'text-slate-300 hover:bg-white/10'
+                  }`}
+                  title={
+                    !muted && volume > 100
+                      ? `Boosted to ${volume}% (per-channel saved) — click to reset to 100%`
+                      : 'Volume level (saved per channel) — click to reset to 100%'
+                  }
+                  aria-label="Reset volume to 100%"
+                >
+                  {muted ? '0%' : `${volume}%`}
+                </button>
               </div>
 
               <div className="flex items-center gap-1.5 relative">

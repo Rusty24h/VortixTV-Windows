@@ -29,6 +29,7 @@ interface EpgPlaylistsTabProps {
   onSaveProfile: (profile: PortalProfile) => Promise<void>;
   onUpdateProfileMetadata?: (profile: PortalProfile) => Promise<void>;
   onReloadEpg: (urls: string[]) => Promise<void>;
+  onLoadPortalEpg?: () => Promise<void>;
   onDeleteEpgMapping: (channelKey: string) => Promise<void>;
   onStatusMessage: (msg: string) => void;
 }
@@ -41,10 +42,12 @@ export const EpgPlaylistsTab: React.FC<EpgPlaylistsTabProps> = ({
   onSaveProfile,
   onUpdateProfileMetadata,
   onReloadEpg,
+  onLoadPortalEpg,
   onDeleteEpgMapping,
   onStatusMessage,
 }) => {
   const [xmltvUrlsText, setXmltvUrlsText] = useState('');
+  const [loadingPortalEpg, setLoadingPortalEpg] = useState(false);
   const xmltvUrlsRef = useRef('');
   xmltvUrlsRef.current = xmltvUrlsText;
 
@@ -84,8 +87,46 @@ export const EpgPlaylistsTab: React.FC<EpgPlaylistsTabProps> = ({
     <>
       <SettingsPageHeader
         title="EPG & Playlists"
-        subtitle="XMLTV guide feeds (.xml and .xml.gz), automatic refresh schedules, and channel overrides."
+        subtitle="Automatic portal EPG, XMLTV guide feeds (.xml and .xml.gz), refresh schedules, and channel overrides."
       />
+
+      {activeProfile && (activeProfile.type === 'xtream' || activeProfile.type === 'stalker') && (
+        <SettingsGroup title="Built-in portal EPG">
+          <div className="p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="text-[13px] font-semibold text-white">
+                {activeProfile.type === 'xtream'
+                  ? 'Xtream Codes Built-In XMLTV (xmltv.php)'
+                  : 'Stalker MAG Built-In Portal EPG (get_epg_info)'}
+              </div>
+              <div className="text-xs text-slate-400">
+                VortixTV automatically fetches and caches guide schedules from your active{' '}
+                {activeProfile.type === 'xtream' ? 'Xtream' : 'Stalker'} portal—even with no custom
+                XMLTV URL configured.
+              </div>
+            </div>
+            {onLoadPortalEpg && (
+              <button
+                type="button"
+                disabled={loadingPortalEpg}
+                onClick={async () => {
+                  setLoadingPortalEpg(true);
+                  try {
+                    await onLoadPortalEpg();
+                  } finally {
+                    setLoadingPortalEpg(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold text-white cursor-pointer shrink-0 disabled:opacity-50"
+                style={{ background: 'var(--accent-primary)' }}
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingPortalEpg ? 'animate-spin' : ''}`} />
+                {loadingPortalEpg ? 'Loading EPG…' : 'Load Portal EPG Now'}
+              </button>
+            )}
+          </div>
+        </SettingsGroup>
+      )}
 
       <SettingsGroup title="One-click regional XMLTV EPG presets">
         <div className="p-4 space-y-3">

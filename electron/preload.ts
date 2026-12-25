@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { IpcRendererEvent } from 'electron';
 import type { VortixDesktopApi, WindowMediaControlAction } from '../src/shared/types/ipc';
 import type { DvrRecordingRecord, VodDownloadRecord } from '../src/shared/types/media';
@@ -37,6 +37,7 @@ const CHANNELS: typeof MainIpcChannels = {
   PLAYBACK_GET_PROGRESS: 'playback:get-progress',
   PLAYBACK_SAVE_PROGRESS: 'playback:save-progress',
   PLAYBACK_LIST_PROGRESS: 'playback:list-progress',
+  PLAYBACK_OPEN_LOCAL_VIDEO: 'playback:open-local-video',
 
   PLAYERS_DETECT: 'players:detect',
   PLAYERS_BROWSE_EXE: 'players:browse-exe',
@@ -81,9 +82,11 @@ const CHANNELS: typeof MainIpcChannels = {
   M3U_OPEN_FILE_DIALOG: 'm3u:open-file-dialog',
 
   EPG_LOAD_XMLTV: 'epg:load-xmltv',
+  EPG_LOAD_PORTAL: 'epg:load-portal',
   EPG_LOAD_CACHED: 'epg:load-cached',
   EPG_GET_NOW_NEXT: 'epg:get-now-next',
   EPG_GET_PROGRAMS: 'epg:get-programs',
+  EPG_SEARCH_PROGRAMS: 'epg:search-programs',
   EPG_GET_MAPPINGS: 'epg:get-mappings',
   EPG_SET_MAPPING: 'epg:set-mapping',
   EPG_DELETE_MAPPING: 'epg:delete-mapping',
@@ -149,6 +152,7 @@ const CHANNELS: typeof MainIpcChannels = {
   DOWNLOADS_STATE_CHANGED: 'downloads:state-changed',
 
   SUBTITLES_OPEN_LOCAL_FILE: 'subtitles:open-local-file',
+  SUBTITLES_LOAD_LOCAL_PATH: 'subtitles:load-local-path',
   SUBTITLES_SEARCH_ONLINE: 'subtitles:search-online',
   SUBTITLES_DOWNLOAD_ONLINE: 'subtitles:download-online',
   SUBTITLES_APPLY_EMBEDDED_MPV: 'subtitles:apply-embedded-mpv',
@@ -184,6 +188,7 @@ const vortixDesktopApi: VortixDesktopApi = {
     getVersion: () => ipcRenderer.invoke(CHANNELS.APP_GET_VERSION),
     getUserDataPath: () => ipcRenderer.invoke(CHANNELS.APP_GET_USER_DATA_PATH),
     onOpenPlaylistFile: createPushSubscriber<string>(CHANNELS.APP_OPEN_PLAYLIST_FILE),
+    getPathForFile: (file) => webUtils.getPathForFile(file),
     openExternal: (url) => ipcRenderer.invoke(CHANNELS.APP_OPEN_EXTERNAL, url),
     notify: (req) => ipcRenderer.invoke(CHANNELS.APP_NOTIFY, req),
   },
@@ -209,6 +214,7 @@ const vortixDesktopApi: VortixDesktopApi = {
     getProgress: (mediaId) => ipcRenderer.invoke(CHANNELS.PLAYBACK_GET_PROGRESS, mediaId),
     saveProgress: (record) => ipcRenderer.invoke(CHANNELS.PLAYBACK_SAVE_PROGRESS, record),
     listProgress: () => ipcRenderer.invoke(CHANNELS.PLAYBACK_LIST_PROGRESS),
+    openLocalVideo: (filePath) => ipcRenderer.invoke(CHANNELS.PLAYBACK_OPEN_LOCAL_VIDEO, filePath),
   },
   detectPlayers: () => ipcRenderer.invoke(CHANNELS.PLAYERS_DETECT),
   browsePlayerExe: (player) => ipcRenderer.invoke(CHANNELS.PLAYERS_BROWSE_EXE, player),
@@ -273,9 +279,11 @@ const vortixDesktopApi: VortixDesktopApi = {
   },
   epg: {
     loadXmltv: (req) => ipcRenderer.invoke(CHANNELS.EPG_LOAD_XMLTV, req),
+    loadPortalEpg: (profile) => ipcRenderer.invoke(CHANNELS.EPG_LOAD_PORTAL, profile),
     loadCached: (profileId) => ipcRenderer.invoke(CHANNELS.EPG_LOAD_CACHED, profileId),
     getNowNext: (req) => ipcRenderer.invoke(CHANNELS.EPG_GET_NOW_NEXT, req),
     getPrograms: (req) => ipcRenderer.invoke(CHANNELS.EPG_GET_PROGRAMS, req),
+    searchPrograms: (req) => ipcRenderer.invoke(CHANNELS.EPG_SEARCH_PROGRAMS, req),
     getMappings: (profileId) => ipcRenderer.invoke(CHANNELS.EPG_GET_MAPPINGS, profileId),
     setMapping: (mapping) => ipcRenderer.invoke(CHANNELS.EPG_SET_MAPPING, mapping),
     deleteMapping: (channelKey, profileId) =>
@@ -356,6 +364,7 @@ const vortixDesktopApi: VortixDesktopApi = {
   },
   subtitles: {
     openLocalFile: () => ipcRenderer.invoke(CHANNELS.SUBTITLES_OPEN_LOCAL_FILE),
+    loadLocalPath: (filePath) => ipcRenderer.invoke(CHANNELS.SUBTITLES_LOAD_LOCAL_PATH, filePath),
     searchOnline: (req) => ipcRenderer.invoke(CHANNELS.SUBTITLES_SEARCH_ONLINE, req),
     downloadOnline: (req) => ipcRenderer.invoke(CHANNELS.SUBTITLES_DOWNLOAD_ONLINE, req),
     applyToEmbeddedMpv: (req) => ipcRenderer.invoke(CHANNELS.SUBTITLES_APPLY_EMBEDDED_MPV, req),

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -48,6 +49,7 @@ import { applyWindowsTaskbarMediaControls } from '../services/windowsTaskbarCont
 import type { DvrRecorderService } from '../services/dvrRecorder';
 import type { EmbeddedMpvController } from '../services/embeddedMpv';
 import type { EpgMappingStore } from '../services/epgMappingStore';
+import { buildXtreamXmltvUrl } from '../services/xtreamService';
 import type { LocalProxyService } from '../services/localProxy';
 import type { M3uService } from '../services/m3uService';
 import type { MpvPlayerController } from '../services/mpvPlayer';
@@ -93,6 +95,8 @@ export interface BackendServices {
 
 const ALLOWED_EXTERNAL_HOSTS = new Set([
   'github.com',
+  'ko-fi.com',
+  'www.ko-fi.com',
   'youtube.com',
   'www.youtube.com',
   'youtu.be',
@@ -293,6 +297,78 @@ export function registerIpcHandlers(services: BackendServices): void {
       services.progressStore.save(record)
   );
   ipcMain.handle(IPC_CHANNELS.PLAYBACK_LIST_PROGRESS, () => services.progressStore.list());
+  ipcMain.handle(IPC_CHANNELS.PLAYBACK_OPEN_LOCAL_VIDEO, async (_e, filePath: string) => {
+    const allowedVideoExts = new Set([
+      '.mp4',
+      '.mkv',
+      '.m4v',
+      '.mov',
+      '.webm',
+      '.ts',
+      '.m2ts',
+      '.avi',
+      '.flv',
+      '.wmv',
+      '.mpg',
+      '.mpeg',
+      '.ogv',
+    ]);
+    const mpvPreferredExts = new Set([
+      '.mkv',
+      '.avi',
+      '.wmv',
+      '.flv',
+      '.ts',
+      '.m2ts',
+      '.mpg',
+      '.mpeg',
+    ]);
+    const resolved = path.resolve(String(filePath || '').trim());
+    const ext = path.extname(resolved).toLowerCase();
+    if (!resolved || !allowedVideoExts.has(ext)) {
+      throw new Error(`Unsupported local video extension: ${ext || '(none)'}`);
+    }
+    const stat = await fs.stat(resolved);
+    if (!stat.isFile()) {
+      throw new Error('Dropped path is not a readable video file.');
+    }
+    const id = `local_${crypto.createHash('sha1').update(resolved.toLowerCase()).digest('hex').slice(0, 12)}`;
+    const playUrl = services.localProxy.registerLocalFile(id, resolved);
+    const fileName = path.basename(resolved);
+    const title = ext ? fileName.slice(0, -ext.length) : fileName;
+
+    // Auto-detect sibling sidecar subtitle (.srt / .vtt / .ass) matching the dropped video filename
+    let sidecarSub: { fileName: string; text: string; encoding: string } | null = null;
+    const stem = ext ? resolved.slice(0, -ext.length) : resolved;
+    for (const subExt of ['.srt', '.vtt', '.ass', '.ssa']) {
+      try {
+        const subPath = `${stem}${subExt}`;
+        const subStat = await fs.stat(subPath);
+        if (subStat.isFile() && subStat.size <= 10 * 1024 * 1024) {
+          const buf = await fs.readFile(subPath);
+          const decoded = decodeSubtitleBytes(buf);
+          sidecarSub = {
+            fileName: path.basename(subPath),
+            text: decoded.text,
+            encoding: decoded.encoding,
+          };
+          break;
+        }
+      } catch {
+        // try next extension
+      }
+    }
+
+    return {
+      id,
+      title,
+      fileName,
+      ext,
+      playUrl,
+      preferEmbeddedMpv: mpvPreferredExts.has(ext),
+      sidecarSub,
+    };
+  });
 
   // External Players (MPV & VLC)
   ipcMain.handle(IPC_CHANNELS.PLAYERS_DETECT, async () => {
@@ -543,6 +619,7 @@ export function registerIpcHandlers(services: BackendServices): void {
         filePath?: string;
         userAgent?: string;
         referer?: string;
+        origin?: string;
         profileId?: string;
         indexAfterParse?: boolean;
       }
@@ -573,6 +650,7 @@ export function registerIpcHandlers(services: BackendServices): void {
           url: opts.url,
           userAgent: opts.userAgent,
           referer: opts.referer,
+          origin: opts.origin,
         });
       } else {
         throw new Error('Either url or filePath is required');
@@ -614,6 +692,98 @@ export function registerIpcHandlers(services: BackendServices): void {
       profileId: req.profileId,
       userAgent: req.userAgent,
       referer: req.referer,
+    });
+    const programCount = Object.values(catalog.programsByChannel).reduce(
+      (sum, arr) => sum + arr.length,
+      0
+    );
+    return {
+      channelCount: Object.keys(catalog.channelsById).length,
+      programCount,
+      sourceUrls: catalog.sourceUrls,
+      fetchedAt: catalog.fetchedAt,
+    };
+  });
+
+  ipcMain.handle(IPC_CHANNELS.EPG_LOAD_PORTAL, async (_e, profile: PortalProfile) => {
+    const customUrls = [profile.epgUrl, ...(profile.extraEpgUrls || [])].filter(
+      (u): u is string => typeof u === 'string' && u.trim().length > 0
+    );
+
+    if (profile.type === 'xtream') {
+      const urls = [...customUrls];
+      if (profile.xtreamUrl && profile.xtreamUser && profile.xtreamPass) {
+        const portalXmltv = buildXtreamXmltvUrl(profile);
+        if (portalXmltv && !urls.includes(portalXmltv)) {
+          urls.unshift(portalXmltv);
+        }
+      }
+      if (urls.length === 0) {
+        return { channelCount: 0, programCount: 0, sourceUrls: [], fetchedAt: Date.now() };
+      }
+      const catalog = await services.xmltv.loadFromUrls(urls, {
+        profileId: profile.id,
+        userAgent: profile.userAgent,
+        referer: profile.httpReferer,
+        windowPastSec: 6 * 3600,
+        windowFutureSec: 36 * 3600,
+        maxProgramsPerChannel: 48,
+      });
+      const programCount = Object.values(catalog.programsByChannel).reduce(
+        (sum, arr) => sum + arr.length,
+        0
+      );
+      return {
+        channelCount: Object.keys(catalog.channelsById).length,
+        programCount,
+        sourceUrls: catalog.sourceUrls,
+        fetchedAt: catalog.fetchedAt,
+      };
+    }
+
+    if (profile.type === 'stalker') {
+      let extraCatalog = null;
+      if (customUrls.length > 0) {
+        extraCatalog = await services.xmltv
+          .loadFromUrls(customUrls, {
+            profileId: profile.id,
+            userAgent: profile.userAgent,
+            referer: profile.httpReferer,
+            windowPastSec: 6 * 3600,
+            windowFutureSec: 36 * 3600,
+            maxProgramsPerChannel: 48,
+          })
+          .catch(() => null);
+      }
+      const stalkerMap = await services.stalker.getFullEpg(profile, 24).catch(() => ({}));
+      const catalog = services.xmltv.ingestPortalPrograms(
+        profile.id,
+        stalkerMap,
+        'stalker://get_epg_info',
+        extraCatalog
+      );
+      const programCount = Object.values(catalog.programsByChannel).reduce(
+        (sum, arr) => sum + arr.length,
+        0
+      );
+      return {
+        channelCount: Object.keys(catalog.channelsById).length,
+        programCount,
+        sourceUrls: catalog.sourceUrls,
+        fetchedAt: catalog.fetchedAt,
+      };
+    }
+
+    if (customUrls.length === 0) {
+      return { channelCount: 0, programCount: 0, sourceUrls: [], fetchedAt: Date.now() };
+    }
+    const catalog = await services.xmltv.loadFromUrls(customUrls, {
+      profileId: profile.id,
+      userAgent: profile.userAgent,
+      referer: profile.httpReferer,
+      windowPastSec: 6 * 3600,
+      windowFutureSec: 36 * 3600,
+      maxProgramsPerChannel: 48,
     });
     const programCount = Object.values(catalog.programsByChannel).reduce(
       (sum, arr) => sum + arr.length,
@@ -675,6 +845,85 @@ export function registerIpcHandlers(services: BackendServices): void {
       )
   );
 
+  // Lightweight lookup cache of live channels per profile for resolving full-catalog EPG search hits
+  const liveLookupCache = new Map<
+    string,
+    { byId: Map<string, CatalogItem>; byEpgId: Map<string, CatalogItem>; cachedAt: number }
+  >();
+  const getLiveChannelLookup = async (profileId: string) => {
+    const existing = liveLookupCache.get(profileId);
+    if (existing && Date.now() - existing.cachedAt < 5 * 60_000) {
+      return existing;
+    }
+    const byId = new Map<string, CatalogItem>();
+    const byEpgId = new Map<string, CatalogItem>();
+    try {
+      const page = await services.catalogIndex.queryPage({
+        profileId,
+        kind: 'live',
+        offset: 0,
+        limit: 70000,
+      });
+      for (const ch of page.items || []) {
+        if (ch.id) byId.set(ch.id, ch);
+        if (ch.epgChannelId) {
+          byEpgId.set(ch.epgChannelId, ch);
+          byEpgId.set(ch.epgChannelId.toLowerCase(), ch);
+        }
+      }
+    } catch {
+      // non-fatal
+    }
+    const entry = { byId, byEpgId, cachedAt: Date.now() };
+    liveLookupCache.set(profileId, entry);
+    return entry;
+  };
+
+  ipcMain.handle(
+    IPC_CHANNELS.EPG_SEARCH_PROGRAMS,
+    async (
+      _e,
+      req: {
+        query: string;
+        profileId?: string;
+        channels?: Array<{
+          id: string;
+          channelKey: string;
+          epgChannelId?: string;
+          tvgName?: string;
+          name: string;
+        }>;
+        offsetHours?: number;
+        fuzzy?: boolean;
+        horizonHours?: number;
+        limit?: number;
+      }
+    ) => {
+      const hits = await services.xmltv.searchPrograms(req);
+      if (!req.profileId || hits.length === 0) return hits;
+      const needsResolve = hits.some((h) => !h.channelId);
+      if (!needsResolve) return hits;
+
+      const lookup = await getLiveChannelLookup(req.profileId);
+      return hits.map((h) => {
+        const ch =
+          (h.channelId ? lookup.byId.get(h.channelId) : undefined) ||
+          lookup.byId.get(h.epgChannelId) ||
+          lookup.byEpgId.get(h.epgChannelId) ||
+          lookup.byEpgId.get(h.epgChannelId.toLowerCase());
+        if (!ch) return h;
+        return {
+          ...h,
+          channelId: ch.id,
+          channelKey: ch.id,
+          channelName: ch.name,
+          icon: ch.logo || h.icon,
+          channelItem: ch,
+        };
+      });
+    }
+  );
+
   ipcMain.handle(IPC_CHANNELS.EPG_GET_MAPPINGS, (_e, profileId?: string) =>
     services.epgMappings.list(profileId)
   );
@@ -699,7 +948,10 @@ export function registerIpcHandlers(services: BackendServices): void {
         items: CatalogItem[];
         categories?: CatalogCategory[];
       }
-    ) => services.catalogIndex.indexItems(req)
+    ) => {
+      if (req?.profileId) liveLookupCache.delete(req.profileId);
+      return services.catalogIndex.indexItems(req);
+    }
   );
   ipcMain.handle(IPC_CHANNELS.CATALOG_QUERY_PAGE, (_e, req: CatalogPageRequest) =>
     services.catalogIndex.queryPage(req)
@@ -717,7 +969,7 @@ export function registerIpcHandlers(services: BackendServices): void {
   // VTX1 Sync
   ipcMain.handle(
     IPC_CHANNELS.SYNC_EXPORT_VTX_CODE,
-    async (_e, overrides?: Partial<VortixBackupPayload>) => {
+    async (_e, overrides?: Partial<VortixBackupPayload> & { compactQr?: boolean }) => {
       const payload = await services.profileStore.exportBackupPayload(overrides);
       return encodeVtxSyncCode(payload);
     }
@@ -1145,6 +1397,28 @@ export function registerIpcHandlers(services: BackendServices): void {
     const decoded = decodeSubtitleBytes(buf);
     return {
       fileName: path.basename(filePath),
+      text: decoded.text,
+      encoding: decoded.encoding,
+    };
+  });
+  ipcMain.handle(IPC_CHANNELS.SUBTITLES_LOAD_LOCAL_PATH, async (_e, filePath: string) => {
+    const allowedSubExts = new Set(['.srt', '.vtt', '.ass', '.ssa', '.sub']);
+    const resolved = path.resolve(String(filePath || '').trim());
+    const ext = path.extname(resolved).toLowerCase();
+    if (!resolved || !allowedSubExts.has(ext)) {
+      throw new Error(`Unsupported subtitle file extension: ${ext || '(none)'}`);
+    }
+    const stat = await fs.stat(resolved);
+    if (!stat.isFile()) {
+      throw new Error('Dropped path is not a readable subtitle file.');
+    }
+    if (stat.size > 10 * 1024 * 1024) {
+      throw new Error('Subtitle file exceeds 10 MB limit.');
+    }
+    const buf = await fs.readFile(resolved);
+    const decoded = decodeSubtitleBytes(buf);
+    return {
+      fileName: path.basename(resolved),
       text: decoded.text,
       encoding: decoded.encoding,
     };

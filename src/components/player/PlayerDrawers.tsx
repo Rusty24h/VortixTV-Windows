@@ -1,8 +1,16 @@
 import React from 'react';
-import { Check, FastForward, SkipForward, X } from 'lucide-react';
-import type { CatalogItem, SeriesEpisode, SeriesSeason } from '../../shared/types/media';
+import { Check, ChevronDown, ChevronUp, FastForward, Radio, SkipForward, X } from 'lucide-react';
+import type {
+  CatalogItem,
+  EpgProgram,
+  SeriesEpisode,
+  SeriesSeason,
+} from '../../shared/types/media';
+import type { ClockFormatKind } from '../../shared/types/profile';
 import type { PlaybackProgressRecord } from '../../shared/types/playback';
 import { formatTimeSec } from '../../core/desktopBridge';
+import { computeProgramProgressPct } from '../../core/cinemaHelpers';
+import { formatClockTime } from '../../core/systemTools';
 
 interface PlayerChannelDrawerProps {
   docked: boolean;
@@ -312,3 +320,147 @@ export const UpNextOverlayCard: React.FC<UpNextOverlayCardProps> = ({
     </div>
   </div>
 );
+
+interface LiveZapBannerProps {
+  channelName: string;
+  channelNum?: number;
+  categoryName?: string;
+  logo?: string;
+  epgNow?: EpgProgram;
+  epgNext?: EpgProgram;
+  clockFormat?: ClockFormatKind;
+  liftedForControls?: boolean;
+  canZap?: boolean;
+  onZapPrev?: () => void;
+  onZapNext?: () => void;
+}
+
+export const LiveZapBanner: React.FC<LiveZapBannerProps> = ({
+  channelName,
+  channelNum,
+  categoryName,
+  logo,
+  epgNow,
+  epgNext,
+  clockFormat = '24h',
+  liftedForControls = false,
+  canZap = false,
+  onZapPrev,
+  onZapNext,
+}) => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const pct = epgNow ? computeProgramProgressPct(nowSec, epgNow.startSec, epgNow.stopSec) : 0;
+  const fmtProgTime = (sec: number) => formatClockTime(new Date(sec * 1000), clockFormat);
+
+  return (
+    <div
+      data-mpv-overlay="true"
+      className={`absolute left-1/2 -translate-x-1/2 ${
+        liftedForControls ? 'bottom-24' : 'bottom-8'
+      } z-30 w-[min(680px,calc(100%-32px))] overflow-hidden rounded-2xl bg-[#0a0f1d] p-[2px] shadow-2xl`}
+    >
+      <div className="rounded-[14px] border border-white/15 bg-[#0f172a] px-4 py-3 space-y-2.5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-11 h-11 rounded-xl bg-black/40 border border-white/10 flex items-center justify-center overflow-hidden shrink-0">
+              {logo ? (
+                <img src={logo} alt="" className="w-full h-full object-contain p-1" />
+              ) : (
+                <Radio className="w-5 h-5 text-slate-400" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-red-500/20 border border-red-400/30 text-[10px] font-bold uppercase tracking-wider text-red-300 shrink-0">
+                  <span className="w-1.5 h-1.5 rounded-full bg-red-400" />
+                  Live
+                </span>
+                {channelNum !== undefined && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-white/10 text-[10px] font-mono font-bold text-slate-200 shrink-0">
+                    CH {channelNum}
+                  </span>
+                )}
+                <h3 className="text-sm font-bold text-white truncate">{channelName}</h3>
+              </div>
+              {categoryName && (
+                <div className="text-[11px] text-slate-400 truncate mt-0.5">{categoryName}</div>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {canZap && onZapPrev && onZapNext && (
+              <div className="flex items-center gap-1 rounded-xl bg-white/[0.06] border border-white/10 p-0.5">
+                <button
+                  type="button"
+                  onClick={onZapPrev}
+                  title="Previous Channel (Page Down)"
+                  className="px-2 py-1 rounded-lg text-[11px] font-medium text-slate-200 hover:bg-white/15 inline-flex items-center gap-0.5 cursor-pointer"
+                >
+                  <ChevronDown className="w-3.5 h-3.5" />
+                  PgDn
+                </button>
+                <button
+                  type="button"
+                  onClick={onZapNext}
+                  title="Next Channel (Page Up)"
+                  className="px-2 py-1 rounded-lg text-[11px] font-medium text-slate-200 hover:bg-white/15 inline-flex items-center gap-0.5 cursor-pointer"
+                >
+                  PgUp
+                  <ChevronUp className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+            <div className="text-xs font-mono font-semibold text-slate-300 tabular-nums pl-1">
+              {formatClockTime(new Date(), clockFormat)}
+            </div>
+          </div>
+        </div>
+
+        {epgNow ? (
+          <div className="space-y-1.5 pt-1 border-t border-white/10">
+            <div className="flex items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-blue-300 shrink-0">
+                  Now
+                </span>
+                <span className="font-semibold text-white truncate">{epgNow.title}</span>
+              </div>
+              <span className="text-[11px] font-mono text-slate-400 shrink-0 tabular-nums">
+                {fmtProgTime(epgNow.startSec)} – {fmtProgTime(epgNow.stopSec)}
+              </span>
+            </div>
+            <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+              <div
+                className="h-full rounded-full transition-all duration-500"
+                style={{ width: `${pct}%`, background: 'var(--accent-primary)' }}
+              />
+            </div>
+            {epgNext && (
+              <div className="flex items-center justify-between gap-3 text-[11px] text-slate-400">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 shrink-0">
+                    Next
+                  </span>
+                  <span className="truncate text-slate-300">{epgNext.title}</span>
+                </div>
+                <span className="font-mono shrink-0 tabular-nums">
+                  {fmtProgTime(epgNext.startSec)}
+                </span>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="pt-1 border-t border-white/10 flex items-center justify-between text-[11px] text-slate-400">
+            <span>PgUp / PgDn to switch channels · I info · C channel list</span>
+            {epgNext && (
+              <span className="truncate ml-3 text-slate-300">
+                Next ({fmtProgTime(epgNext.startSec)}): {epgNext.title}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

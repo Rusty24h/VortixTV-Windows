@@ -86,6 +86,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   openSubtitlesAutoFetch: false,
   hideEmptyCategories: false,
   hideAdultCategories: false,
+  hideDividerChannels: false,
   dedupChannelsEnabled: false,
   mergedLivePlaylists: false,
   timeshiftEnabled: true,
@@ -422,7 +423,7 @@ export class ProfileStore {
   }
 
   public async exportBackupPayload(
-    overrides?: Partial<VortixBackupPayload>
+    overrides?: Partial<VortixBackupPayload> & { compactQr?: boolean }
   ): Promise<VortixBackupPayload> {
     await this.ensureLoaded();
     return buildVortixBackupPayload({
@@ -431,7 +432,9 @@ export class ProfileStore {
       theme: overrides?.theme ?? this.state.settings.theme,
       uiFontSize: overrides?.uiFontSize ?? this.state.settings.uiFontSize,
       uiEffectsMode: overrides?.uiEffectsMode ?? this.state.settings.uiEffectsMode,
-      storage: { ...this.state.storage, ...(overrides?.storage || {}) },
+      storage: overrides?.compactQr
+        ? {}
+        : { ...this.state.storage, ...(overrides?.storage || {}) },
     });
   }
 

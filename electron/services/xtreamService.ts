@@ -183,6 +183,9 @@ export class XtreamService {
     if (profile.httpReferer) {
       headers.Referer = sanitizeHeaderValue(profile.httpReferer);
     }
+    if (profile.httpOrigin) {
+      headers.Origin = sanitizeHeaderValue(profile.httpOrigin);
+    }
 
     let currentUrl = url;
     let currentHeaders = sanitizeHeaders(headers);

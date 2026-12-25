@@ -9,6 +9,7 @@ import React, {
   useState,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { Film } from 'lucide-react';
 import type {
   CatalogCategory,
   CatalogItem,
@@ -54,6 +55,7 @@ import {
   removeScheduledDvrJob,
   toggleWatchlistRule,
 } from './core/epgScheduler';
+import { classifyDroppedFile } from './core/cinemaHelpers';
 import { findBackupChannels, normalizeChannelTitleForBackup } from './core/liveFailover';
 import { PlayerController, selectWebEngine } from './core/playerController';
 import { isBackupOverdue, setPreferredClockFormat } from './core/systemTools';
@@ -411,6 +413,14 @@ export const App: React.FC = () => {
     | null
   >(null);
   const liveChannelsRef = useRef<CatalogItem[]>([]);
+  const fileDragDepthRef = useRef<number>(0);
+  const [isFileDragActive, setIsFileDragActive] = useState(false);
+  const [externalDroppedSubtitle, setExternalDroppedSubtitle] = useState<{
+    fileName: string;
+    text: string;
+    encoding: string;
+    nonce: number;
+  } | null>(null);
 
   useEffect(() => {
     try {
@@ -629,6 +639,7 @@ export const App: React.FC = () => {
               headers: failedSource.drmMeta?.streamHeaders,
               userAgent: failedSource.drmMeta?.userAgent || targetProfile?.userAgent,
               referer: targetProfile?.httpReferer,
+              origin: targetProfile?.httpOrigin,
               magModel: targetProfile?.magModel,
               profileId: targetProfile?.id,
               portal: targetProfile?.portal,
@@ -925,9 +936,12 @@ export const App: React.FC = () => {
           ) as string[]
         )
       );
-      if (urls.length === 0) return;
+      const hasPortalEpg =
+        (prof.type === 'xtream' && Boolean(prof.xtreamUrl && prof.xtreamUser && prof.xtreamPass)) ||
+        (prof.type === 'stalker' && Boolean(prof.portal && prof.mac));
+      if (urls.length === 0 && !hasPortalEpg) return;
 
-      const cacheKey = `${prof.id}|${urls.join(',')}`;
+      const cacheKey = `${prof.id}|${hasPortalEpg ? prof.type : 'm3u'}|${urls.join(',')}`;
       if (!opts?.forceReload && !loadedEpgKeysRef.current.has(cacheKey)) {
         // Hydrate immediately from userData disk EPG cache before any network download
         const cached = await bridge.epg.loadCached(prof.id).catch(() => null);
@@ -951,7 +965,16 @@ export const App: React.FC = () => {
       if (opts?.forceReload || !loadedEpgKeysRef.current.has(cacheKey)) {
         loadedEpgKeysRef.current.add(cacheKey);
         try {
-          await bridge.epg.loadXmltv({ urls, profileId: prof.id });
+          if (hasPortalEpg && bridge.epg.loadPortalEpg) {
+            await bridge.epg.loadPortalEpg(prof);
+          } else {
+            await bridge.epg.loadXmltv({
+              urls,
+              profileId: prof.id,
+              userAgent: prof.userAgent,
+              referer: prof.httpReferer,
+            });
+          }
         } catch {
           loadedEpgKeysRef.current.delete(cacheKey);
           return;
@@ -1137,7 +1160,13 @@ export const App: React.FC = () => {
         vod: (vodSpot || []).slice(0, 24),
         series: (seriesSpot || []).slice(0, 24),
       });
-      if (hasCached && (prof.epgUrl || (prof.extraEpgUrls && prof.extraEpgUrls.length > 0))) {
+      const hasPortalEpg =
+        (prof.type === 'xtream' && Boolean(prof.xtreamUrl && prof.xtreamUser && prof.xtreamPass)) ||
+        (prof.type === 'stalker' && Boolean(prof.portal && prof.mac));
+      if (
+        hasCached &&
+        (hasPortalEpg || prof.epgUrl || (prof.extraEpgUrls && prof.extraEpgUrls.length > 0))
+      ) {
         void ensureProfileEpgLoaded(prof, liveItems);
       }
       return hasCached;
@@ -1158,6 +1187,7 @@ export const App: React.FC = () => {
             filePath: !isHttp ? prof.m3uUrl : undefined,
             userAgent: prof.userAgent,
             referer: prof.httpReferer,
+            origin: prof.httpOrigin,
             profileId: prof.id,
             indexAfterParse: true,
           });
@@ -1272,16 +1302,6 @@ export const App: React.FC = () => {
       ) {
         await syncProfileCatalog(active);
         markAutoRefreshed(`playlist_${active.id}`);
-      }
-      if (
-        (savedSettings.epgRefreshHours ?? 12) > 0 &&
-        (active.epgUrl || (active.extraEpgUrls && active.extraEpgUrls.length > 0)) &&
-        isAutoRefreshDue(`epg_${active.id}`, (savedSettings.epgRefreshHours ?? 12) * 3600_000)
-      ) {
-        const urls = [active.epgUrl, ...(active.extraEpgUrls || [])].filter(Boolean) as string[];
-        void bridge.epg.loadXmltv({ urls, profileId: active.id }).then(() => {
-          markAutoRefreshed(`epg_${active.id}`);
-        });
       }
 
       if (!startupModeHandledRef.current) {
@@ -1506,6 +1526,7 @@ export const App: React.FC = () => {
         headers: item.drmMeta?.streamHeaders,
         userAgent: item.drmMeta?.userAgent || targetProfile?.userAgent,
         referer: targetProfile?.httpReferer,
+        origin: targetProfile?.httpOrigin,
         magModel: targetProfile?.magModel,
         profileId: targetProfile?.id,
         portal: targetProfile?.portal,
@@ -1601,6 +1622,175 @@ export const App: React.FC = () => {
       }),
     [resolveStreamToProxy]
   );
+
+  const handleOpenDroppedFiles = useCallback(
+    async (filePaths: string[]) => {
+      const bridge = getDesktopBridge();
+      if (!bridge || filePaths.length === 0) return;
+
+      let videoPath = '';
+      let subtitlePath = '';
+      let playlistPath = '';
+      for (const fp of filePaths) {
+        const cls = classifyDroppedFile(fp);
+        if (cls.kind === 'video' && !videoPath) videoPath = fp;
+        else if (cls.kind === 'subtitle' && !subtitlePath) subtitlePath = fp;
+        else if (cls.kind === 'playlist' && !playlistPath) playlistPath = fp;
+      }
+
+      if (videoPath) {
+        try {
+          const opened = await bridge.playback.openLocalVideo(videoPath);
+          const savedProg = await bridge.playback.getProgress(opened.id).catch(() => null);
+          const resumeSec =
+            savedProg &&
+            !savedProg.completed &&
+            savedProg.positionSec >= 10 &&
+            (!savedProg.durationSec || savedProg.positionSec < savedProg.durationSec * 0.94)
+              ? savedProg.positionSec
+              : 0;
+
+          setProfilePickerOpen(false);
+          setSettingsOpen(false);
+          setCommandPaletteOpen(false);
+          setEpgGridOpen(false);
+          setActiveTab('downloads');
+          setOfflineTheaterOpen(true);
+
+          const canUseMpv = Boolean(detectedPlayersRef.current?.mpv.found);
+          const engineChoice: 'web' | ExternalPlayerKind =
+            opened.preferEmbeddedMpv && canUseMpv ? 'mpv' : 'web';
+
+          await startPlayback(
+            {
+              id: opened.id,
+              kind: 'vod',
+              title: opened.title,
+              subtitle: `Local File · ${opened.ext.replace(/^\./, '').toUpperCase()}`,
+              proxyUrl: opened.playUrl,
+              originalUrl: opened.fileName,
+              resumeSec,
+            },
+            engineChoice
+          );
+
+          if (subtitlePath) {
+            const sub = await bridge.subtitles.loadLocalPath(subtitlePath).catch(() => null);
+            if (sub?.text) {
+              setExternalDroppedSubtitle({ ...sub, nonce: Date.now() });
+            }
+          } else if (opened.sidecarSub?.text) {
+            setExternalDroppedSubtitle({ ...opened.sidecarSub, nonce: Date.now() });
+          }
+
+          showToast(
+            resumeSec > 0
+              ? `Resuming local file: ${opened.fileName}`
+              : `Playing local file: ${opened.fileName}`
+          );
+        } catch (err) {
+          showToast(`Local playback failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        return;
+      }
+
+      if (subtitlePath) {
+        if (!activeMediaRef.current) {
+          showToast('Start a video first, then drop a subtitle (.srt / .vtt / .ass) to load it.');
+          return;
+        }
+        try {
+          const sub = await bridge.subtitles.loadLocalPath(subtitlePath);
+          setExternalDroppedSubtitle({ ...sub, nonce: Date.now() });
+        } catch (err) {
+          showToast(`Subtitle load failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        return;
+      }
+
+      if (playlistPath) {
+        try {
+          const name = playlistPath.split(/[\\/]/).pop() || 'Dropped Playlist';
+          const prof: PortalProfile = {
+            id: `prof_file_${Date.now()}`,
+            name,
+            type: 'm3u',
+            m3uUrl: playlistPath,
+          };
+          await bridge.profiles.save(prof);
+          await bridge.profiles.setActive(prof.id);
+          await loadAppState();
+          await syncProfileCatalog(prof);
+        } catch (err) {
+          showToast(`Playlist import failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        return;
+      }
+
+      showToast(
+        'Unsupported file. Drop a video (.mkv, .mp4, .ts, .avi), subtitle (.srt, .vtt, .ass), or playlist (.m3u).'
+      );
+    },
+    [loadAppState, showToast, startPlayback, syncProfileCatalog]
+  );
+
+  // Global drag-and-drop handler for local videos, subtitles, and M3U playlists
+  useEffect(() => {
+    const hasFiles = (e: DragEvent): boolean =>
+      Array.from(e.dataTransfer?.types || []).includes('Files');
+
+    const onDragEnter = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      fileDragDepthRef.current += 1;
+      setIsFileDragActive(true);
+    };
+    const onDragOver = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    };
+    const onDragLeave = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      fileDragDepthRef.current = Math.max(0, fileDragDepthRef.current - 1);
+      if (fileDragDepthRef.current === 0) {
+        setIsFileDragActive(false);
+      }
+    };
+    const onDrop = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      fileDragDepthRef.current = 0;
+      setIsFileDragActive(false);
+      const bridge = getDesktopBridge();
+      const files = Array.from(e.dataTransfer?.files || []);
+      if (!bridge || files.length === 0) return;
+      const paths = files
+        .map((f) => {
+          try {
+            return bridge.app.getPathForFile(f);
+          } catch {
+            return '';
+          }
+        })
+        .filter(Boolean);
+      if (paths.length > 0) {
+        void handleOpenDroppedFiles(paths);
+      }
+    };
+
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, [handleOpenDroppedFiles]);
 
   const handlePlayLocalMedia = useCallback(
     async (
@@ -1752,6 +1942,7 @@ export const App: React.FC = () => {
           headers: channel.drmMeta?.streamHeaders,
           userAgent: channel.drmMeta?.userAgent || activeProfile.userAgent,
           referer: activeProfile.httpReferer,
+          origin: activeProfile.httpOrigin,
           magModel: activeProfile.magModel,
           profileId: activeProfile.id,
           portal: activeProfile.portal,
@@ -2043,11 +2234,17 @@ export const App: React.FC = () => {
     showToast,
   });
 
-  const activeNowProgramForRestart = useMemo(() => {
+  const activeChannelEpg = useMemo(() => {
     if (!activeMedia || activeMedia.kind !== 'live' || activeMedia.isArchive) return null;
     const chKey = activeMedia.channelKey || activeMedia.id;
-    return nowNextByChannel[chKey]?.now || activeLiveProgramMap[chKey] || null;
+    const entry = nowNextByChannel[chKey];
+    const now = entry?.now || activeLiveProgramMap[chKey];
+    const next = entry?.next;
+    if (!now && !next) return null;
+    return { now, next };
   }, [activeMedia, nowNextByChannel, activeLiveProgramMap]);
+
+  const activeNowProgramForRestart = activeChannelEpg?.now || null;
 
   const canRestartActiveProgram = Boolean(
     activeMedia?.kind === 'live' &&
@@ -2115,7 +2312,8 @@ export const App: React.FC = () => {
           commandPaletteOpen ||
           profilePickerOpen ||
           pinDialogOpen ||
-          quickCleanKind !== null
+          quickCleanKind !== null ||
+          isFileDragActive
       )}
       onStop={() => {
         activeMediaRef.current = null;
@@ -2139,6 +2337,7 @@ export const App: React.FC = () => {
       }
       channelsForDrawer={liveChannels}
       onSelectChannel={(ch) => void handlePlayChannel(ch)}
+      activeChannelEpg={activeChannelEpg}
       drawerOpen={channelDrawerOpen}
       onToggleDrawer={(force) =>
         setChannelDrawerOpen((prev) => (typeof force === 'boolean' ? force : !prev))
@@ -2169,6 +2368,7 @@ export const App: React.FC = () => {
       }}
       playbackEndedNonce={playbackEndedState.nonce}
       playbackEndedMediaId={playbackEndedState.mediaId}
+      externalDroppedSubtitle={externalDroppedSubtitle}
       compact={epgGridOpen}
       miniMode={showFloatingMiniPlayer}
     />,
@@ -2503,7 +2703,9 @@ export const App: React.FC = () => {
                     }}
                     className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 cursor-pointer"
                   >
-                    ← Back to DVR &amp; Offline Downloads
+                    {activeMedia?.id?.startsWith('local_')
+                      ? '← Exit Local Player'
+                      : '← Back to DVR & Offline Downloads'}
                   </button>
                 </div>
                 <div className="flex-1 min-h-0 flex">
@@ -2706,6 +2908,14 @@ export const App: React.FC = () => {
             liveItems={liveChannels}
             vodItems={vodItems}
             seriesItems={seriesItems}
+            nowNextByChannel={nowNextByChannel}
+            epgOffsetHours={activeProfile?.epgOffsetHours || 0}
+            epgFuzzyEnabled={settings.epgFuzzyEnabled}
+            clockFormat={settings.clockFormat}
+            reminderSlotIds={reminderSlotIdSet}
+            scheduledDvrSlotIds={scheduledDvrSlotIdSet}
+            onToggleReminder={handleToggleProgramReminder}
+            onToggleScheduledDvr={handleToggleProgramScheduledDvr}
             t={t}
             onSelectMedia={(item) => {
               const go = () => {
@@ -2787,17 +2997,52 @@ export const App: React.FC = () => {
             onReloadEpg={async (urls) => {
               const bridge = getDesktopBridge();
               if (!bridge) return;
-              const summary = await bridge.epg.loadXmltv({ urls, profileId: activeProfileId });
-              await refreshMappingsAndNowNext(
-                activeProfileId,
-                liveChannels,
-                activeProfile?.epgOffsetHours || 0,
-                settings.epgFuzzyEnabled
-              );
-              showToast(
-                `EPG loaded: ${summary.channelCount} channels, ${summary.programCount} programmes.`
-              );
+              try {
+                const summary = await bridge.epg.loadXmltv({
+                  urls,
+                  profileId: activeProfileId,
+                  userAgent: activeProfile?.userAgent,
+                  referer: activeProfile?.httpReferer,
+                });
+                await refreshMappingsAndNowNext(
+                  activeProfileId,
+                  liveChannels,
+                  activeProfile?.epgOffsetHours || 0,
+                  settings.epgFuzzyEnabled
+                );
+                showToast(
+                  `EPG loaded: ${summary.channelCount} channels, ${summary.programCount} programmes.`
+                );
+              } catch (err) {
+                showToast(`EPG reload failed: ${err instanceof Error ? err.message : String(err)}`);
+              }
             }}
+            onLoadPortalEpg={
+              activeProfile && (activeProfile.type === 'xtream' || activeProfile.type === 'stalker')
+                ? async () => {
+                    const bridge = getDesktopBridge();
+                    if (!bridge?.epg?.loadPortalEpg) return;
+                    try {
+                      const summary = await bridge.epg.loadPortalEpg(activeProfile);
+                      await refreshMappingsAndNowNext(
+                        activeProfile.id,
+                        liveChannels,
+                        activeProfile.epgOffsetHours || 0,
+                        settings.epgFuzzyEnabled
+                      );
+                      showToast(
+                        summary.programCount > 0
+                          ? `Portal EPG loaded: ${summary.channelCount.toLocaleString()} channels, ${summary.programCount.toLocaleString()} programmes.`
+                          : 'Portal returned no EPG entries — add an XMLTV preset or URL below.'
+                      );
+                    } catch (err) {
+                      showToast(
+                        `Portal EPG failed: ${err instanceof Error ? err.message : String(err)}`
+                      );
+                    }
+                  }
+                : undefined
+            }
             onDeleteEpgMapping={async (channelKey) => {
               const bridge = getDesktopBridge();
               if (!bridge) return;
@@ -2920,7 +3165,10 @@ export const App: React.FC = () => {
           title={activeMedia.title}
           isLive={activeMedia.kind === 'live'}
           onExpand={() => {
-            if (activeMedia.kind === 'live') setActiveTab('live');
+            if (activeMedia.id.startsWith('local_') || activeMedia.offlineDownloadId) {
+              setActiveTab('downloads');
+              setOfflineTheaterOpen(true);
+            } else if (activeMedia.kind === 'live') setActiveTab('live');
             else if (activeMedia.kind === 'series') setActiveTab('series');
             else setActiveTab('vod');
           }}
@@ -2944,6 +3192,44 @@ export const App: React.FC = () => {
             active={showFloatingMiniPlayer}
           />
         </FloatingMiniPlayer>
+      )}
+
+      {/* Full-window Drag-and-Drop Local Video / Subtitle / Playlist Dropzone */}
+      {isFileDragActive && (
+        <div className="fixed inset-0 z-[95] bg-[#060913]/85 backdrop-blur-md flex items-center justify-center p-6 pointer-events-none">
+          <div
+            className="max-w-md w-full rounded-2xl border-2 border-dashed p-8 text-center shadow-2xl"
+            style={{
+              borderColor: 'var(--accent-light)',
+              background: 'rgba(15, 23, 42, 0.92)',
+            }}
+          >
+            <div
+              className="w-14 h-14 mx-auto rounded-2xl flex items-center justify-center mb-4"
+              style={{
+                background: 'var(--accent-surface)',
+                border: '1px solid var(--accent-border)',
+              }}
+            >
+              <Film className="w-7 h-7" style={{ color: 'var(--accent-light)' }} />
+            </div>
+            <h3 className="text-lg font-bold text-white">Drop to Play in VortixTV</h3>
+            <p className="text-xs text-slate-300 mt-1.5 leading-relaxed">
+              Play local videos with hardware MPV, 200% boost, live picture controls &amp; free online subtitles — or drop a subtitle onto the active player.
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-1.5 mt-4 text-[11px] font-mono">
+              <span className="px-2 py-0.5 rounded-full bg-white/10 text-cyan-300">
+                .mkv · .mp4 · .ts · .avi · .mov
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-white/10 text-emerald-300">
+                .srt · .vtt · .ass
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-white/10 text-amber-300">
+                .m3u · .m3u8
+              </span>
+            </div>
+          </div>
+        </div>
       )}
 
       <AppOverlays

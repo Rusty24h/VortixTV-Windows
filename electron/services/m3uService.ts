@@ -1130,6 +1130,7 @@ export class M3uService {
     url: string;
     userAgent?: string;
     referer?: string;
+    origin?: string;
   }): Promise<M3uParseResult> {
     const uaCandidates = opts.userAgent
       ? [sanitizeHeaderValue(opts.userAgent), ...M3U_UA_FALLBACKS]
@@ -1138,7 +1139,12 @@ export class M3uService {
     let lastErr: Error = new Error('Failed to fetch M3U playlist');
     for (const ua of uaCandidates) {
       try {
-        const { text, finalUrl } = await this.downloadWithRedirects(opts.url, ua, opts.referer);
+        const { text, finalUrl } = await this.downloadWithRedirects(
+          opts.url,
+          ua,
+          opts.referer,
+          opts.origin
+        );
         return parseM3uPlaylist(text, finalUrl);
       } catch (err) {
         lastErr = err as Error;
@@ -1150,7 +1156,8 @@ export class M3uService {
   private async downloadWithRedirects(
     initialUrl: string,
     userAgent: string,
-    referer?: string
+    referer?: string,
+    origin?: string
   ): Promise<{ text: string; finalUrl: string }> {
     let currentUrl = initialUrl;
     let currentHeaders = sanitizeHeaders({
@@ -1158,6 +1165,7 @@ export class M3uService {
       Accept: '*/*',
       'Accept-Encoding': 'gzip, deflate, br',
       ...(referer ? { Referer: referer } : {}),
+      ...(origin ? { Origin: origin } : {}),
     });
     let redirectsUsed = 0;
 

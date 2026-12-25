@@ -40,6 +40,7 @@ import {
 interface SystemTabProps {
   settings: AppSettings;
   activeProfileId: string;
+  appVersion?: string;
   effectiveUpdaterStatus: AutoUpdateStatus | null;
   liveCategories: CatalogCategory[];
   liveChannels: CatalogItem[];
@@ -54,6 +55,7 @@ interface SystemTabProps {
 export const SystemTab: React.FC<SystemTabProps> = ({
   settings,
   activeProfileId,
+  appVersion,
   effectiveUpdaterStatus,
   liveCategories,
   liveChannels,
@@ -143,7 +145,7 @@ export const SystemTab: React.FC<SystemTabProps> = ({
               </p>
             </div>
             <span className="px-2.5 py-1 rounded-full text-[11px] font-mono bg-white/10 text-slate-200 shrink-0">
-              v{effectiveUpdaterStatus?.currentVersion || '1.2.1'}
+              v{effectiveUpdaterStatus?.currentVersion || appVersion || '1.3.2'}
             </span>
           </div>
 

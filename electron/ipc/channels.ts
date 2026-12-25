@@ -26,6 +26,7 @@ export const IPC_CHANNELS = {
   PLAYBACK_GET_PROGRESS: 'playback:get-progress',
   PLAYBACK_SAVE_PROGRESS: 'playback:save-progress',
   PLAYBACK_LIST_PROGRESS: 'playback:list-progress',
+  PLAYBACK_OPEN_LOCAL_VIDEO: 'playback:open-local-video',
 
   // External Players (MPV & VLC) & Embedded In-Window Native MPV
   PLAYERS_DETECT: 'players:detect',
@@ -75,9 +76,11 @@ export const IPC_CHANNELS = {
 
   // XMLTV / EPG & Mappings
   EPG_LOAD_XMLTV: 'epg:load-xmltv',
+  EPG_LOAD_PORTAL: 'epg:load-portal',
   EPG_LOAD_CACHED: 'epg:load-cached',
   EPG_GET_NOW_NEXT: 'epg:get-now-next',
   EPG_GET_PROGRAMS: 'epg:get-programs',
+  EPG_SEARCH_PROGRAMS: 'epg:search-programs',
   EPG_GET_MAPPINGS: 'epg:get-mappings',
   EPG_SET_MAPPING: 'epg:set-mapping',
   EPG_DELETE_MAPPING: 'epg:delete-mapping',
@@ -150,6 +153,7 @@ export const IPC_CHANNELS = {
 
   // External & Online Subtitles (Local SRT/VTT + OpenSubtitles)
   SUBTITLES_OPEN_LOCAL_FILE: 'subtitles:open-local-file',
+  SUBTITLES_LOAD_LOCAL_PATH: 'subtitles:load-local-path',
   SUBTITLES_SEARCH_ONLINE: 'subtitles:search-online',
   SUBTITLES_DOWNLOAD_ONLINE: 'subtitles:download-online',
   SUBTITLES_APPLY_EMBEDDED_MPV: 'subtitles:apply-embedded-mpv',

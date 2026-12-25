@@ -143,6 +143,7 @@ export function buildMpvArgs(opts: {
   const args: string[] = [
     `--input-ipc-server=${opts.pipePath}`,
     '--force-window=yes',
+    '--volume-max=200',
     '--ytdl=no',
     '--hwdec=auto-safe',
   ];
@@ -627,7 +628,7 @@ export class MpvPlayerController {
         await this.sendCommand(session.sessionId, [
           'set_property',
           'volume',
-          Math.max(0, Math.min(100, command.volume)),
+          Math.max(0, Math.min(200, command.volume)),
         ]);
         return true;
       case 'setAudioTrack':

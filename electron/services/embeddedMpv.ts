@@ -75,6 +75,7 @@ export function buildEmbeddedMpvArgs(opts: { pipePath: string }): string[] {
     '--gpu-context=d3d11',
     '--hwdec=auto-safe',
     '--force-window=yes',
+    '--volume-max=200',
     '--cache=yes',
     '--demuxer-max-bytes=96MiB',
     '--demuxer-max-back-bytes=32MiB',
@@ -138,6 +139,7 @@ function createInitialState(): EmbeddedMpvStateEvent {
     height: 0,
     fps: 0,
     bitrateKbps: 0,
+    bufferedSec: 0,
     droppedFrames: 0,
     videoCodec: '',
     audioCodec: '',
@@ -677,6 +679,7 @@ export class EmbeddedMpvController {
         'audio-codec-name',
         'estimated-vf-fps',
         'video-bitrate',
+        'demuxer-cache-duration',
         'frame-drop-count',
         'speed',
         'focused',
@@ -698,6 +701,12 @@ export class EmbeddedMpvController {
         ['Shift+RIGHT', 'Shift+ArrowRight'],
         ['UP', 'ArrowUp'],
         ['DOWN', 'ArrowDown'],
+        ['PGUP', 'PageUp'],
+        ['PGDWN', 'PageDown'],
+        ['i', 'i'],
+        ['I', 'i'],
+        ['l', 'l'],
+        ['L', 'l'],
         ['f', 'f'],
         ['F', 'f'],
         ['a', 'a'],
@@ -765,7 +774,7 @@ export class EmbeddedMpvController {
       }
 
       if (typeof req.volume === 'number') {
-        await this.sendCommand(['set_property', 'volume', Math.max(0, Math.min(100, req.volume))]);
+        await this.sendCommand(['set_property', 'volume', Math.max(0, Math.min(200, req.volume))]);
       }
       if (req.title) {
         await this.sendCommand(['set_property', 'force-media-title', req.title]);
@@ -919,12 +928,12 @@ export class EmbeddedMpvController {
           ]);
           return true;
         case 'setVolume': {
-          const vol = Math.max(0, Math.min(100, Math.round(command.volume)));
+          const vol = Math.max(0, Math.min(200, Math.round(command.volume)));
           await this.sendCommand(['set_property', 'volume', vol]);
           if (command.showOsd) {
             this.sendRaw([
               'show-text',
-              vol === 0 ? 'Muted (0%)' : `Volume: ${vol}%`,
+              vol === 0 ? 'Muted (0%)' : vol > 100 ? `Boost: ${vol}%` : `Volume: ${vol}%`,
               1100,
             ]);
           }
@@ -1290,6 +1299,13 @@ export class EmbeddedMpvController {
         changed = true;
       } else if (name === 'video-bitrate' && typeof data === 'number' && Number.isFinite(data)) {
         this.state.bitrateKbps = Math.round(data / 1000);
+        changed = true;
+      } else if (
+        name === 'demuxer-cache-duration' &&
+        typeof data === 'number' &&
+        Number.isFinite(data)
+      ) {
+        this.state.bufferedSec = Math.max(0, Math.round(data * 10) / 10);
         changed = true;
       } else if (name === 'frame-drop-count' && typeof data === 'number') {
         this.state.droppedFrames = data;

@@ -1,0 +1,29 @@
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release
+    authors:
+      - dependabot
+  categories:
+    - title: 🚀 New Features
+      labels:
+        - enhancement
+        - feature
+    - title: 🎬 Playback & Stability
+      labels:
+        - playback
+        - mpv
+        - drm
+        - epg
+    - title: 🐛 Bug Fixes
+      labels:
+        - bug
+        - fix
+    - title: 🛠️ Maintenance & CI
+      labels:
+        - chore
+        - ci
+        - documentation
+    - title: ✨ Other Changes
+      labels:
+        - '*'

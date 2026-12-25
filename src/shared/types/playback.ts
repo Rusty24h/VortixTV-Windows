@@ -220,6 +220,7 @@ export interface EmbeddedMpvStateEvent {
   height: number;
   fps: number;
   bitrateKbps: number;
+  bufferedSec?: number;
   droppedFrames: number;
   videoCodec: string;
   audioCodec: string;

@@ -401,6 +401,7 @@ export class StalkerService {
         token: params.action === 'handshake' ? undefined : session.token,
         portal,
         referer: profile.httpReferer,
+        origin: profile.httpOrigin,
         userAgent: profile.userAgent,
         extraCookie,
       });
@@ -975,7 +976,7 @@ export class StalkerService {
     const js = (await this.portalRequest(
       profile,
       { type: 'itv', action: 'get_epg_info', period: periodHours },
-      { timeoutMs: 15000 }
+      { timeoutMs: 25000 }
     )) as { data?: Record<string, Array<Record<string, unknown>>> } | null;
 
     const map: Record<string, EpgProgram[]> = {};

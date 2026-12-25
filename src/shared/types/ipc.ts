@@ -176,11 +176,33 @@ export interface EpgNowNextEntry {
   next?: EpgProgram;
 }
 
+export interface EpgProgramSearchHit {
+  epgChannelId: string;
+  channelId?: string;
+  channelKey?: string;
+  channelName: string;
+  icon?: string;
+  channelItem?: CatalogItem;
+  program: EpgProgram;
+  isLiveNow: boolean;
+}
+
+export interface LocalVideoOpenResult {
+  id: string;
+  title: string;
+  fileName: string;
+  ext: string;
+  playUrl: string;
+  preferEmbeddedMpv: boolean;
+  sidecarSub?: { fileName: string; text: string; encoding: string } | null;
+}
+
 export interface VortixDesktopApi {
   app: {
     getVersion(): Promise<string>;
     getUserDataPath(): Promise<string>;
     onOpenPlaylistFile(callback: (filePath: string) => void): () => void;
+    getPathForFile(file: File): string;
     openExternal(url: string): Promise<boolean>;
     notify(req: { title: string; body: string }): Promise<boolean>;
   };
@@ -206,6 +228,7 @@ export interface VortixDesktopApi {
       record: Omit<PlaybackProgressRecord, 'updatedAt'>
     ): Promise<PlaybackProgressRecord>;
     listProgress(): Promise<PlaybackProgressRecord[]>;
+    openLocalVideo(filePath: string): Promise<LocalVideoOpenResult>;
   };
   detectPlayers(): Promise<DetectedPlayersResult>;
   browsePlayerExe(player: ExternalPlayerKind): Promise<string | null>;
@@ -282,6 +305,7 @@ export interface VortixDesktopApi {
       filePath?: string;
       userAgent?: string;
       referer?: string;
+      origin?: string;
       profileId?: string;
       indexAfterParse?: boolean;
     }): Promise<M3uParseResult>;
@@ -290,6 +314,7 @@ export interface VortixDesktopApi {
   };
   epg: {
     loadXmltv(req: XmltvLoadRequest): Promise<XmltvLoadSummary>;
+    loadPortalEpg(profile: PortalProfile): Promise<XmltvLoadSummary>;
     loadCached(profileId: string): Promise<XmltvLoadSummary | null>;
     getNowNext(req: {
       profileId?: string;
@@ -308,6 +333,21 @@ export interface VortixDesktopApi {
       toSec: number;
       offsetHours?: number;
     }): Promise<EpgProgram[]>;
+    searchPrograms(req: {
+      query: string;
+      profileId?: string;
+      channels?: Array<{
+        id: string;
+        channelKey: string;
+        epgChannelId?: string;
+        tvgName?: string;
+        name: string;
+      }>;
+      offsetHours?: number;
+      fuzzy?: boolean;
+      horizonHours?: number;
+      limit?: number;
+    }): Promise<EpgProgramSearchHit[]>;
     getMappings(profileId?: string): Promise<EpgChannelMapping[]>;
     setMapping(mapping: Omit<EpgChannelMapping, 'updatedAt'>): Promise<EpgChannelMapping>;
     deleteMapping(channelKey: string, profileId?: string): Promise<boolean>;
@@ -325,7 +365,9 @@ export interface VortixDesktopApi {
     clear(profileId: string, kind?: CatalogKind): Promise<void>;
   };
   sync: {
-    exportVtxCode(payload?: Partial<VortixBackupPayload>): Promise<string>;
+    exportVtxCode(
+      payload?: Partial<VortixBackupPayload> & { compactQr?: boolean }
+    ): Promise<string>;
     importVtxCode(code: string): Promise<VtxSyncImportResult>;
   };
   profiles: {
@@ -453,6 +495,9 @@ export interface VortixDesktopApi {
   };
   subtitles: {
     openLocalFile(): Promise<{ fileName: string; text: string; encoding: string } | null>;
+    loadLocalPath(
+      filePath: string
+    ): Promise<{ fileName: string; text: string; encoding: string }>;
     searchOnline(req: {
       query: string;
       language?: string;

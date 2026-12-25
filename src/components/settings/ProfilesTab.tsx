@@ -26,8 +26,26 @@ export interface ProfileFormState {
   xtreamPass: string;
   m3uUrl: string;
   epgUrlInput: string;
+  userAgentInput: string;
+  httpRefererInput: string;
+  httpOriginInput: string;
   avatarIdxInput: number;
 }
+
+const USER_AGENT_PRESETS: Array<{ label: string; value: string }> = [
+  { label: 'Default', value: '' },
+  { label: 'VLC', value: 'VLC/3.0.20 LibVLC/3.0.20' },
+  {
+    label: 'Chrome',
+    value:
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  },
+  {
+    label: 'MAG STB',
+    value:
+      'Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 4 rev: 2721 Mobile Safari/533.3',
+  },
+];
 
 interface ProfilesTabProps {
   profiles: PortalProfile[];
@@ -128,6 +146,11 @@ export const ProfilesTab: React.FC<ProfilesTabProps> = ({
                 <div className="text-[11px] text-slate-400 truncate mt-0.5">
                   {prof.type.toUpperCase()} ·{' '}
                   {prof.portal || prof.xtreamUrl || prof.m3uUrl || 'Local file'}
+                  {(prof.userAgent || prof.httpReferer || prof.httpOrigin) && (
+                    <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-white/10 text-slate-300">
+                      Custom Headers
+                    </span>
+                  )}
                 </div>
               </button>
 
@@ -292,6 +315,64 @@ export const ProfilesTab: React.FC<ProfilesTabProps> = ({
           placeholder="Optional XMLTV EPG URL (.xml or .xml.gz)"
           className={`${INPUT_CLASS} w-full`}
         />
+
+        <details
+          open={Boolean(form.userAgentInput || form.httpRefererInput || form.httpOriginInput)}
+          className="rounded-xl bg-black/25 border border-white/10"
+        >
+          <summary className="px-3 py-2.5 text-xs font-semibold text-slate-200 cursor-pointer select-none flex items-center justify-between">
+            <span>Custom HTTP Headers (Optional)</span>
+            <span className="text-[11px] font-normal text-slate-400">
+              User-Agent · Referer · Origin
+            </span>
+          </summary>
+          <div className="px-3 pb-3 pt-1 space-y-2.5 border-t border-white/10">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] text-slate-400">User-Agent</label>
+                <div className="flex flex-wrap items-center gap-1">
+                  {USER_AGENT_PRESETS.map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => onPatchForm({ userAgentInput: preset.value })}
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-medium cursor-pointer transition-colors ${
+                        form.userAgentInput === preset.value
+                          ? 'bg-white/20 text-white'
+                          : 'bg-white/[0.06] text-slate-400 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <input
+                type="text"
+                value={form.userAgentInput}
+                onChange={(e) => onPatchForm({ userAgentInput: e.target.value })}
+                placeholder="Leave blank for automatic provider User-Agent"
+                className={`${INPUT_CLASS} w-full font-mono text-[11px]`}
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <input
+                type="url"
+                value={form.httpRefererInput}
+                onChange={(e) => onPatchForm({ httpRefererInput: e.target.value })}
+                placeholder="Referer (e.g. https://player.example.com/)"
+                className={`${INPUT_CLASS} font-mono text-[11px]`}
+              />
+              <input
+                type="url"
+                value={form.httpOriginInput}
+                onChange={(e) => onPatchForm({ httpOriginInput: e.target.value })}
+                placeholder="Origin (e.g. https://player.example.com)"
+                className={`${INPUT_CLASS} font-mono text-[11px]`}
+              />
+            </div>
+          </div>
+        </details>
 
         <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-black/25 border border-white/10">
           <div className="flex items-center gap-3 min-w-0">

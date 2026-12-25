@@ -330,3 +330,154 @@ export function findSimilarCatalogItems(
   scored.sort((a, b) => b.score - a.score);
   return scored.slice(0, limit).map((s) => s.item);
 }
+
+/**
+ * Detects non-playable IPTV divider/banner entries (e.g. "##### 4K UHD #####", "=== SPORTS ===").
+ */
+export function isSeparatorChannelName(name?: string): boolean {
+  const s = String(name || '').trim();
+  if (!s) return true;
+  return /^(?:#{2,}|===+|---+|_{3,}|\*{3,}|[─━•·]{3,})/.test(s);
+}
+
+/**
+ * Resolves the next (+1) or previous (-1) playable channel in a live channel list with wrap-around,
+ * automatically skipping decorative IPTV separator banners ("##### ... #####").
+ */
+export function resolveAdjacentChannel(
+  channels: CatalogItem[],
+  currentId: string,
+  delta: 1 | -1
+): CatalogItem | null {
+  if (!channels.length) return null;
+  const idx = channels.findIndex((c) => c.id === currentId);
+  if (idx < 0) {
+    const ordered = delta > 0 ? channels : channels.slice().reverse();
+    return ordered.find((c) => !isSeparatorChannelName(c.name)) || ordered[0] || null;
+  }
+  if (channels.length === 1) return null;
+  for (let step = 1; step < channels.length; step++) {
+    const nextIdx = (idx + delta * step + channels.length) % channels.length;
+    const cand = channels[nextIdx];
+    if (cand && !isSeparatorChannelName(cand.name)) {
+      return cand;
+    }
+  }
+  const fallbackIdx = (idx + delta + channels.length) % channels.length;
+  return channels[fallbackIdx] || null;
+}
+
+/**
+ * Computes clamped [0..100] playback progress percentage for an EPG program window.
+ */
+export function computeProgramProgressPct(
+  nowSec: number,
+  startSec: number,
+  stopSec: number
+): number {
+  if (!Number.isFinite(nowSec) || !Number.isFinite(startSec) || !Number.isFinite(stopSec)) {
+    return 0;
+  }
+  const dur = stopSec - startSec;
+  if (dur <= 0) return 0;
+  return Math.max(0, Math.min(100, Math.round(((nowSec - startSec) / dur) * 100)));
+}
+
+export const MAX_VOLUME_BOOST_PCT = 200;
+const CHANNEL_VOLUME_KEY = 'vtx_channel_volume_v1';
+const MAX_STORED_CHANNEL_VOLUMES = 500;
+
+/**
+ * Returns the user's saved volume (0..200%) for a specific channel or media ID, or null if none saved.
+ */
+export function getChannelVolume(channelKey?: string): number | null {
+  if (!channelKey) return null;
+  const map = readJsonStorage<Record<string, number>>(CHANNEL_VOLUME_KEY, {});
+  const val = map[channelKey];
+  if (typeof val === 'number' && Number.isFinite(val) && val >= 0 && val <= MAX_VOLUME_BOOST_PCT) {
+    return Math.round(val);
+  }
+  return null;
+}
+
+/**
+ * Persists a per-channel/media volume override (0..200%) in localStorage with bounded size.
+ */
+export function saveChannelVolume(channelKey: string, volume: number): number {
+  const clamped = Math.max(0, Math.min(MAX_VOLUME_BOOST_PCT, Math.round(volume)));
+  if (!channelKey) return clamped;
+  const map = readJsonStorage<Record<string, number>>(CHANNEL_VOLUME_KEY, {});
+  // Re-insert at the end so oldest entries get evicted cleanly when exceeding the cap
+  if (Object.prototype.hasOwnProperty.call(map, channelKey)) {
+    delete map[channelKey];
+  }
+  map[channelKey] = clamped;
+  const keys = Object.keys(map);
+  if (keys.length > MAX_STORED_CHANNEL_VOLUMES) {
+    for (const staleKey of keys.slice(0, keys.length - MAX_STORED_CHANNEL_VOLUMES)) {
+      delete map[staleKey];
+    }
+  }
+  writeJsonStorage(CHANNEL_VOLUME_KEY, map);
+  return clamped;
+}
+
+export const LOCAL_VIDEO_EXTENSIONS = [
+  '.mp4',
+  '.mkv',
+  '.m4v',
+  '.mov',
+  '.webm',
+  '.ts',
+  '.m2ts',
+  '.avi',
+  '.flv',
+  '.wmv',
+  '.mpg',
+  '.mpeg',
+  '.ogv',
+] as const;
+
+export const LOCAL_SUBTITLE_EXTENSIONS = ['.srt', '.vtt', '.ass', '.ssa', '.sub'] as const;
+export const LOCAL_PLAYLIST_EXTENSIONS = ['.m3u', '.m3u8'] as const;
+
+const EMBEDDED_MPV_PREFERRED_EXTS = new Set([
+  '.mkv',
+  '.avi',
+  '.wmv',
+  '.flv',
+  '.ts',
+  '.m2ts',
+  '.mpg',
+  '.mpeg',
+]);
+
+export interface DroppedFileClassification {
+  kind: 'video' | 'subtitle' | 'playlist' | 'unsupported';
+  ext: string;
+  preferEmbeddedMpv: boolean;
+}
+
+/**
+ * Classifies a local file path dropped onto VortixTV by extension.
+ */
+export function classifyDroppedFile(fileNameOrPath: string): DroppedFileClassification {
+  const clean = String(fileNameOrPath || '').trim();
+  const base = clean.split(/[\\/]/).pop() || clean;
+  const dotIdx = base.lastIndexOf('.');
+  const ext = dotIdx > 0 ? base.slice(dotIdx).toLowerCase() : '';
+  if ((LOCAL_VIDEO_EXTENSIONS as readonly string[]).includes(ext)) {
+    return {
+      kind: 'video',
+      ext,
+      preferEmbeddedMpv: EMBEDDED_MPV_PREFERRED_EXTS.has(ext),
+    };
+  }
+  if ((LOCAL_SUBTITLE_EXTENSIONS as readonly string[]).includes(ext)) {
+    return { kind: 'subtitle', ext, preferEmbeddedMpv: false };
+  }
+  if ((LOCAL_PLAYLIST_EXTENSIONS as readonly string[]).includes(ext)) {
+    return { kind: 'playlist', ext, preferEmbeddedMpv: false };
+  }
+  return { kind: 'unsupported', ext, preferEmbeddedMpv: false };
+}

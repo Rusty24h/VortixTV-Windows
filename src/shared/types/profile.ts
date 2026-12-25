@@ -17,6 +17,7 @@ export interface PortalProfile {
   epgOffsetHours?: number;
   userAgent?: string;
   httpReferer?: string;
+  httpOrigin?: string;
   avatarIdx?: number;
 }
 
@@ -143,6 +144,7 @@ export interface AppSettings {
   openSubtitlesAutoFetch?: boolean;
   hideEmptyCategories?: boolean;
   hideAdultCategories?: boolean;
+  hideDividerChannels?: boolean;
   dedupChannelsEnabled?: boolean;
   mergedLivePlaylists?: boolean;
   timeshiftEnabled?: boolean;

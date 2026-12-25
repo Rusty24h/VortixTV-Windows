@@ -351,13 +351,15 @@ export function normalizeBrowserClearKeyResponse(rawText: string): string | null
 export interface TerminalStreamErrorInfo {
   terminal: boolean;
   httpStatus?: number;
-  kind?: 'geo-blocked' | 'offline' | 'bad-request';
+  kind?: 'geo-blocked' | 'offline' | 'bad-request' | 'connection-limit' | 'account-expired' | 'rate-limited';
+  skipFormatFallback?: boolean;
   userMessage: string;
 }
 
 /**
- * Classifies non-recoverable HTTP stream errors (403/451 geo-block, 404/410 offline, 400 expired)
- * so VortixTV fails fast with a clear message instead of burning 3 reconnect retries.
+ * Classifies non-recoverable HTTP stream errors (403/451 geo-block, 404/410 offline, 400 expired,
+ * 458 portal connection limit, 456 account inactive, 429 rate-limited) so VortixTV fails fast with
+ * a clear message instead of burning 3 reconnect retries.
  * Intentionally leaves 401 (Stalker token refresh) and 5xx/timeouts retryable.
  */
 export function classifyTerminalHttpError(
@@ -366,10 +368,40 @@ export function classifyTerminalHttpError(
 ): TerminalStreamErrorInfo {
   let status = typeof httpStatus === 'number' && httpStatus > 0 ? Math.round(httpStatus) : 0;
   if (!status && rawMessage) {
-    const m = String(rawMessage).match(/\b(?:HTTP|status|code)[\s:=]*(400|403|404|410|451)\b/i);
+    const m = String(rawMessage).match(
+      /\b(?:HTTP|status|code)[\s:=]*(400|403|404|410|429|451|456|458)\b/i
+    );
     if (m) status = Number(m[1]);
   }
 
+  if (status === 458) {
+    return {
+      terminal: true,
+      httpStatus: 458,
+      kind: 'connection-limit',
+      skipFormatFallback: true,
+      userMessage:
+        'Connection limit reached or session rejected by portal (HTTP 458). Close other active streams on this account and retry.',
+    };
+  }
+  if (status === 456) {
+    return {
+      terminal: true,
+      httpStatus: 456,
+      kind: 'account-expired',
+      skipFormatFallback: true,
+      userMessage: 'Portal account expired or inactive (HTTP 456).',
+    };
+  }
+  if (status === 429) {
+    return {
+      terminal: true,
+      httpStatus: 429,
+      kind: 'rate-limited',
+      skipFormatFallback: true,
+      userMessage: 'Rate-limited by portal (HTTP 429) — wait a few seconds before tuning again.',
+    };
+  }
   if (status === 403 || status === 451) {
     return {
       terminal: true,
@@ -479,8 +511,18 @@ export interface PlayerControllerCallbacks {
 export interface PlayerControllerOptions {
   desktopBridge?: Pick<
     VortixDesktopApi,
-    'detectPlayers' | 'browsePlayerExe' | 'launchExternal' | 'controlExternal' | 'onPlaybackState' | 'playback'
+    'detectPlayers' | 'browsePlayerExe' | 'launchExternal' | 'controlExternal' | 'onPlaybackState'
   > & {
+    playback: Pick<
+      VortixDesktopApi['playback'],
+      | 'setKeepAwake'
+      | 'getProxyInfo'
+      | 'buildProxyUrl'
+      | 'abortStreams'
+      | 'getProgress'
+      | 'saveProgress'
+      | 'listProgress'
+    >;
     embeddedMpv?: VortixDesktopApi['embeddedMpv'];
   };
   callbacks?: PlayerControllerCallbacks;
@@ -609,9 +651,12 @@ export class PlayerController {
     this.videoEl = video;
     if (video) {
       registerDolbyVideoElement(video);
+      video.volume = this.currentMuted ? 0 : Math.min(1, this.currentVolume / 100);
       applyVideoAudioEffects(video, {
         nightMode: this.audioNightMode,
         delayMs: this.audioDelayMs,
+        volumeGain:
+          !this.currentMuted && this.currentVolume > 100 ? this.currentVolume / 100 : 1,
       });
     }
   }
@@ -657,6 +702,8 @@ export class PlayerController {
       applyVideoAudioEffects(this.videoEl, {
         nightMode: this.audioNightMode,
         delayMs: this.audioDelayMs,
+        volumeGain:
+          !this.currentMuted && this.currentVolume > 100 ? this.currentVolume / 100 : 1,
       });
       if (this.activeEngine === 'mpv-embedded') {
         if (typeof prefs.audioNightMode === 'boolean') {
@@ -762,7 +809,7 @@ export class PlayerController {
   private async tryLiveFallbackOrReconnect(
     failedEngine: ActivePlayerEngine,
     reason: string,
-    opts?: { skipReconnect?: boolean }
+    opts?: { skipReconnect?: boolean; skipFormatFallback?: boolean }
   ): Promise<boolean> {
     const sourceSnapshot = this.currentSource;
     const isEmbeddedMpv = failedEngine === 'mpv-embedded';
@@ -771,6 +818,12 @@ export class PlayerController {
       return false;
     }
     this.clearLiveWatchdog();
+
+    // Portal-level account/rate-limit errors (458/456/429) should stop immediately instead of
+    // hammering the same portal with alternate formats or backup links.
+    if (opts?.skipFormatFallback && opts?.skipReconnect) {
+      return false;
+    }
 
     // 0. If the channel has explicit multi-link backup streams (cmds[]), try the next link immediately on startup failure
     if (
@@ -997,6 +1050,13 @@ export class PlayerController {
     const engine = selectWebEngine(source);
     this.activeEngine = engine;
     this.telemetry.engine = engine;
+    this.videoEl.volume = this.currentMuted ? 0 : Math.min(1, this.currentVolume / 100);
+    applyVideoAudioEffects(this.videoEl, {
+      nightMode: this.audioNightMode,
+      delayMs: this.audioDelayMs,
+      volumeGain:
+        !this.currentMuted && this.currentVolume > 100 ? this.currentVolume / 100 : 1,
+    });
     if (source.isLive) {
       this.videoEl.playbackRate = 1;
       this.telemetry.playbackRate = 1;
@@ -1333,10 +1393,11 @@ export class PlayerController {
     return this.telemetry.positionSec;
   }
 
-  public async setVolume(volume0To100: number, opts?: { showOsd?: boolean }): Promise<void> {
-    const clamped = Math.max(0, Math.min(100, volume0To100));
+  public async setVolume(volume0To200: number, opts?: { showOsd?: boolean }): Promise<void> {
+    const clamped = Math.max(0, Math.min(200, Math.round(volume0To200)));
     this.currentVolume = clamped;
     this.currentMuted = clamped === 0;
+    const gain = clamped > 100 ? clamped / 100 : 1;
     if (this.activeEngine === 'mpv-embedded') {
       await this.bridge?.embeddedMpv?.control({
         action: 'setVolume',
@@ -1350,7 +1411,12 @@ export class PlayerController {
       return;
     }
     if (this.videoEl) {
-      this.videoEl.volume = clamped / 100;
+      this.videoEl.volume = Math.min(1, clamped / 100);
+      applyVideoAudioEffects(this.videoEl, {
+        nightMode: this.audioNightMode,
+        delayMs: this.audioDelayMs,
+        volumeGain: gain,
+      });
     }
   }
 
@@ -1518,6 +1584,7 @@ export class PlayerController {
           if (source.isLive) {
             void this.tryLiveFallbackOrReconnect('hls', terminalInfo.userMessage, {
               skipReconnect: true,
+              skipFormatFallback: terminalInfo.skipFormatFallback,
             }).then((handled) => {
               if (!handled) {
                 this.callbacks.onError?.({
@@ -1695,6 +1762,7 @@ export class PlayerController {
             if (source.isLive) {
               void this.tryLiveFallbackOrReconnect('mpegts', terminalInfo.userMessage, {
                 skipReconnect: true,
+                skipFormatFallback: terminalInfo.skipFormatFallback,
               }).then((handled) => {
                 if (!handled) {
                   this.callbacks.onError?.({
@@ -2146,6 +2214,9 @@ export class PlayerController {
     );
     this.telemetry.fps = evt.fps || this.telemetry.fps;
     this.telemetry.bitrateKbps = evt.bitrateKbps || this.telemetry.bitrateKbps;
+    if (typeof evt.bufferedSec === 'number' && Number.isFinite(evt.bufferedSec)) {
+      this.telemetry.bufferedSec = Math.max(0, Math.round(evt.bufferedSec * 10) / 10);
+    }
     this.telemetry.droppedFrames = evt.droppedFrames || 0;
     this.telemetry.videoCodec = evt.videoCodec || this.telemetry.videoCodec;
     this.telemetry.audioCodec = evt.audioCodec || this.telemetry.audioCodec;

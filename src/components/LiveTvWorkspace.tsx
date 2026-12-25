@@ -46,6 +46,7 @@ import {
   isItemLocked,
   type ActivePlaybackMedia,
 } from '../core/desktopBridge';
+import { isSeparatorChannelName } from '../core/cinemaHelpers';
 import { buildProgramSlotKey } from '../core/epgScheduler';
 import { ChannelEditorModal } from './ChannelEditorModal';
 
@@ -361,6 +362,9 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
     }
 
     base = applyChannelOverridesToList(base, channelOverrides);
+    if (settings.hideDividerChannels) {
+      base = base.filter((c) => !isSeparatorChannelName(c.name));
+    }
     if (settings.dedupChannelsEnabled) {
       base = deduplicateQualityChannels(base);
     }

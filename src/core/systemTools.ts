@@ -64,6 +64,15 @@ export function getPreferredClockFormat(): ClockFormatKind {
   return cachedClockFormat;
 }
 
+export function formatClockTime(date: Date, fmt?: ClockFormatKind): string {
+  const mode = fmt || getPreferredClockFormat();
+  return date.toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: mode === '12h',
+  });
+}
+
 export function isBackupOverdue(settings: AppSettings, nowMs = Date.now()): boolean {
   const days = settings.backupReminderDays ?? 30;
   if (days <= 0) return false;

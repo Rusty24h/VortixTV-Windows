@@ -407,7 +407,7 @@ class XmltvMatcherIndex {
   }
 
   public match(
-    input: { epgChannelId?: string; tvgName?: string; name: string },
+    input: { channelKey?: string; epgChannelId?: string; tvgName?: string; name: string },
     manualEpgChannelId?: string,
     fuzzyEnabled = true
   ): EpgMatchResult {
@@ -430,7 +430,9 @@ class XmltvMatcherIndex {
       return withIcon(exactManual, 'manual', 1);
     }
 
-    const idCandidates = [input.epgChannelId, input.tvgName].filter(Boolean) as string[];
+    const idCandidates = [input.epgChannelId, input.tvgName, input.channelKey].filter(
+      Boolean
+    ) as string[];
     for (const cand of idCandidates) {
       const exact = this.exactIdMap.get(cand);
       if (exact) return withIcon(exact, 'exact', 1);
@@ -557,6 +559,50 @@ function pruneExpiredPrograms(catalog: XmltvCatalog, nowSec = Math.floor(Date.no
   };
 }
 
+/**
+ * Converts a portal EPG program map (such as Stalker get_epg_info keyed by channel ID)
+ * into a standard XmltvCatalog so Now/Next, 2D Grid, Zapping OSD, and Ctrl+K Guide search
+ * all work identically across M3U, Xtream, and Stalker portals.
+ */
+export function buildCatalogFromProgramMap(
+  programsByChannel: Record<string, EpgProgram[]>,
+  sourceUrl: string,
+  nowSec = Math.floor(Date.now() / 1000)
+): XmltvCatalog {
+  const minSec = nowSec - 6 * 3600;
+  const maxSec = nowSec + 48 * 3600;
+  const channelsById: Record<string, EpgChannelMeta> = {};
+  const cleanPrograms: Record<string, EpgProgram[]> = {};
+
+  for (const [chId, rawList] of Object.entries(programsByChannel || {})) {
+    if (!chId || !Array.isArray(rawList) || rawList.length === 0) continue;
+    const valid = rawList
+      .filter((p) => {
+        if (!p || !p.title || !p.startSec) return false;
+        const stop = p.stopSec > p.startSec ? p.stopSec : p.startSec + 1800;
+        return stop >= minSec && p.startSec <= maxSec;
+      })
+      .map((p) => ({
+        ...p,
+        channelId: p.channelId || chId,
+        stopSec: p.stopSec > p.startSec ? p.stopSec : p.startSec + 1800,
+      }))
+      .sort((a, b) => a.startSec - b.startSec)
+      .slice(0, 64);
+
+    if (valid.length === 0) continue;
+    channelsById[chId] = { id: chId, displayNames: [chId] };
+    cleanPrograms[chId] = valid;
+  }
+
+  return {
+    channelsById,
+    programsByChannel: cleanPrograms,
+    sourceUrls: [sourceUrl],
+    fetchedAt: Date.now(),
+  };
+}
+
 export class XmltvService {
   private readonly allowLoopbackUpstream: boolean;
   private readonly cacheDir?: string;
@@ -622,6 +668,24 @@ export class XmltvService {
 
   public getCatalog(): XmltvCatalog | null {
     return this.activeCatalog;
+  }
+
+  public ingestPortalPrograms(
+    profileId: string,
+    programsByChannel: Record<string, EpgProgram[]>,
+    sourceLabel: string,
+    extraCatalog?: XmltvCatalog | null
+  ): XmltvCatalog {
+    const portalCat = buildCatalogFromProgramMap(programsByChannel, sourceLabel);
+    const finalCat =
+      extraCatalog && Object.keys(extraCatalog.programsByChannel).length > 0
+        ? mergeXmltvCatalogs([portalCat, extraCatalog])
+        : portalCat;
+    this.setCatalog(finalCat);
+    if (profileId && Object.keys(finalCat.programsByChannel).length > 0) {
+      void this.saveToDiskCache(profileId, finalCat);
+    }
+    return finalCat;
   }
 
   public async loadFromFile(
@@ -717,7 +781,7 @@ export class XmltvService {
             servername: safeTarget.hostname,
             headers: { ...currentHeaders, Host: safeTarget.url.host },
             rejectUnauthorized: false,
-            timeout: 30000,
+            timeout: 45000,
           },
           resolve
         );
@@ -823,5 +887,127 @@ export class XmltvService {
       });
     }
     return out;
+  }
+
+  public async searchPrograms(req: {
+    query: string;
+    profileId?: string;
+    channels?: Array<{
+      id: string;
+      channelKey: string;
+      epgChannelId?: string;
+      tvgName?: string;
+      name: string;
+    }>;
+    offsetHours?: number;
+    fuzzy?: boolean;
+    nowSec?: number;
+    horizonHours?: number;
+    limit?: number;
+  }): Promise<
+    Array<{
+      epgChannelId: string;
+      channelId?: string;
+      channelKey?: string;
+      channelName: string;
+      icon?: string;
+      program: EpgProgram;
+      isLiveNow: boolean;
+    }>
+  > {
+    const q = String(req.query || '').trim().toLowerCase();
+    if (!this.activeCatalog) return [];
+    const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+    const nowSec = req.nowSec ?? Math.floor(Date.now() / 1000);
+    const maxSec = nowSec + Math.max(1, Math.min(72, req.horizonHours ?? 24)) * 3600;
+    const shift = Math.round((req.offsetHours ?? 0) * 3600);
+    const limit = Math.max(1, Math.min(60, req.limit ?? 30));
+
+    // Build reverse lookup: epgChannelId -> user's live channel(s)
+    const liveByEpgId = new Map<
+      string,
+      { id: string; channelKey: string; name: string; icon?: string }
+    >();
+    if (Array.isArray(req.channels) && req.channels.length > 0) {
+      const subset = req.channels.slice(0, 2500);
+      for (const ch of subset) {
+        const matched = await this.matchChannel(ch, req.profileId, req.fuzzy ?? true);
+        if (matched.epgChannelId && !liveByEpgId.has(matched.epgChannelId)) {
+          liveByEpgId.set(matched.epgChannelId, {
+            id: ch.id,
+            channelKey: ch.channelKey,
+            name: ch.name,
+            icon: matched.icon,
+          });
+        }
+      }
+    }
+
+    const hits: Array<{
+      epgChannelId: string;
+      channelId?: string;
+      channelKey?: string;
+      channelName: string;
+      icon?: string;
+      program: EpgProgram;
+      isLiveNow: boolean;
+      rank: number;
+    }> = [];
+
+    const PLACEHOLDER_TITLE_RE =
+      /^(?:no title available|no information|no epg|no data|unknown|n\/a|\.+|-+)$/i;
+    const entries = Object.entries(this.activeCatalog.programsByChannel);
+
+    for (const [epgChannelId, progs] of entries) {
+      const mapped = liveByEpgId.get(epgChannelId);
+      const meta = this.activeCatalog.channelsById[epgChannelId];
+      const channelName = mapped?.name || meta?.displayNames?.[0] || epgChannelId;
+
+      for (const raw of progs) {
+        const cleanTitle = String(raw.title || '').trim();
+        if (!cleanTitle || PLACEHOLDER_TITLE_RE.test(cleanTitle)) continue;
+        const startSec = raw.startSec + shift;
+        const stopSec = raw.stopSec + shift;
+        if (stopSec <= nowSec || startSec > maxSec) continue;
+
+        const isLiveNow = startSec <= nowSec && stopSec > nowSec;
+        if (tokens.length === 0) {
+          // Empty query in Guide tab: list currently airing live shows
+          if (!isLiveNow) continue;
+        } else {
+          const hay = `${cleanTitle} ${raw.desc || ''} ${raw.category || ''}`.toLowerCase();
+          let matchedAll = true;
+          for (const tok of tokens) {
+            if (!hay.includes(tok)) {
+              matchedAll = false;
+              break;
+            }
+          }
+          if (!matchedAll) continue;
+        }
+
+        const titleLow = cleanTitle.toLowerCase();
+        const titleHit = tokens.length > 0 && tokens.every((t) => titleLow.includes(t));
+        const rank =
+          (isLiveNow ? 1000 : 0) +
+          (titleHit ? 200 : 0) +
+          (mapped ? 150 : 0) -
+          Math.max(0, startSec - nowSec) / 3600;
+
+        hits.push({
+          epgChannelId,
+          channelId: mapped?.id,
+          channelKey: mapped?.channelKey,
+          channelName,
+          icon: mapped?.icon || meta?.icon,
+          program: { ...raw, title: cleanTitle, startSec, stopSec },
+          isLiveNow,
+          rank,
+        });
+      }
+    }
+
+    hits.sort((a, b) => b.rank - a.rank || a.program.startSec - b.program.startSec);
+    return hits.slice(0, limit).map(({ rank: _rank, ...rest }) => rest);
   }
 }

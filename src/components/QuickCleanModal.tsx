@@ -226,15 +226,26 @@ export const QuickCleanModal: React.FC<QuickCleanModalProps> = ({
               Hide Adult Categories
             </label>
             {kind === 'live' && (
-              <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={Boolean(settings.dedupChannelsEnabled)}
-                  onChange={(e) => onUpdateSettings({ dedupChannelsEnabled: e.target.checked })}
-                  className="accent-blue-500 cursor-pointer"
-                />
-                Merge Duplicate Quality Channels
-              </label>
+              <>
+                <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings.hideDividerChannels)}
+                    onChange={(e) => onUpdateSettings({ hideDividerChannels: e.target.checked })}
+                    className="accent-blue-500 cursor-pointer"
+                  />
+                  Hide Divider Channels (###)
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings.dedupChannelsEnabled)}
+                    onChange={(e) => onUpdateSettings({ dedupChannelsEnabled: e.target.checked })}
+                    className="accent-blue-500 cursor-pointer"
+                  />
+                  Merge Duplicate Quality Channels
+                </label>
+              </>
             )}
           </div>
 

@@ -1,6 +1,7 @@
 /**
- * Web Audio Night Mode (DynamicsCompressorNode) & Audio Sync Delay (DelayNode) pipeline
- * for HTML5 `<video>` playback, cleanly synchronized with the Dolby WASM audio bridge.
+ * Web Audio Night Mode (DynamicsCompressorNode), Audio Sync Delay (DelayNode), and Software
+ * Volume Boost (up to 200% via GainNode) pipeline for HTML5 `<video>` playback, cleanly
+ * synchronized with the Dolby WASM audio bridge.
  */
 
 interface VideoAudioGraph {
@@ -9,17 +10,28 @@ interface VideoAudioGraph {
   delay: DelayNode;
   compressor: DynamicsCompressorNode;
   makeupGain: GainNode;
+  boostGain: GainNode;
   nightMode: boolean;
   delayMs: number;
+  volumeGain: number;
 }
 
 const videoGraphMap = new WeakMap<HTMLVideoElement, VideoAudioGraph>();
 
 let globalNightMode = false;
 let globalAudioDelayMs = 0;
+let globalVolumeGain = 1;
 
-export function getGlobalAudioEffects(): { nightMode: boolean; delayMs: number } {
-  return { nightMode: globalNightMode, delayMs: globalAudioDelayMs };
+export function getGlobalAudioEffects(): {
+  nightMode: boolean;
+  delayMs: number;
+  volumeGain: number;
+} {
+  return {
+    nightMode: globalNightMode,
+    delayMs: globalAudioDelayMs,
+    volumeGain: globalVolumeGain,
+  };
 }
 
 function wireGraph(graph: VideoAudioGraph): void {
@@ -28,12 +40,14 @@ function wireGraph(graph: VideoAudioGraph): void {
     graph.delay.disconnect();
     graph.compressor.disconnect();
     graph.makeupGain.disconnect();
+    graph.boostGain.disconnect();
   } catch {
     // ignore disconnect errors
   }
 
   const delaySec = Math.max(0, Math.min(2.0, graph.delayMs / 1000));
   graph.delay.delayTime.value = delaySec;
+  graph.boostGain.gain.value = Math.max(0, Math.min(2.0, graph.volumeGain));
 
   let head: AudioNode = graph.source;
   if (delaySec > 0.001) {
@@ -44,30 +58,38 @@ function wireGraph(graph: VideoAudioGraph): void {
   if (graph.nightMode) {
     head.connect(graph.compressor);
     graph.compressor.connect(graph.makeupGain);
-    graph.makeupGain.connect(graph.ctx.destination);
-  } else {
-    head.connect(graph.ctx.destination);
+    head = graph.makeupGain;
   }
+
+  head.connect(graph.boostGain);
+  graph.boostGain.connect(graph.ctx.destination);
 }
 
 /**
- * Applies Night Mode dynamic compression and Audio Sync Delay (`±ms`) to an HTMLVideoElement.
- * Avoids attaching an AudioContext until Night Mode or Delay is actually turned on (so untouched
- * playback uses zero extra overhead).
+ * Applies Night Mode dynamic compression, Audio Sync Delay (`±ms`), and Software Volume Boost
+ * (`1.0`..`2.0` for 100%..200%) to an HTMLVideoElement.
+ * Avoids attaching an AudioContext until Night Mode, positive delay, or >100% boost is actually
+ * enabled (so untouched 0..100% playback uses zero extra overhead).
  */
 export function applyVideoAudioEffects(
   video: HTMLVideoElement | null,
-  opts: { nightMode: boolean; delayMs: number }
+  opts: { nightMode?: boolean; delayMs?: number; volumeGain?: number }
 ): void {
-  const clampedDelay = Math.max(-500, Math.min(2000, Math.round(opts.delayMs || 0)));
-  globalNightMode = Boolean(opts.nightMode);
-  globalAudioDelayMs = clampedDelay;
+  if (typeof opts.nightMode === 'boolean') {
+    globalNightMode = opts.nightMode;
+  }
+  if (typeof opts.delayMs === 'number' && Number.isFinite(opts.delayMs)) {
+    globalAudioDelayMs = Math.max(-500, Math.min(2000, Math.round(opts.delayMs)));
+  }
+  if (typeof opts.volumeGain === 'number' && Number.isFinite(opts.volumeGain)) {
+    globalVolumeGain = Math.max(0, Math.min(2.0, opts.volumeGain));
+  }
 
   if (!video || typeof window === 'undefined') return;
   const existing = videoGraphMap.get(video);
 
-  // Lazy-init AudioContext only when Night Mode or positive delay is enabled (or already attached)
-  if (!existing && !globalNightMode && clampedDelay <= 0) {
+  // Lazy-init AudioContext only when Night Mode, positive delay, or >100% boost is active
+  if (!existing && !globalNightMode && globalAudioDelayMs <= 0 && globalVolumeGain <= 1.001) {
     return;
   }
 
@@ -90,6 +112,8 @@ export function applyVideoAudioEffects(
       compressor.release.value = 0.25;
       const makeupGain = ctx.createGain();
       makeupGain.gain.value = 1.35;
+      const boostGain = ctx.createGain();
+      boostGain.gain.value = globalVolumeGain;
 
       graph = {
         ctx,
@@ -97,8 +121,10 @@ export function applyVideoAudioEffects(
         delay,
         compressor,
         makeupGain,
+        boostGain,
         nightMode: globalNightMode,
-        delayMs: clampedDelay,
+        delayMs: globalAudioDelayMs,
+        volumeGain: globalVolumeGain,
       };
       videoGraphMap.set(video, graph);
     } catch {
@@ -107,7 +133,8 @@ export function applyVideoAudioEffects(
   }
 
   graph.nightMode = globalNightMode;
-  graph.delayMs = clampedDelay;
+  graph.delayMs = globalAudioDelayMs;
+  graph.volumeGain = globalVolumeGain;
   wireGraph(graph);
 
   if (graph.ctx.state === 'suspended') {
