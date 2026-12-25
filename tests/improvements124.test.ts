@@ -7,7 +7,7 @@ import path from 'node:path';
 import type { ChildProcess } from 'node:child_process';
 import type { BrowserWindow } from 'electron';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { EmbeddedMpvController } from '../electron/services/embeddedMpv';
+import { buildEmbeddedMpvArgs, EmbeddedMpvController } from '../electron/services/embeddedMpv';
 import { buildMpvPipePath } from '../electron/services/mpvPlayer';
 import { PlaybackProgressStore } from '../electron/services/progressStore';
 import { VodDownloaderService } from '../electron/services/vodDownloader';
@@ -147,7 +147,12 @@ Dialogue: 0,0:00:06.00,0:00:09.50,Arabic,,0,0,0,,{\\fad(100,100)}مرحبا بك
   });
 
   it('attaches Win32 owned HWND, applies scaled overlay cutouts, hides natively, and forwards live MPV picture controls', async () => {
-    // Native HWND buffer decoding (64-bit & 32-bit LE)
+    // Native HWND buffer decoding (64-bit & 32-bit LE) + anti-drift & no-SMTC MPV flags
+    const mpvFlags = buildEmbeddedMpvArgs({ pipePath: '\\\\.\\pipe\\test-mpv' });
+    expect(mpvFlags).toContain('--auto-window-resize=no');
+    expect(mpvFlags).toContain('--no-keepaspect-window');
+    expect(mpvFlags).toContain('--media-controls=no');
+
     const buf64 = Buffer.alloc(8);
     buf64.writeBigUInt64LE(0x12345678n, 0);
     expect(readNativeWindowHandleBuffer(buf64)).toBe(0x12345678n);

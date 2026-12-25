@@ -58,7 +58,9 @@ export function buildEmbeddedMpvArgs(opts: { pipePath: string }): string[] {
     '--no-border',
     '--no-window-dragging',
     '--no-taskbar-progress',
-    '--ontop',
+    '--auto-window-resize=no',
+    '--no-keepaspect-window',
+    '--media-controls=no',
     '--window-minimized=yes',
     '--idle=yes',
     '--keep-open=no',
@@ -73,7 +75,6 @@ export function buildEmbeddedMpvArgs(opts: { pipePath: string }): string[] {
     '--gpu-context=d3d11',
     '--hwdec=auto-safe',
     '--force-window=yes',
-    '--autofit-larger=100%x100%',
     '--cache=yes',
     '--demuxer-max-bytes=96MiB',
     '--demuxer-max-back-bytes=32MiB',
@@ -392,12 +393,54 @@ export class EmbeddedMpvController {
     const b = this.lastDomBounds;
     if (!b || b.width < 32 || b.height < 24) return null;
 
-    const cb = this.parentWin.getContentBounds();
     const zoom =
       typeof this.parentWin.webContents?.getZoomFactor === 'function'
         ? this.parentWin.webContents.getZoomFactor() || 1
         : 1;
 
+    // On real Windows, Win32 ClientToScreen + GetClientRect + GetDpiForWindow gives exact physical
+    // coordinates with 0px offset even when Electron's frameless window is maximized at (-8, -8).
+    const getNative = (this.parentWin as unknown as { getNativeWindowHandle?: () => Buffer })
+      .getNativeWindowHandle;
+    if (
+      this.win32Compositor.available &&
+      typeof this.win32Compositor.getClientScreenRect === 'function' &&
+      typeof getNative === 'function'
+    ) {
+      const ownerHwnd = this.win32Compositor.readNativeHandle(getNative.call(this.parentWin));
+      const clientPhys = ownerHwnd ? this.win32Compositor.getClientScreenRect(ownerHwnd) : null;
+      if (clientPhys && clientPhys.width > 64 && clientPhys.height > 48) {
+        const physScale = ((clientPhys.dpi || 96) / 96) * zoom;
+        const rawX = clientPhys.x + Math.round(b.x * physScale);
+        const rawY = clientPhys.y + Math.round(b.y * physScale);
+        const rawW = Math.max(64, Math.round(b.width * physScale));
+        const rawH = Math.max(48, Math.round(b.height * physScale));
+
+        const clampedX = Math.max(clientPhys.x, Math.min(clientPhys.x + clientPhys.width - 64, rawX));
+        const clampedY = Math.max(clientPhys.y, Math.min(clientPhys.y + clientPhys.height - 48, rawY));
+        const clampedW = Math.max(64, Math.min(clientPhys.x + clientPhys.width - clampedX, rawW));
+        const clampedH = Math.max(48, Math.min(clientPhys.y + clientPhys.height - clampedY, rawH));
+
+        const physRect: EmbeddedMpvBounds = {
+          x: clampedX,
+          y: clampedY,
+          width: clampedW,
+          height: clampedH,
+        };
+        const cutouts: Win32Rect[] = [];
+        for (const c of b.cutouts || []) {
+          const cx = clientPhys.x + Math.round(c.x * physScale) - clampedX;
+          const cy = clientPhys.y + Math.round(c.y * physScale) - clampedY;
+          const cw = Math.round(c.width * physScale);
+          const ch = Math.round(c.height * physScale);
+          if (cw <= 1 || ch <= 1) continue;
+          cutouts.push({ x: cx, y: cy, width: cw, height: ch });
+        }
+        return { rect: physRect, monitorOrigin: { x: 0, y: 0 }, cutouts };
+      }
+    }
+
+    const cb = this.parentWin.getContentBounds();
     const screenX = cb.x + Math.round(b.x * zoom);
     const screenY = cb.y + Math.round(b.y * zoom);
     const screenW = Math.max(64, Math.round(b.width * zoom));
@@ -482,16 +525,29 @@ export class EmbeddedMpvController {
     const useNative = Boolean(nativeHwnd && this.nativeOwnerAttached);
 
     if (useNative && nativeHwnd) {
+      let drifted = false;
+      if (typeof this.win32Compositor.getWindowRect === 'function') {
+        const curRect = this.win32Compositor.getWindowRect(nativeHwnd);
+        if (
+          curRect &&
+          (Math.abs(curRect.x - Math.round(physRect.x)) > 1 ||
+            Math.abs(curRect.y - Math.round(physRect.y)) > 1 ||
+            Math.abs(curRect.width - Math.round(physRect.width)) > 1 ||
+            Math.abs(curRect.height - Math.round(physRect.height)) > 1)
+        ) {
+          drifted = true;
+        }
+      }
       if (becomingVisible || force) {
         this.lastAppliedVisible = true;
         this.sendRaw(['set_property', 'window-minimized', false]);
       }
-      if (rectChanged || becomingVisible || force) {
+      if (rectChanged || drifted || becomingVisible || force) {
         this.lastAppliedPhysicalRect = rectKey;
         this.currentMpvMonitorOrigin = monitorOrigin;
         this.win32Compositor.showAndPosition(nativeHwnd, physRect);
       }
-      if (cutoutsKey !== this.lastCutoutsKey || rectChanged || becomingVisible || force) {
+      if (cutoutsKey !== this.lastCutoutsKey || rectChanged || drifted || becomingVisible || force) {
         this.lastCutoutsKey = cutoutsKey;
         this.win32Compositor.applyOverlayCutouts(nativeHwnd, physRect.width, physRect.height, cutouts);
       }
@@ -553,7 +609,7 @@ export class EmbeddedMpvController {
       this.lastAppliedPhysicalRect = '';
       this.currentMpvMonitorOrigin = { x: 0, y: 0 };
       this.lastAppliedVisible = false;
-      this.lastAppliedOntop = true;
+      this.lastAppliedOntop = false;
 
       const args = buildEmbeddedMpvArgs({ pipePath });
       const child = this.spawnFn(detected.exePath, args, {
@@ -1119,9 +1175,12 @@ export class EmbeddedMpvController {
           if (typeof this.parentWin.focus === 'function') {
             this.parentWin.focus();
           }
-          this.setMpvOntop(true);
+          if (!this.nativeOwnerAttached) {
+            this.setMpvOntop(true);
+          }
         } else if (
           !data &&
+          !this.nativeOwnerAttached &&
           this.parentWin &&
           !this.parentWin.isDestroyed() &&
           typeof this.parentWin.isFocused === 'function' &&
@@ -1162,6 +1221,7 @@ export class EmbeddedMpvController {
         const vp = data as Record<string, unknown>;
         if (typeof vp.w === 'number' && vp.w > 0) this.state.width = vp.w;
         if (typeof vp.h === 'number' && vp.h > 0) this.state.height = vp.h;
+        this.applyHostBoundsAndVisibility(true);
         changed = true;
       } else if (name === 'video-codec' && typeof data === 'string') {
         this.state.videoCodec = data.split(' ')[0] || data;
@@ -1190,12 +1250,17 @@ export class EmbeddedMpvController {
       return;
     }
 
-    if (evt === 'playback-restart' && this.activeLoad) {
-      this.state.state = this.state.paused ? 'paused' : 'playing';
-      this.state.buffering = false;
-      this.state.updatedAt = Date.now();
+    if ((evt === 'playback-restart' || evt === 'file-loaded') && this.activeLoad) {
+      if (evt === 'playback-restart') {
+        this.state.state = this.state.paused ? 'paused' : 'playing';
+        this.state.buffering = false;
+        this.state.updatedAt = Date.now();
+        this.emitState();
+      }
       this.applyHostBoundsAndVisibility(true);
-      this.emitState();
+      setTimeout(() => {
+        if (this.activeLoad) this.applyHostBoundsAndVisibility(true);
+      }, 150);
       return;
     }
 
