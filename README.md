@@ -64,8 +64,8 @@
 - **Live Time-Shift, Catch-Up & DVR:** Live buffer scrubbing (`-15s` rewind & `● LIVE` edge jump), **Start Over** / Catch-Up archive playback, pure pass-through `.ts` DVR recording, and **Keyword Watchlist Rules** for automatic recording/auto-tuning.
 - **Multi-View 2×2 (`M`):** Watch up to 4 live channels simultaneously with per-tile audio focus, fullscreen expand, and portal connection-limit awareness.
 
-### 👤 Netflix-Style Profiles, Avatars & VTX1 Sync
-- **Full-Screen "Who's watching?" Picker:** Keyboard & mouse navigable Netflix-sized profile switcher with `ACTIVE` & provider badges (`STALKER`/`XTREAM`/`M3U`) and optional launch-on-startup mode.
+### 👤 Profiles, Avatars & VTX1 Sync
+- **Full-Screen "Who's watching?" Picker:** Keyboard & mouse navigable profile switcher with `ACTIVE` & provider badges (`STALKER`/`XTREAM`/`M3U`) and optional launch-on-startup mode.
 - **Categorized Avatar Gallery:** Choose from **3D Studio Characters** (`Astronaut`, `Cyber Bot`, `Cinema Panda`, `Baby Dragon`) and **The Classics** (`Crimson`, `Cobalt`, `Cool Shades`, `Neon Visor`, `Emerald`, `Cinema Star`, `Shadow Ninja`, `Kids Rainbow`) directly inside **Settings → Profiles**.
 - **Tizen-Compatible `VTX1:` Sync Codes:** Import/export profiles, favorites, and themes seamlessly between VortixTV on Samsung Tizen TVs and VortixTV for Windows.
 - **Liquid Glass & Classic Dark Themes:** 7 VortixTV accent palettes + **43 localized languages** with automatic RTL support and scrypt-hashed **Parental PIN** protection.
