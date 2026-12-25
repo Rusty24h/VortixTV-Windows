@@ -394,7 +394,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       aria-label="Update available"
                     />
                   )}
-                  v{effectiveUpdaterStatus?.currentVersion || '1.2.1'}
+                  v{effectiveUpdaterStatus?.currentVersion || '1.3.0'}
                 </span>
               </button>
             </div>

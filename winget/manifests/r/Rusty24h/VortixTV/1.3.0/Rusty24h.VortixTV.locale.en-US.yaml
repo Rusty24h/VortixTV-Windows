@@ -1,0 +1,36 @@
+# Created using VortixTV release tooling
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+
+PackageIdentifier: Rusty24h.VortixTV
+PackageVersion: 1.3.0
+PackageLocale: en-US
+Publisher: Rusty24h
+PublisherUrl: https://github.com/Rusty24h
+PublisherSupportUrl: https://github.com/Rusty24h/VortixTV-Windows/issues
+Author: Rusty24h
+PackageName: VortixTV
+PackageUrl: https://github.com/Rusty24h/VortixTV-Windows
+License: MIT
+LicenseUrl: https://github.com/Rusty24h/VortixTV-Windows/blob/main/LICENSE
+Copyright: Copyright (c) 2026 Rusty24h
+ShortDescription: Standalone Windows x64 IPTV player for Stalker MAG, Xtream Codes, M3U/M3U8, MPEG-DASH & ClearKey DRM with built-in Dolby E-AC-3 audio and bundled MPV.
+Description: >-
+  VortixTV for Windows is a fast, standalone Windows x64 desktop IPTV player supporting Stalker/Ministra MAG portals,
+  Xtream Codes APIs, M3U/M3U8 playlists, MPEG-DASH & ClearKey DRM, XMLTV EPG guides, built-in Dolby AC-3/E-AC-3 WASM audio,
+  in-window hardware MPV with Win32 compositing and live picture controls, keyless online subtitle search (.srt/.vtt/.ass + RTL),
+  scheduled DVR recording, resumable offline VOD/season downloads, Multi-View 2x2, and VTX1 sync codes.
+Moniker: vortixtv
+Tags:
+- iptv
+- media-player
+- mpv
+- m3u
+- stalker
+- xtream
+- xmltv
+- epg
+- dvr
+- video-player
+ReleaseNotesUrl: https://github.com/Rusty24h/VortixTV-Windows/releases/tag/v1.3.0
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

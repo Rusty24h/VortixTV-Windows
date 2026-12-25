@@ -44,6 +44,17 @@ import type {
   PlaybackProgressRecord,
 } from './playback';
 
+export type WindowMediaControlAction = 'play-pause' | 'prev' | 'next' | 'stop';
+
+export interface WindowMediaControlsState {
+  active: boolean;
+  paused: boolean;
+  canStepPrev: boolean;
+  canStepNext: boolean;
+  prevTooltip?: string;
+  nextTooltip?: string;
+}
+
 export interface ProxyUrlRequest {
   url: string;
   kind?: 'stream' | 'dash';
@@ -182,6 +193,8 @@ export interface VortixDesktopApi {
     onStateChanged(callback: (state: WindowStateSnapshot) => void): () => void;
     setZoomFactor(factor: number): Promise<number>;
     setAlwaysOnTop(active: boolean): Promise<boolean>;
+    setMediaControls(state: WindowMediaControlsState): Promise<boolean>;
+    onMediaControlAction(callback: (action: WindowMediaControlAction) => void): () => void;
   };
   playback: {
     setKeepAwake(active: boolean): Promise<boolean>;

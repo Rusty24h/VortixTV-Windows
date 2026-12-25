@@ -15,6 +15,8 @@ export const IPC_CHANNELS = {
   WINDOW_STATE_CHANGED: 'window:state-changed',
   WINDOW_SET_ZOOM_FACTOR: 'window:set-zoom-factor',
   WINDOW_SET_ALWAYS_ON_TOP: 'window:set-always-on-top',
+  WINDOW_SET_MEDIA_CONTROLS: 'window:set-media-controls',
+  WINDOW_MEDIA_CONTROL_ACTION: 'window:media-control-action',
 
   // Playback & Loopback Proxy
   PLAYBACK_SET_KEEP_AWAKE: 'playback:set-keep-awake',

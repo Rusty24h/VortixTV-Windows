@@ -1,0 +1,27 @@
+# Created using VortixTV release tooling
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+
+PackageIdentifier: Rusty24h.VortixTV
+PackageVersion: 1.3.0
+Platform:
+- Windows.Desktop
+MinimumOSVersion: 10.0.17763.0
+InstallerType: nullsoft
+Scope: user
+InstallModes:
+- interactive
+- silent
+InstallerSwitches:
+  Silent: /S
+  SilentWithProgress: /S
+UpgradeBehavior: install
+FileExtensions:
+- m3u
+- m3u8
+ReleaseDate: 2026-12-25
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/Rusty24h/VortixTV-Windows/releases/download/v1.3.0/VortixTV-1.3.0-win-x64-setup.exe
+  InstallerSha256: 94FDAD3A3EFBB2BB2434B6696713614F4EA25BBEDBC47E67C8706D189497189F
+ManifestType: installer
+ManifestVersion: 1.6.0

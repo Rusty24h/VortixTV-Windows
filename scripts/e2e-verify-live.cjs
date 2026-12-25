@@ -554,6 +554,10 @@ async function waitForCdpTarget(port, timeoutMs = 20000) {
         Array.from(resumeDlg.querySelectorAll('button')).find((b) => /Resume|Start Over/i.test(b.textContent || ''))?.click();
         await new Promise((r) => setTimeout(r, 1200));
       }
+      for (let i = 0; i < 15; i++) {
+        if (document.querySelector('button[aria-label="Audio and subtitle tracks"]')) break;
+        await new Promise((r) => setTimeout(r, 250));
+      }
       window.dispatchEvent(new KeyboardEvent('keydown', { key: ']', bubbles: true }));
       await new Promise((r) => setTimeout(r, 150));
       const speedVal = Array.from(document.querySelectorAll('button')).find((b) => /Playback Speed/i.test(b.getAttribute('title') || ''))?.textContent?.trim() || '';

@@ -1,6 +1,6 @@
 {
   "name": "vortixtv-windows",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "description": "VortixTV for Windows — Standalone x64 Desktop IPTV Player",
   "author": "VortixTV",
   "private": true,
@@ -16,6 +16,7 @@
     "fetch:mpv": "node scripts/fetch-mpv.mjs",
     "pack:dir": "npm run build && electron-builder --dir",
     "dist:win": "npm run build && electron-builder --win",
+    "winget:manifest": "node scripts/update-winget-manifest.cjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",

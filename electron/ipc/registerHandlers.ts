@@ -25,6 +25,7 @@ import type {
   ProxyUrlRequest,
   StalkerArchiveLinkRequest,
   StalkerCreateLinkRequest,
+  WindowMediaControlsState,
   XmltvLoadRequest,
 } from '../../src/shared/types/ipc';
 import type {
@@ -43,6 +44,7 @@ import {
   probeChannelsBatch,
   runNetworkSpeedTest,
 } from '../services/diagnosticsService';
+import { applyWindowsTaskbarMediaControls } from '../services/windowsTaskbarControls';
 import type { DvrRecorderService } from '../services/dvrRecorder';
 import type { EmbeddedMpvController } from '../services/embeddedMpv';
 import type { EpgMappingStore } from '../services/epgMappingStore';
@@ -258,6 +260,18 @@ export function registerIpcHandlers(services: BackendServices): void {
     win.webContents.send(IPC_CHANNELS.WINDOW_STATE_CHANGED, getWindowStateSnapshot(win));
     return next;
   });
+  ipcMain.handle(
+    IPC_CHANNELS.WINDOW_SET_MEDIA_CONTROLS,
+    (event, state: WindowMediaControlsState) => {
+      const win = getSenderWindow(event);
+      if (!win || win.isDestroyed()) return false;
+      return applyWindowsTaskbarMediaControls(win, state, (action) => {
+        if (!win.isDestroyed()) {
+          win.webContents.send(IPC_CHANNELS.WINDOW_MEDIA_CONTROL_ACTION, action);
+        }
+      });
+    }
+  );
 
   // Playback & Pure Pass-Through Loopback Proxy
   ipcMain.handle(IPC_CHANNELS.PLAYBACK_SET_KEEP_AWAKE, (event, active: boolean) =>

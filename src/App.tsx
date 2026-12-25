@@ -71,6 +71,7 @@ import { applyDocumentLanguage, loadLocale, translate } from './i18n';
 import { useAppKeyboardShortcuts } from './hooks/useAppKeyboardShortcuts';
 import { useDownloadsAndDvr } from './hooks/useDownloadsAndDvr';
 import { useEpgAutomation } from './hooks/useEpgAutomation';
+import { useWindowsMediaControls } from './hooks/useWindowsMediaControls';
 import { AppOverlays } from './components/AppOverlays';
 import { FloatingMiniPlayer } from './components/FloatingMiniPlayer';
 import { HomeHubView } from './components/HomeHubView';
@@ -388,6 +389,17 @@ export const App: React.FC = () => {
   const detectedPlayersRef = useRef<DetectedPlayersResult | null>(null);
   const handlePlayChannelRef = useRef<
     ((ch: CatalogItem, playerOverride?: 'web' | ExternalPlayerKind) => Promise<void>) | null
+  >(null);
+  const handlePlayEpisodeRef = useRef<
+    | ((
+        series: CatalogItem,
+        episode: SeriesEpisode,
+        resumeSec?: number,
+        playerOverride?: 'web' | ExternalPlayerKind,
+        meta?: RichMediaMetadata | null,
+        seasons?: SeriesSeason[]
+      ) => Promise<void>)
+    | null
   >(null);
   const liveChannelsRef = useRef<CatalogItem[]>([]);
 
@@ -1610,100 +1622,24 @@ export const App: React.FC = () => {
     handlePlayChannelRef.current = handlePlayChannel;
   }, [handlePlayChannel]);
 
-  // Windows Hardware Media Keys & System Media Transport Controls (SMTC via navigator.mediaSession)
-  useEffect(() => {
-    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
-    const ms = navigator.mediaSession;
-    if (!activeMedia) {
-      try {
-        ms.metadata = null;
-        ms.playbackState = 'none';
-      } catch {
-        // ignore
-      }
-      return;
-    }
-
-    try {
-      const art = activeMedia.logo || activeMedia.sourceSeries?.poster;
-      ms.metadata = new MediaMetadata({
-        title: activeMedia.title,
-        artist: activeMedia.subtitle || (activeMedia.kind === 'live' ? 'Live TV' : 'VortixTV'),
-        album: activeProfile?.name || 'VortixTV',
-        artwork:
-          art && /^https?:\/\//i.test(art) ? [{ src: art, sizes: '256x256', type: 'image/png' }] : [],
-      });
-      ms.playbackState = 'playing';
-    } catch {
-      // ignore unsupported artwork/metadata
-    }
-
-    const safeSetHandler = (
-      action: MediaSessionAction,
-      handler: MediaSessionActionHandler | null
-    ) => {
-      try {
-        ms.setActionHandler(action, handler);
-      } catch {
-        // ignore unsupported action on older Chromium builds
-      }
-    };
-
-    const stepLiveChannel = (delta: number) => {
-      const cur = activeMediaRef.current?.sourceChannel;
-      const list = liveChannelsRef.current;
-      if (!cur || list.length < 2) return;
-      const idx = list.findIndex((c) => c.id === cur.id);
-      if (idx < 0) return;
-      const nextCh = list[(idx + delta + list.length) % list.length];
-      if (nextCh && handlePlayChannelRef.current) {
-        void handlePlayChannelRef.current(nextCh);
-      }
-    };
-
-    safeSetHandler('play', () => {
-      void controller.play();
-      try {
-        ms.playbackState = 'playing';
-      } catch {
-        // ignore
-      }
-    });
-    safeSetHandler('pause', () => {
-      void controller.pause();
-      try {
-        ms.playbackState = 'paused';
-      } catch {
-        // ignore
-      }
-    });
-    safeSetHandler('stop', () => {
+  useWindowsMediaControls({
+    activeMedia,
+    activeMediaRef,
+    activeProfile,
+    telemetryRef,
+    subscribeTelemetry,
+    nowNextByChannel,
+    liveChannelsRef,
+    handlePlayChannelRef,
+    handlePlayEpisodeRef,
+    controller,
+    onStopPlayback: () => {
       sendTraktScrobble('stop');
       void controller.stop().then(() => refreshProgress());
       setActiveMedia(null);
       setUnsupportedCodec(null);
-    });
-    safeSetHandler('seekbackward', (details) => {
-      const offset = details?.seekOffset || 15;
-      void controller.seek(Math.max(0, telemetryRef.current.positionSec - offset));
-    });
-    safeSetHandler('seekforward', (details) => {
-      const offset = details?.seekOffset || 15;
-      void controller.seek(telemetryRef.current.positionSec + offset);
-    });
-    safeSetHandler('previoustrack', () => stepLiveChannel(-1));
-    safeSetHandler('nexttrack', () => stepLiveChannel(1));
-
-    return () => {
-      safeSetHandler('play', null);
-      safeSetHandler('pause', null);
-      safeSetHandler('stop', null);
-      safeSetHandler('seekbackward', null);
-      safeSetHandler('seekforward', null);
-      safeSetHandler('previoustrack', null);
-      safeSetHandler('nexttrack', null);
-    };
-  }, [activeMedia, activeProfile, controller, refreshProgress, sendTraktScrobble]);
+    },
+  });
 
   const handlePlayArchive = useCallback(
     async (channel: CatalogItem, program: EpgProgram) => {
@@ -1811,6 +1747,7 @@ export const App: React.FC = () => {
         kind: 'vod',
         title: item.name,
         subtitle: meta?.year || item.year || item.categoryName,
+        logo: meta?.posterUrl || item.poster || item.logo,
         proxyUrl,
         originalUrl,
         resumeSec,
@@ -1862,6 +1799,7 @@ export const App: React.FC = () => {
         kind: 'series',
         title: `${series.name} · S${episode.seasonNum}E${episode.episodeNum}`,
         subtitle: episode.title,
+        logo: meta?.posterUrl || series.poster || series.logo,
         proxyUrl,
         originalUrl,
         seriesId: series.id,
@@ -1882,6 +1820,10 @@ export const App: React.FC = () => {
     },
     [recordWatchHistoryEntry, resolveStreamToProxy, sendTraktScrobble, startPlayback]
   );
+
+  useEffect(() => {
+    handlePlayEpisodeRef.current = handlePlayEpisode;
+  }, [handlePlayEpisode]);
 
   const handleFallbackToExternal = useCallback(
     async (player?: ExternalPlayerKind, opts?: { forceExternalWindow?: boolean }) => {
