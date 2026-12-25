@@ -393,7 +393,7 @@ export const ProfilesTab: React.FC<ProfilesTabProps> = ({
                 Profile Avatar: {getProfileAvatar(form.avatarIdxInput).label}
               </div>
               <div className="text-[11px] text-slate-400">
-                {PROFILE_AVATARS.length} high-DPI 3D studio avatars available
+                {PROFILE_AVATARS.length} avatars available
               </div>
             </div>
           </div>

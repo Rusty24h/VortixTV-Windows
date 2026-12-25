@@ -80,12 +80,12 @@ export const PlaybackTab: React.FC<PlaybackTabProps> = ({
                   </div>
                   <div className="text-[11px] text-slate-400 mt-0.5">
                     {eng === 'web'
-                      ? 'hls.js · mpegts · Shaka'
+                      ? 'Built-in player'
                       : eng === 'mpv'
                         ? (settings.mpvWindowMode || 'embedded') === 'embedded'
-                          ? 'In-Window 4K HW · IPC'
-                          : 'External Window · IPC'
-                        : 'HTTP Status Sync'}
+                          ? 'In-App Player'
+                          : 'External Window'
+                        : 'External Player'}
                   </div>
                 </button>
               );
@@ -146,7 +146,7 @@ export const PlaybackTab: React.FC<PlaybackTabProps> = ({
 
         <SettingsRow
           title="MPV Playback Window Mode"
-          description="Run native MPV directly inside VortixTV's video stage (with Win32 live overlays and 4K HDR/HEVC/DTS/ASS support) or open in a separate window."
+          description="Play MPV inside VortixTV's player stage or open it in a separate window."
           action={
             <div className="inline-flex rounded-xl border border-white/10 bg-black/40 p-0.5 text-xs">
               {(
@@ -370,7 +370,7 @@ export const PlaybackTab: React.FC<PlaybackTabProps> = ({
 
         <SettingsToggleRow
           title="Auto-Reconnect on Stream Freeze / Drop"
-          description="Detect frozen live video and silently reconnect HLS / MPEG-TS / MPV streams with backoff (up to 3 retries)."
+          description="Automatically reconnect frozen live streams."
           checked={settings.autoReconnectEnabled !== false}
           onChange={(next) => void onUpdateSettings({ autoReconnectEnabled: next })}
         />
@@ -384,7 +384,7 @@ export const PlaybackTab: React.FC<PlaybackTabProps> = ({
 
         <SettingsToggleRow
           title="Live Time-Shift Buffer Scrubbing"
-          description="Pause, rewind (-15s), and scrub inside the live HLS / MPEG-TS buffer."
+          description="Pause, rewind (-15s), and scrub inside live channels."
           checked={settings.timeshiftEnabled !== false}
           onChange={(next) => void onUpdateSettings({ timeshiftEnabled: next })}
         />

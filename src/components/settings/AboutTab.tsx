@@ -51,7 +51,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({
                   </span>
                 </div>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Windows x64 · Electron + React + TypeScript · Built-in Dolby E-AC-3 &amp; Bundled MPV · MIT License
+                  Windows x64 · MIT License
                 </p>
               </div>
             </div>

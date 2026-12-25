@@ -130,7 +130,7 @@ export const DownloadsDvrView: React.FC<DownloadsDvrViewProps> = ({
           <div>
             <h1 className="text-sm font-bold text-white">DVR Recordings &amp; Offline Downloads</h1>
             <p className="text-[11px] text-slate-400">
-              Pure pass-through .ts live captures &amp; resumable offline movies/episodes
+              Live TV recordings &amp; offline movies and episodes
             </p>
           </div>
         </div>

@@ -143,6 +143,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   uiScale: 100,
   uiFontSize: 'normal',
   uiEffectsMode: 'full',
+  ambientGlow: 'subtle',
   posterDensity: 'comfortable',
   channelDensity: 'comfortable',
   showPosterTitles: true,
@@ -3215,7 +3216,7 @@ export const App: React.FC = () => {
             </div>
             <h3 className="text-lg font-bold text-white">Drop to Play in VortixTV</h3>
             <p className="text-xs text-slate-300 mt-1.5 leading-relaxed">
-              Play local videos with hardware MPV, 200% boost, live picture controls &amp; free online subtitles — or drop a subtitle onto the active player.
+              Drop a video to play, a subtitle onto an active video, or a playlist to import.
             </p>
             <div className="flex flex-wrap items-center justify-center gap-1.5 mt-4 text-[11px] font-mono">
               <span className="px-2 py-0.5 rounded-full bg-white/10 text-cyan-300">

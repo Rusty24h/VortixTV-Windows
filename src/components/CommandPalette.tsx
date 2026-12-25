@@ -867,7 +867,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
         <div className="px-6 py-2.5 border-t border-white/10 flex items-center justify-between text-xs text-slate-400 shrink-0">
           <span>Tab Switch Scope · ↑↓ Navigate · Enter Open · Esc Close</span>
-          <span>Powered by off-thread NDJSON index</span>
         </div>
       </div>
       )}

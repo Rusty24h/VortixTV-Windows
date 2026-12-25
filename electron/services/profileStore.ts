@@ -100,10 +100,12 @@ const DEFAULT_SETTINGS: AppSettings = {
   parentalEnabled: true,
   autoFallbackExternalMpv: false,
   minimizeToTray: false,
+  ambientGlow: 'subtle',
 };
 
 const VALID_THEMES = new Set<ThemeAccent>(['blue', 'purple', 'cyan', 'green', 'red', 'amber', 'rose']);
 const VALID_SURFACES = new Set<SurfaceTheme>(['liquid-glass', 'classic-dark', 'black-oled']);
+const VALID_AMBIENT_GLOW = new Set(['off', 'subtle', 'vivid']);
 
 export class ProfileStore {
   private readonly filePath: string;
@@ -245,6 +247,9 @@ export class ProfileStore {
     }
     if (!VALID_SURFACES.has(merged.surfaceTheme)) {
       merged.surfaceTheme = this.state.settings.surfaceTheme;
+    }
+    if (merged.ambientGlow && !VALID_AMBIENT_GLOW.has(merged.ambientGlow)) {
+      merged.ambientGlow = this.state.settings.ambientGlow || 'subtle';
     }
     if (typeof merged.uiScale === 'number' && Number.isFinite(merged.uiScale)) {
       merged.uiScale = Math.max(85, Math.min(150, Math.round(merged.uiScale)));

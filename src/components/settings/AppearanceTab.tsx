@@ -1,6 +1,6 @@
 import React from 'react';
 import { Check, RotateCcw } from 'lucide-react';
-import type { AppSettings, UiDensity } from '../../shared/types/profile';
+import type { AmbientGlowMode, AppSettings, UiDensity } from '../../shared/types/profile';
 import {
   ACCENT_PALETTES,
   SettingsGroup,
@@ -375,6 +375,38 @@ export const AppearanceTab: React.FC<AppearanceTabProps> = ({
           }
         />
 
+        <SettingsRow
+          title="Ambient cinema glow"
+          description="Real-time dynamic edge backlight sampled at low FPS from the playing video."
+          action={
+            <div className="inline-flex rounded-xl border border-white/10 bg-black/40 p-0.5 text-xs">
+              {(
+                [
+                  { id: 'off' as AmbientGlowMode, label: 'Off' },
+                  { id: 'subtle' as AmbientGlowMode, label: 'Subtle' },
+                  { id: 'vivid' as AmbientGlowMode, label: 'Vivid' },
+                ] as const
+              ).map((opt) => {
+                const active = (settings.ambientGlow || 'subtle') === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-ambient-glow-setting={opt.id}
+                    onClick={() => void onUpdateSettings({ ambientGlow: opt.id })}
+                    className={`px-3 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
+                      active ? 'text-white font-semibold' : 'text-slate-400 hover:text-white'
+                    }`}
+                    style={active ? { background: 'var(--accent-surface)' } : undefined}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          }
+        />
+
         <SettingsToggleRow
           title="Reduce motion"
           description="Minimize animations, spinners, and hover scale effects for visual comfort."
@@ -396,6 +428,7 @@ export const AppearanceTab: React.FC<AppearanceTabProps> = ({
               surfaceTheme: 'liquid-glass',
               theme: 'blue',
               uiEffectsMode: 'full',
+              ambientGlow: 'subtle',
               reduceMotion: false,
             });
             onStatusMessage('Appearance reset to defaults.');

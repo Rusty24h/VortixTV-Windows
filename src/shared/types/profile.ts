@@ -33,6 +33,7 @@ export type PlaylistAutoUpdateMode = 'manual' | 'startup' | '6h' | '12h' | '24h'
 export type StartupMode = 'home' | 'live' | 'last-view' | 'resume-last' | 'favorites' | 'profile-picker';
 export type WindowStartupMode = 'last' | 'maximized' | 'fullscreen';
 export type ClockFormatKind = '24h' | '12h';
+export type AmbientGlowMode = 'off' | 'subtle' | 'vivid';
 
 export interface AppKeymap {
   epg: string;
@@ -173,6 +174,7 @@ export interface AppSettings {
   videoBrightness?: number;
   videoContrast?: number;
   videoSaturation?: number;
+  ambientGlow?: AmbientGlowMode;
 }
 
 export interface PortalAccountStatus {

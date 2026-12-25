@@ -351,8 +351,13 @@ export const VodCatalogGrid: React.FC<VodCatalogGridProps> = ({
                       ? {
                           borderColor: 'var(--accent-border)',
                           boxShadow: '0 0 0 1px var(--accent-primary)',
+                          contentVisibility: 'auto',
+                          containIntrinsicSize: '180px 300px',
                         }
-                      : undefined
+                      : {
+                          contentVisibility: 'auto',
+                          containIntrinsicSize: '180px 300px',
+                        }
                   }
                 >
                   <div className="aspect-[2/3] bg-slate-900/90 relative overflow-hidden">
@@ -361,6 +366,7 @@ export const VodCatalogGrid: React.FC<VodCatalogGridProps> = ({
                         src={item.poster}
                         alt=""
                         loading="lazy"
+                        decoding="async"
                         className={`w-full h-full object-cover group-hover:scale-105 transition-transform duration-200 ${
                           isLocked ? 'blur-md opacity-45' : ''
                         }`}

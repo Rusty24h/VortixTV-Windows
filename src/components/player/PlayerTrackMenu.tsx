@@ -7,6 +7,7 @@ import type {
   VideoPictureSettings,
 } from '../../shared/types/playback';
 import type {
+  AmbientGlowMode,
   AppSettings,
   SubtitleEdgeKind,
   SubtitleFontKind,
@@ -599,8 +600,8 @@ export const PlayerTrackMenu: React.FC<PlayerTrackMenuProps> = ({
                 </div>
                 <div className="text-[10px] text-slate-400">
                   {isEmbeddedMpv
-                    ? 'Active on hardware MPV surface'
-                    : 'Applies automatically in native MPV'}
+                    ? 'Active in MPV'
+                    : 'Applies in MPV'}
                 </div>
               </div>
               <input
@@ -614,6 +615,47 @@ export const PlayerTrackMenu: React.FC<PlayerTrackMenuProps> = ({
                 className="w-3.5 h-3.5 accent-blue-500 cursor-pointer"
               />
             </label>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Ambient Cinema Glow
+                </span>
+                <span className="text-[10px] text-slate-400">
+                  {isEmbeddedMpv ? 'Stage glow' : 'Dynamic backlight'}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    { id: 'off' as AmbientGlowMode, label: 'Off' },
+                    { id: 'subtle' as AmbientGlowMode, label: 'Subtle' },
+                    { id: 'vivid' as AmbientGlowMode, label: 'Vivid' },
+                  ] as const
+                ).map((mode) => {
+                  const active = (settings?.ambientGlow || 'subtle') === mode.id;
+                  return (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      data-player-ambient-glow={mode.id}
+                      onClick={() => {
+                        onUpdateSettings?.({ ambientGlow: mode.id });
+                        onQuickFeedback(`Ambient Glow: ${mode.label}`);
+                      }}
+                      className={`py-1 rounded-lg text-[11px] font-medium cursor-pointer transition-colors ${
+                        active
+                          ? 'text-white font-semibold'
+                          : 'bg-white/5 hover:bg-white/15 text-slate-300'
+                      }`}
+                      style={active ? { background: 'var(--accent-primary)' } : undefined}
+                    >
+                      {mode.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
             <div className="space-y-1">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">

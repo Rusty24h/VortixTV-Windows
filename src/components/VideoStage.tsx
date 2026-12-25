@@ -40,7 +40,12 @@ import type {
   StreamTelemetrySnapshot,
   UnsupportedCodecNotice,
 } from '../shared/types/playback';
-import type { AppSettings, AspectRatioMode } from '../shared/types/profile';
+import type { AmbientGlowMode, AppSettings, AspectRatioMode } from '../shared/types/profile';
+import {
+  AMBIENT_CANVAS_HEIGHT,
+  AMBIENT_CANVAS_WIDTH,
+  getAmbientGpuCanvasConfig,
+} from '../core/ambientGlow';
 import { formatTimeSec, getDesktopBridge, type ActivePlaybackMedia } from '../core/desktopBridge';
 import {
   addVodBookmark,
@@ -178,6 +183,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const stageRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const mpvViewportRef = useRef<HTMLDivElement>(null);
+  const ambientInnerCanvasRef = useRef<HTMLCanvasElement>(null);
+  const ambientOuterCanvasRef = useRef<HTMLCanvasElement>(null);
   const [hasOpenDialog, setHasOpenDialog] = useState(false);
   const [showTelemetry, setShowTelemetry] = useState(true);
   const [showHealthGraph, setShowHealthGraph] = useState(false);
@@ -243,6 +250,160 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const isVodOrSeries = Boolean(
     media && (media.kind === 'vod' || media.kind === 'series' || isArchive)
   );
+  const ambientGlowMode: AmbientGlowMode =
+    settings?.reduceMotion || miniMode || compact || !media || isExternal
+      ? 'off'
+      : settings?.ambientGlow || 'subtle';
+
+  // Zero-readback GPU-accelerated Ambient Cinema Glow:
+  // Blits video frames directly onto tiny 32x18 GPU canvases at ~5.5 FPS with zero getImageData()
+  // and zero React re-renders (avoids 4K GPU->CPU readback stalls completely).
+  useEffect(() => {
+    const innerCanvas = ambientInnerCanvasRef.current;
+    const outerCanvas = ambientOuterCanvasRef.current;
+    const stageEl = stageRef.current;
+    const cfg = getAmbientGpuCanvasConfig(ambientGlowMode);
+    const winStats = window as unknown as {
+      __vortixAmbientGlowStats?: {
+        mode: AmbientGlowMode;
+        active: boolean;
+        engine: string;
+        sampleCount: number;
+        avgSampleMs: number;
+        gpuZeroReadback: boolean;
+      };
+    };
+
+    const clearCanvases = () => {
+      if (innerCanvas) {
+        innerCanvas.style.opacity = '0';
+        innerCanvas.style.filter = 'none';
+      }
+      if (outerCanvas) {
+        outerCanvas.style.opacity = '0';
+        outerCanvas.style.filter = 'none';
+      }
+      if (stageEl) {
+        stageEl.style.boxShadow = '';
+        stageEl.style.borderColor = '';
+      }
+    };
+
+    if (!cfg.active) {
+      clearCanvases();
+      winStats.__vortixAmbientGlowStats = {
+        mode: 'off',
+        active: false,
+        engine: telemetry.engine,
+        sampleCount: 0,
+        avgSampleMs: 0,
+        gpuZeroReadback: true,
+      };
+      return;
+    }
+
+    if (isEmbeddedMpv) {
+      if (innerCanvas) innerCanvas.style.opacity = '0';
+      if (outerCanvas) outerCanvas.style.opacity = '0';
+      if (stageEl && !isFullscreen) {
+        stageEl.style.boxShadow =
+          ambientGlowMode === 'vivid'
+            ? '0 0 38px -2px var(--accent-border), 0 0 76px -10px var(--accent-surface)'
+            : '0 0 24px -4px var(--accent-border)';
+        stageEl.style.borderColor = 'var(--accent-border)';
+      } else if (stageEl) {
+        stageEl.style.boxShadow = '';
+        stageEl.style.borderColor = '';
+      }
+      winStats.__vortixAmbientGlowStats = {
+        mode: ambientGlowMode,
+        active: true,
+        engine: 'mpv-embedded',
+        sampleCount: 0,
+        avgSampleMs: 0,
+        gpuZeroReadback: true,
+      };
+      return;
+    }
+
+    if (stageEl) {
+      stageEl.style.boxShadow = '';
+      stageEl.style.borderColor = '';
+    }
+
+    const innerCtx = innerCanvas?.getContext('2d', { alpha: false }) ?? null;
+    const outerCtx = outerCanvas?.getContext('2d', { alpha: false }) ?? null;
+    if (!innerCtx) return;
+
+    innerCtx.imageSmoothingEnabled = true;
+    if (outerCtx) outerCtx.imageSmoothingEnabled = true;
+
+    let sampleCount = 0;
+    let totalSampleMs = 0;
+    let paintedFirst = false;
+
+    const blitFrame = () => {
+      if (document.visibilityState !== 'visible') return;
+      const video = videoRef.current;
+      if (
+        !video ||
+        video.readyState < 2 ||
+        video.videoWidth <= 0 ||
+        video.videoHeight <= 0 ||
+        video.paused
+      ) {
+        return;
+      }
+      const t0 = performance.now();
+      try {
+        innerCtx.globalAlpha = paintedFirst ? cfg.blendAlpha : 1;
+        innerCtx.drawImage(video, 0, 0, AMBIENT_CANVAS_WIDTH, AMBIENT_CANVAS_HEIGHT);
+        if (innerCanvas) {
+          innerCanvas.style.filter = cfg.innerFilter;
+          innerCanvas.style.opacity = String(cfg.innerOpacity);
+        }
+        if (outerCtx && outerCanvas && !isFullscreen) {
+          outerCtx.globalAlpha = 1;
+          outerCtx.drawImage(innerCanvas!, 0, 0, AMBIENT_CANVAS_WIDTH, AMBIENT_CANVAS_HEIGHT);
+          outerCanvas.style.filter = cfg.outerFilter;
+          outerCanvas.style.opacity = String(cfg.outerOpacity);
+        } else if (outerCanvas) {
+          outerCanvas.style.opacity = '0';
+        }
+        paintedFirst = true;
+        const dt = performance.now() - t0;
+        sampleCount += 1;
+        totalSampleMs += dt;
+        winStats.__vortixAmbientGlowStats = {
+          mode: ambientGlowMode,
+          active: true,
+          engine: telemetry.engine,
+          sampleCount,
+          avgSampleMs: Math.round((totalSampleMs / sampleCount) * 1000) / 1000,
+          gpuZeroReadback: true,
+        };
+      } catch {
+        // Ignore transient decoder state errors
+      }
+    };
+
+    // Fade out any previous channel's glow while the new stream buffers
+    if (innerCanvas) innerCanvas.style.opacity = '0';
+    if (outerCanvas) outerCanvas.style.opacity = '0';
+
+    const video = videoRef.current;
+    const onVideoReady = () => blitFrame();
+    video?.addEventListener('playing', onVideoReady);
+    video?.addEventListener('loadeddata', onVideoReady);
+
+    blitFrame();
+    const timerId = setInterval(blitFrame, 180);
+    return () => {
+      clearInterval(timerId);
+      video?.removeEventListener('playing', onVideoReady);
+      video?.removeEventListener('loadeddata', onVideoReady);
+    };
+  }, [ambientGlowMode, isEmbeddedMpv, isExternal, isFullscreen, telemetry.engine, media?.id]);
 
   const pictureSettings = useMemo(
     () => getPictureSettingsFromAppSettings(settings),
@@ -1401,23 +1562,34 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   }, [media?.seriesSeasons, episodeDrawerSeasonNum]);
 
   return (
-    <div
-      ref={stageRef}
-      data-fullscreen={isFullscreen ? 'true' : 'false'}
-      data-osd-visible={showChrome ? 'true' : 'false'}
-      data-embedded-mpv={isEmbeddedMpv ? 'true' : 'false'}
-      onMouseMove={handleStageMouseMove}
-      onMouseDown={() => {
-        if (isFullscreen) setWakeNonce((n) => n + 1);
-      }}
-      className={`relative w-full bg-black overflow-hidden flex flex-col justify-between group ${
-        isFullscreen
-          ? showChrome
-            ? 'h-full rounded-none border-0'
-            : 'h-full rounded-none border-0 cursor-none'
-          : 'h-full rounded-xl border border-white/10'
-      } ${className}`}
-    >
+    <div className="relative w-full h-full flex">
+      <canvas
+        ref={ambientOuterCanvasRef}
+        width={AMBIENT_CANVAS_WIDTH}
+        height={AMBIENT_CANVAS_HEIGHT}
+        data-ambient-glow-outer="true"
+        aria-hidden="true"
+        className="absolute -inset-2.5 w-[calc(100%+20px)] h-[calc(100%+20px)] rounded-2xl pointer-events-none transition-opacity duration-500"
+        style={{ opacity: 0, willChange: 'opacity' }}
+      />
+      <div
+        ref={stageRef}
+        data-fullscreen={isFullscreen ? 'true' : 'false'}
+        data-osd-visible={showChrome ? 'true' : 'false'}
+        data-embedded-mpv={isEmbeddedMpv ? 'true' : 'false'}
+        data-ambient-glow={ambientGlowMode}
+        onMouseMove={handleStageMouseMove}
+        onMouseDown={() => {
+          if (isFullscreen) setWakeNonce((n) => n + 1);
+        }}
+        className={`relative z-[1] w-full bg-black overflow-hidden flex flex-col justify-between group transition-[box-shadow,border-color] duration-500 ${
+          isFullscreen
+            ? showChrome
+              ? 'h-full rounded-none border-0'
+              : 'h-full rounded-none border-0 cursor-none'
+            : 'h-full rounded-xl border border-white/10'
+        } ${className}`}
+      >
       {/* Top Overlay / Cinema Header */}
       {media && !(miniMode && !isFullscreen) && (!isEmbeddedMpv || showChrome) && (
         <div
@@ -1587,11 +1759,20 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           onDoubleClick={() => void toggleFullscreen()}
           className="relative flex-1 min-w-0 h-full bg-black flex items-center justify-center overflow-hidden"
         >
+          <canvas
+            ref={ambientInnerCanvasRef}
+            width={AMBIENT_CANVAS_WIDTH}
+            height={AMBIENT_CANVAS_HEIGHT}
+            data-ambient-glow-backdrop="true"
+            aria-hidden="true"
+            className="absolute inset-0 w-full h-full scale-110 pointer-events-none transition-opacity duration-500"
+            style={{ opacity: 0, willChange: 'opacity' }}
+          />
           <video
             ref={videoRef}
             data-aspect-mode={aspectMode}
             style={videoPictureFilter ? { filter: videoPictureFilter } : undefined}
-            className={`${videoAspectClass} bg-black ${isExternal || isEmbeddedMpv ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
+            className={`relative z-[1] ${videoAspectClass} bg-transparent ${isExternal || isEmbeddedMpv ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
             playsInline
             onDoubleClick={(e) => {
               e.stopPropagation();
@@ -1609,12 +1790,12 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                   color: 'var(--accent-bright)',
                 }}
               >
-                Native MPV Engine · D3D11 Hardware
+                MPV Player
               </div>
               <p className="text-xs text-slate-500">
                 {shouldHideEmbeddedHwnd
-                  ? 'Video paused visually while dialog is open · Audio active'
-                  : 'Rendering hardware video inside VortixTV…'}
+                  ? 'Video hidden while dialog is open · Audio active'
+                  : 'Loading video…'}
               </p>
             </div>
           )}
@@ -2416,6 +2597,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             onClose={() => onToggleEpisodesDrawer?.(false)}
           />
         )}
+      </div>
     </div>
   );
 };

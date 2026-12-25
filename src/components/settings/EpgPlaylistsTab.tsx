@@ -132,7 +132,7 @@ export const EpgPlaylistsTab: React.FC<EpgPlaylistsTabProps> = ({
         <div className="p-4 space-y-3">
           <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
             <span>
-              Click any region to add its free gzipped{' '}
+              Click any region to add its free{' '}
               <code className="text-slate-300">.xml.gz</code> guide feed (up to{' '}
               {MAX_EPG_SOURCE_URLS} active feeds).
             </span>
@@ -208,9 +208,8 @@ export const EpgPlaylistsTab: React.FC<EpgPlaylistsTabProps> = ({
       <SettingsGroup title="XMLTV EPG sources">
         <div className="p-4 space-y-3">
           <div className="text-xs text-slate-400">
-            Enter one URL per line (up to 5 feeds). Gzipped{' '}
-            <code className="text-slate-300">.xml.gz</code> feeds are stream-decompressed
-            automatically.
+            Enter one URL per line (up to 5 feeds). Both <code className="text-slate-300">.xml</code>{' '}
+            and <code className="text-slate-300">.xml.gz</code> feeds are supported.
           </div>
           <textarea
             rows={4}
@@ -232,7 +231,7 @@ export const EpgPlaylistsTab: React.FC<EpgPlaylistsTabProps> = ({
         </div>
 
         <SettingsToggleRow
-          title="Trigram fuzzy channel matching"
+          title="Smart fuzzy channel matching"
           description="Match channels to EPG entries even when naming conventions differ slightly."
           checked={settings.epgFuzzyEnabled}
           onChange={(next) => void onUpdateSettings({ epgFuzzyEnabled: next })}
