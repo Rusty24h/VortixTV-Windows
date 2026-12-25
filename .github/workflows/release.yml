@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -30,11 +31,19 @@ jobs:
           npm test
 
       - name: Bundle MPV for Windows x64
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npm run fetch:mpv
 
       - name: Build & Publish Windows x64 NSIS + Portable installers
+        shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           npm run build
-          npx electron-builder --win --publish always
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ("${{ github.ref }}" -like "refs/tags/v*") {
+            npx electron-builder --win --publish always
+          } else {
+            npx electron-builder --win --publish never
+          }

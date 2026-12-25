@@ -30,6 +30,79 @@ function find7zBinary() {
   return null;
 }
 
+const MPV_REPO = 'shinchiro/mpv-winbuild-cmake';
+const ASSET_NAME_RE = /^mpv-x86_64-\d{8}-git-[a-f0-9]+\.7z$/i;
+
+async function resolveLatestMpvAsset() {
+  const ghToken = (process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '').trim();
+  const apiHeaders = {
+    'User-Agent': 'VortixTV-Build',
+    Accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+    ...(ghToken ? { Authorization: `Bearer ${ghToken}` } : {}),
+  };
+
+  // 1. Primary: GitHub Releases REST API (authenticated when GITHUB_TOKEN/GH_TOKEN is set)
+  try {
+    const relRes = await fetch(`https://api.github.com/repos/${MPV_REPO}/releases/latest`, {
+      headers: apiHeaders,
+    });
+    if (relRes.ok) {
+      const rel = await relRes.json();
+      const asset = (rel.assets || []).find((a) => ASSET_NAME_RE.test(a.name));
+      if (asset?.browser_download_url) {
+        return {
+          name: asset.name,
+          size: Number(asset.size) || 0,
+          downloadUrl: asset.browser_download_url,
+        };
+      }
+    } else {
+      console.warn(
+        `[fetch-mpv] GitHub API returned HTTP ${relRes.status} (${ghToken ? 'authenticated' : 'unauthenticated'}) — falling back to web release lookup...`
+      );
+    }
+  } catch (err) {
+    console.warn(`[fetch-mpv] GitHub API error (${err.message}) — falling back to web release lookup...`);
+  }
+
+  // 2. Fallback: Resolve latest tag via web redirect + expanded_assets HTML (no API rate limit)
+  const latestPageRes = await fetch(`https://github.com/${MPV_REPO}/releases/latest`, {
+    headers: { 'User-Agent': 'VortixTV-Build' },
+    redirect: 'follow',
+  });
+  if (!latestPageRes.ok) {
+    throw new Error(`Release page HTTP ${latestPageRes.status}`);
+  }
+  const tagMatch = latestPageRes.url.match(/\/releases\/tag\/([^/?#]+)/i);
+  if (!tagMatch) {
+    throw new Error(`Could not resolve latest release tag from ${latestPageRes.url}`);
+  }
+  const tag = decodeURIComponent(tagMatch[1]);
+  const assetsRes = await fetch(
+    `https://github.com/${MPV_REPO}/releases/expanded_assets/${encodeURIComponent(tag)}`,
+    { headers: { 'User-Agent': 'VortixTV-Build', Accept: 'text/html' } }
+  );
+  if (!assetsRes.ok) {
+    throw new Error(`Expanded assets HTTP ${assetsRes.status}`);
+  }
+  const html = await assetsRes.text();
+  const hrefRe = /href="(\/shinchiro\/mpv-winbuild-cmake\/releases\/download\/[^"]+\.7z)"/gi;
+  let m;
+  while ((m = hrefRe.exec(html)) !== null) {
+    const relHref = m[1];
+    const fileName = decodeURIComponent(relHref.split('/').pop() || '');
+    if (ASSET_NAME_RE.test(fileName)) {
+      return {
+        name: fileName,
+        size: 0,
+        downloadUrl: `https://github.com${relHref}`,
+      };
+    }
+  }
+  throw new Error(`Could not find standard mpv-x86_64-*.7z asset in release ${tag}`);
+}
+
 async function main() {
   await fsp.mkdir(TARGET_DIR, { recursive: true });
   const targetExe = path.join(TARGET_DIR, 'mpv.exe');
@@ -38,24 +111,15 @@ async function main() {
     return;
   }
 
-  console.log('[fetch-mpv] Checking latest official Windows x64 MPV build (shinchiro/mpv-winbuild-cmake)...');
-  const relRes = await fetch('https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest', {
-    headers: { 'User-Agent': 'VortixTV-Build' },
-  });
-  if (!relRes.ok) {
-    throw new Error(`GitHub API HTTP ${relRes.status}`);
-  }
-  const rel = await relRes.json();
-  const asset = (rel.assets || []).find((a) => /^mpv-x86_64-\d{8}-git-[a-f0-9]+\.7z$/i.test(a.name));
-  if (!asset?.browser_download_url) {
-    throw new Error('Could not find standard mpv-x86_64-*.7z asset in latest release');
-  }
+  console.log(`[fetch-mpv] Checking latest official Windows x64 MPV build (${MPV_REPO})...`);
+  const asset = await resolveLatestMpvAsset();
 
   const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'vortix-mpv-'));
   const archivePath = path.join(tmpDir, asset.name);
   try {
-    console.log(`[fetch-mpv] Downloading ${asset.name} (${(asset.size / 1048576).toFixed(1)} MB)...`);
-    const dlRes = await fetch(asset.browser_download_url, {
+    const sizeLabel = asset.size > 0 ? ` (${(asset.size / 1048576).toFixed(1)} MB)` : '';
+    console.log(`[fetch-mpv] Downloading ${asset.name}${sizeLabel}...`);
+    const dlRes = await fetch(asset.downloadUrl, {
       headers: { 'User-Agent': 'VortixTV-Build' },
       redirect: 'follow',
     });
