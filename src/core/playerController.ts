@@ -13,6 +13,7 @@ import type { VortixDesktopApi } from '../shared/types/ipc';
 import type {
   ActivePlayerEngine,
   DetectedPlayersResult,
+  EmbeddedMpvStateEvent,
   ExternalControlCommand,
   ExternalLaunchResult,
   ExternalPlaybackStateEvent,
@@ -193,13 +194,19 @@ export interface PlayerControllerCallbacks {
     failedEngine: ActivePlayerEngine;
     reason: string;
   }) => Promise<PlaybackSourceInput | null>;
+  onRequestBackupChannelFailover?: (ctx: {
+    failedSource: PlaybackSourceInput;
+    reason: string;
+  }) => Promise<boolean>;
 }
 
 export interface PlayerControllerOptions {
   desktopBridge?: Pick<
     VortixDesktopApi,
     'detectPlayers' | 'browsePlayerExe' | 'launchExternal' | 'controlExternal' | 'onPlaybackState' | 'playback'
-  >;
+  > & {
+    embeddedMpv?: VortixDesktopApi['embeddedMpv'];
+  };
   callbacks?: PlayerControllerCallbacks;
   telemetryIntervalMs?: number;
 }
@@ -247,21 +254,31 @@ export class PlayerController {
   private lastProgressSaveAt = 0;
   private cachedDetectedPlayers: DetectedPlayersResult | null = null;
   private unsubExternalState: (() => void) | null = null;
+  private unsubEmbeddedMpvState: (() => void) | null = null;
   private videoListeners: Array<{ event: string; fn: EventListener }> = [];
 
   private autoReconnectEnabled = true;
+  private liveBackupFailoverEnabled = true;
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private liveWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
+  private liveStallCheckTimer: ReturnType<typeof setInterval> | null = null;
+  private lastLiveTimePos = -1;
+  private lastLiveProgressAt = 0;
   private wasHealthyLive = false;
   private attemptedLiveFormatFallback = false;
   private attemptedSameUrlHlsFallback = false;
+  private attemptedBackupChannelFailover = false;
   private fallbackInFlight = false;
   private preferredAudioLang = 'auto';
   private preferredSubLang = 'off';
   private appliedPreferredTracksForId = '';
   private audioNightMode = false;
   private audioDelayMs = 0;
+  private subDelaySec = 0;
+  private aspectMode: 'fit' | '16:9' | 'zoom' | 'stretch' = 'fit';
+  private currentVolume = 100;
+  private currentMuted = false;
 
   constructor(opts: PlayerControllerOptions = {}) {
     installDolbyAudioBridge();
@@ -274,6 +291,11 @@ export class PlayerController {
     if (this.bridge?.onPlaybackState) {
       this.unsubExternalState = this.bridge.onPlaybackState((evt) => {
         this.handleExternalStateEvent(evt);
+      });
+    }
+    if (this.bridge?.embeddedMpv?.onStateChanged) {
+      this.unsubEmbeddedMpvState = this.bridge.embeddedMpv.onStateChanged((evt) => {
+        this.handleEmbeddedMpvStateEvent(evt);
       });
     }
   }
@@ -308,19 +330,37 @@ export class PlayerController {
 
   public configureRuntimePreferences(prefs: {
     autoReconnectEnabled?: boolean;
+    liveBackupFailoverEnabled?: boolean;
     preferredAudioLang?: string;
     preferredSubLang?: string;
     audioNightMode?: boolean;
     audioDelayMs?: number;
+    subDelaySec?: number;
+    aspectMode?: 'fit' | '16:9' | 'zoom' | 'stretch';
   }): void {
     if (typeof prefs.autoReconnectEnabled === 'boolean') {
       this.autoReconnectEnabled = prefs.autoReconnectEnabled;
+    }
+    if (typeof prefs.liveBackupFailoverEnabled === 'boolean') {
+      this.liveBackupFailoverEnabled = prefs.liveBackupFailoverEnabled;
     }
     if (typeof prefs.preferredAudioLang === 'string') {
       this.preferredAudioLang = prefs.preferredAudioLang;
     }
     if (typeof prefs.preferredSubLang === 'string') {
       this.preferredSubLang = prefs.preferredSubLang;
+    }
+    if (typeof prefs.aspectMode === 'string') {
+      this.aspectMode = prefs.aspectMode;
+      if (this.activeEngine === 'mpv-embedded') {
+        void this.bridge?.embeddedMpv?.control({ action: 'setAspectMode', mode: prefs.aspectMode });
+      }
+    }
+    if (typeof prefs.subDelaySec === 'number') {
+      this.subDelaySec = prefs.subDelaySec;
+      if (this.activeEngine === 'mpv-embedded') {
+        void this.bridge?.embeddedMpv?.control({ action: 'setSubDelay', delaySec: prefs.subDelaySec });
+      }
     }
     if (typeof prefs.audioNightMode === 'boolean' || typeof prefs.audioDelayMs === 'number') {
       this.audioNightMode = prefs.audioNightMode ?? this.audioNightMode;
@@ -329,7 +369,58 @@ export class PlayerController {
         nightMode: this.audioNightMode,
         delayMs: this.audioDelayMs,
       });
+      if (this.activeEngine === 'mpv-embedded') {
+        if (typeof prefs.audioNightMode === 'boolean') {
+          void this.bridge?.embeddedMpv?.control({
+            action: 'setNightMode',
+            enabled: prefs.audioNightMode,
+          });
+        }
+        if (typeof prefs.audioDelayMs === 'number') {
+          void this.bridge?.embeddedMpv?.control({
+            action: 'setAudioDelay',
+            delayMs: prefs.audioDelayMs,
+          });
+        }
+      }
     }
+  }
+
+  private clearLiveStallMonitor(): void {
+    if (this.liveStallCheckTimer !== null) {
+      clearInterval(this.liveStallCheckTimer);
+      this.liveStallCheckTimer = null;
+    }
+    this.lastLiveTimePos = -1;
+    this.lastLiveProgressAt = 0;
+  }
+
+  private startLiveStallMonitor(source: PlaybackSourceInput): void {
+    this.clearLiveStallMonitor();
+    if (!source.isLive) return;
+    this.lastLiveProgressAt = Date.now();
+    this.liveStallCheckTimer = setInterval(() => {
+      if (this.currentSource !== source || this.fallbackInFlight || this.reconnectTimer !== null) {
+        return;
+      }
+      if (!this.wasHealthyLive) return;
+      if (this.telemetry.paused) {
+        this.lastLiveProgressAt = Date.now();
+        return;
+      }
+      const pos = this.telemetry.positionSec;
+      const now = Date.now();
+      if (this.lastLiveTimePos < 0 || Math.abs(pos - this.lastLiveTimePos) >= 0.25) {
+        this.lastLiveTimePos = pos;
+        this.lastLiveProgressAt = now;
+        return;
+      }
+      // Stream has been frozen for >= 9.5 seconds while unpaused -> silent reconnect / backup failover
+      if (now - this.lastLiveProgressAt >= 9500) {
+        this.lastLiveProgressAt = now;
+        void this.tryLiveFallbackOrReconnect(this.activeEngine, 'stream frozen');
+      }
+    }, 2000);
   }
 
   private clearReconnectTimer(): void {
@@ -365,8 +456,9 @@ export class PlayerController {
     reason: string
   ): Promise<boolean> {
     const sourceSnapshot = this.currentSource;
+    const isEmbeddedMpv = failedEngine === 'mpv-embedded';
     const video = this.videoEl;
-    if (!sourceSnapshot?.isLive || !video || this.fallbackInFlight) {
+    if (!sourceSnapshot?.isLive || (!isEmbeddedMpv && !video) || this.fallbackInFlight) {
       return false;
     }
     this.clearLiveWatchdog();
@@ -381,7 +473,7 @@ export class PlayerController {
           failedEngine,
           reason,
         });
-        if (altSource && this.currentSource === sourceSnapshot && this.videoEl) {
+        if (altSource && this.currentSource === sourceSnapshot) {
           const isTargetHls =
             altSource.preferredEngine === 'hls' ||
             /\.m3u8(?:$|[?#])|[?&](?:output|type|extension|format)=m3u8/i.test(
@@ -393,7 +485,11 @@ export class PlayerController {
               : 'Falling back to MPEG-TS (.ts) stream…'
           );
           this.fallbackInFlight = false;
-          await this.load(altSource, this.videoEl, true);
+          if (isEmbeddedMpv) {
+            await this.loadEmbeddedMpv(altSource, true);
+          } else if (this.videoEl) {
+            await this.load(altSource, this.videoEl, true);
+          }
           return true;
         }
       } catch {
@@ -404,7 +500,7 @@ export class PlayerController {
     }
 
     // 2. If mpegts.js failed on an extensionless/disguised HLS URL, retry the same proxy URL directly with hls.js
-    if (failedEngine === 'mpegts' && !this.attemptedSameUrlHlsFallback) {
+    if (failedEngine === 'mpegts' && !this.attemptedSameUrlHlsFallback && video) {
       this.attemptedSameUrlHlsFallback = true;
       this.fallbackInFlight = true;
       try {
@@ -421,15 +517,41 @@ export class PlayerController {
       }
     }
 
-    // 3. Standard live auto-reconnect backoff
-    return this.scheduleAutoReconnect(reason);
+    // 3. Standard live auto-reconnect backoff (up to 3 attempts)
+    if (this.scheduleAutoReconnect(reason)) {
+      return true;
+    }
+
+    // 4. Smart Backup Channel Failover (auto-switch to matching mirror feed e.g. RAW -> FHD -> HD)
+    if (
+      this.liveBackupFailoverEnabled &&
+      !this.attemptedBackupChannelFailover &&
+      this.callbacks.onRequestBackupChannelFailover
+    ) {
+      this.attemptedBackupChannelFailover = true;
+      this.fallbackInFlight = true;
+      try {
+        const switched = await this.callbacks.onRequestBackupChannelFailover({
+          failedSource: sourceSnapshot,
+          reason,
+        });
+        return Boolean(switched);
+      } catch {
+        return false;
+      } finally {
+        this.fallbackInFlight = false;
+      }
+    }
+
+    return false;
   }
 
   private scheduleAutoReconnect(reason: string): boolean {
+    const isEmbeddedMpv = this.activeEngine === 'mpv-embedded';
     if (
       !this.autoReconnectEnabled ||
       !this.currentSource?.isLive ||
-      !this.videoEl ||
+      (!isEmbeddedMpv && !this.videoEl) ||
       this.reconnectAttempts >= 3
     ) {
       return false;
@@ -437,15 +559,19 @@ export class PlayerController {
     this.clearReconnectTimer();
     this.reconnectAttempts += 1;
     const attempt = this.reconnectAttempts;
-    const delayMs = attempt === 1 ? 1500 : attempt === 2 ? 3000 : 6000;
+    const delayMs = attempt === 1 ? 1200 : attempt === 2 ? 2500 : 4500;
     const sourceSnapshot = this.currentSource;
     this.callbacks.onStatus?.(
       `Stream interrupted (${reason}) — reconnecting (${attempt}/3)…`
     );
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      if (this.currentSource !== sourceSnapshot || !this.videoEl) return;
-      void this.load(sourceSnapshot, this.videoEl, true);
+      if (this.currentSource !== sourceSnapshot) return;
+      if (isEmbeddedMpv) {
+        void this.loadEmbeddedMpv(sourceSnapshot, true);
+      } else if (this.videoEl) {
+        void this.load(sourceSnapshot, this.videoEl, true);
+      }
     }, delayMs);
     return true;
   }
@@ -495,13 +621,18 @@ export class PlayerController {
     }
     this.clearReconnectTimer();
     this.clearLiveWatchdog();
+    this.clearLiveStallMonitor();
     if (!isReconnect) {
       this.reconnectAttempts = 0;
       this.appliedPreferredTracksForId = '';
       this.wasHealthyLive = false;
       this.attemptedLiveFormatFallback = false;
       this.attemptedSameUrlHlsFallback = false;
+      this.attemptedBackupChannelFailover = false;
       this.fallbackInFlight = false;
+    }
+    if (this.activeEngine === 'mpv-embedded') {
+      await this.bridge?.embeddedMpv?.stop().catch(() => undefined);
     }
     await this.stopWebPlayback();
 
@@ -538,6 +669,7 @@ export class PlayerController {
         await this.startHtml5Engine(this.videoEl, source);
       }
       this.armLiveWatchdog(source, this.activeEngine);
+      this.startLiveStallMonitor(source);
     } catch (err) {
       // Fallback to native HTML5 <video> if MSE engine fails to initialize
       if (engine !== 'html5' && this.videoEl) {
@@ -556,16 +688,81 @@ export class PlayerController {
   }
 
   /**
-   * One-click fallback to external MPV or VLC preserving the current playback timestamp.
+   * Loads a stream inside the embedded in-window native MPV engine (hardware D3D11/HEVC/HDR/DTS/ASS).
+   */
+  public async loadEmbeddedMpv(
+    source: PlaybackSourceInput,
+    isReconnect = false
+  ): Promise<ActivePlayerEngine> {
+    if (!this.bridge?.embeddedMpv) {
+      throw new Error('Embedded MPV bridge is unavailable');
+    }
+    this.clearReconnectTimer();
+    this.clearLiveWatchdog();
+    this.clearLiveStallMonitor();
+    if (!isReconnect) {
+      this.reconnectAttempts = 0;
+      this.appliedPreferredTracksForId = '';
+      this.wasHealthyLive = false;
+      this.attemptedLiveFormatFallback = false;
+      this.attemptedSameUrlHlsFallback = false;
+      this.attemptedBackupChannelFailover = false;
+      this.fallbackInFlight = false;
+    }
+    if (this.activeExternalPlayer) {
+      await this.controlExternal({ action: 'stop' }).catch(() => undefined);
+      this.activeExternalPlayer = null;
+      this.activeExternalSessionId = null;
+    }
+    await this.stopWebPlayback();
+
+    this.currentSource = source;
+    this.activeEngine = 'mpv-embedded';
+    this.telemetry = {
+      ...emptyTelemetry(),
+      engine: 'mpv-embedded',
+      paused: false,
+      positionSec: Math.max(0, source.resumeSec || 0),
+    };
+    this.emitTelemetry();
+
+    const res = await this.bridge.embeddedMpv.load({
+      proxyUrl: source.proxyUrl,
+      mediaId: source.mediaId,
+      title: source.title,
+      isLive: source.isLive,
+      resumeSec: source.isLive ? 0 : source.resumeSec,
+      volume: this.currentMuted ? 0 : this.currentVolume,
+      aspectMode: this.aspectMode,
+      nightMode: this.audioNightMode,
+      audioDelayMs: this.audioDelayMs,
+      subDelaySec: this.subDelaySec,
+      playbackRate: source.isLive ? 1 : this.telemetry.playbackRate || 1,
+    });
+    if (!res.ok) {
+      const errMsg = res.error || 'Failed to start embedded MPV';
+      this.callbacks.onError?.({ message: errMsg, recoverable: false, engine: 'mpv-embedded' });
+      throw new Error(errMsg);
+    }
+
+    if (source.isLive) {
+      this.startLiveStallMonitor(source);
+    }
+    return 'mpv-embedded';
+  }
+
+  /**
+   * One-click fallback to embedded MPV, external MPV, or VLC preserving the current playback timestamp.
    */
   public async fallbackToExternal(
-    preferredPlayer?: ExternalPlayerKind
-  ): Promise<ExternalLaunchResult> {
+    preferredPlayer?: ExternalPlayerKind,
+    opts?: { forceExternalWindow?: boolean }
+  ): Promise<ExternalLaunchResult | { embedded: true }> {
     if (!this.bridge) {
       throw new Error('window.vortixDesktop bridge is unavailable');
     }
     if (!this.currentSource) {
-      throw new Error('No active stream to hand off to an external player');
+      throw new Error('No active stream to hand off to MPV or VLC');
     }
 
     const resumeSec =
@@ -586,6 +783,24 @@ export class PlayerController {
     }
 
     const source = this.currentSource;
+
+    // Prefer in-window embedded MPV unless caller explicitly requests a pop-out external window
+    if (
+      chosen === 'mpv' &&
+      !opts?.forceExternalWindow &&
+      this.activeEngine !== 'mpv-embedded' &&
+      this.bridge.embeddedMpv
+    ) {
+      await this.loadEmbeddedMpv({
+        ...source,
+        resumeSec: source.isLive ? 0 : resumeSec,
+      });
+      return { embedded: true };
+    }
+
+    if (this.activeEngine === 'mpv-embedded') {
+      await this.bridge.embeddedMpv?.stop().catch(() => undefined);
+    }
     await this.stopWebPlayback();
     return this.launchExternal({
       player: chosen,
@@ -633,6 +848,10 @@ export class PlayerController {
   }
 
   public async play(): Promise<void> {
+    if (this.activeEngine === 'mpv-embedded') {
+      await this.bridge?.embeddedMpv?.control({ action: 'play' });
+      return;
+    }
     if (this.activeExternalPlayer) {
       await this.controlExternal({ action: 'resume' });
       return;
@@ -643,6 +862,10 @@ export class PlayerController {
   }
 
   public async pause(): Promise<void> {
+    if (this.activeEngine === 'mpv-embedded') {
+      await this.bridge?.embeddedMpv?.control({ action: 'pause' });
+      return;
+    }
     if (this.activeExternalPlayer) {
       await this.controlExternal({ action: 'pause' });
       return;
@@ -654,6 +877,10 @@ export class PlayerController {
 
   public async seek(positionSec: number): Promise<void> {
     const safeSec = Math.max(0, positionSec);
+    if (this.activeEngine === 'mpv-embedded') {
+      await this.bridge?.embeddedMpv?.control({ action: 'seek', positionSec: safeSec });
+      return;
+    }
     if (this.activeExternalPlayer) {
       await this.controlExternal({ action: 'seek', positionSec: safeSec });
       return;
@@ -665,6 +892,12 @@ export class PlayerController {
 
   public async setVolume(volume0To100: number): Promise<void> {
     const clamped = Math.max(0, Math.min(100, volume0To100));
+    this.currentVolume = clamped;
+    this.currentMuted = clamped === 0;
+    if (this.activeEngine === 'mpv-embedded') {
+      await this.bridge?.embeddedMpv?.control({ action: 'setVolume', volume: clamped });
+      return;
+    }
     if (this.activeExternalPlayer) {
       await this.controlExternal({ action: 'setVolume', volume: clamped });
       return;
@@ -676,7 +909,9 @@ export class PlayerController {
 
   public setPlaybackRate(rate: number): number {
     const clamped = Math.max(0.5, Math.min(2.0, Math.round(rate * 100) / 100));
-    if (this.videoEl) {
+    if (this.activeEngine === 'mpv-embedded') {
+      void this.bridge?.embeddedMpv?.control({ action: 'setSpeed', speed: clamped });
+    } else if (this.videoEl) {
       this.videoEl.playbackRate = clamped;
     }
     this.telemetry.playbackRate = clamped;
@@ -685,6 +920,10 @@ export class PlayerController {
   }
 
   public async setAudioTrack(trackId: string | number): Promise<void> {
+    if (this.activeEngine === 'mpv-embedded') {
+      await this.bridge?.embeddedMpv?.control({ action: 'setAudioTrack', trackId });
+      return;
+    }
     if (this.activeExternalPlayer) {
       await this.controlExternal({ action: 'setAudioTrack', trackId });
       return;
@@ -701,6 +940,10 @@ export class PlayerController {
   }
 
   public async setSubtitleTrack(trackId: string | number | 'no'): Promise<void> {
+    if (this.activeEngine === 'mpv-embedded') {
+      await this.bridge?.embeddedMpv?.control({ action: 'setSubtitleTrack', trackId });
+      return;
+    }
     if (this.activeExternalPlayer) {
       await this.controlExternal({ action: 'setSubtitleTrack', trackId });
       return;
@@ -712,7 +955,7 @@ export class PlayerController {
         this.shakaInstance.selectTextTrack(null);
       } else {
         const tracks = this.shakaInstance.getTextTracks();
-        const found = tracks.find((t) => t.id === trackId || t.language === String(trackId));
+        const found = tracks.find((t) => t.id === trackId || t.language === String(t.id));
         if (found) {
           this.shakaInstance.selectTextTrack(found);
         }
@@ -723,11 +966,16 @@ export class PlayerController {
   public async stop(): Promise<void> {
     this.clearReconnectTimer();
     this.clearLiveWatchdog();
+    this.clearLiveStallMonitor();
     this.reconnectAttempts = 0;
     this.wasHealthyLive = false;
     this.attemptedLiveFormatFallback = false;
     this.attemptedSameUrlHlsFallback = false;
+    this.attemptedBackupChannelFailover = false;
     this.fallbackInFlight = false;
+    if (this.activeEngine === 'mpv-embedded') {
+      await this.bridge?.embeddedMpv?.stop().catch(() => undefined);
+    }
     if (this.activeExternalPlayer) {
       await this.controlExternal({ action: 'stop' });
       this.activeExternalPlayer = null;
@@ -744,6 +992,10 @@ export class PlayerController {
     if (this.unsubExternalState) {
       this.unsubExternalState();
       this.unsubExternalState = null;
+    }
+    if (this.unsubEmbeddedMpvState) {
+      this.unsubEmbeddedMpvState();
+      this.unsubEmbeddedMpvState = null;
     }
     this.detachVideoListeners();
     this.videoEl = null;
@@ -826,9 +1078,11 @@ export class PlayerController {
           return;
         }
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-          if (!this.scheduleAutoReconnect(data.details || 'network')) {
-            hls.startLoad();
-          }
+          void this.tryLiveFallbackOrReconnect('hls', data.details || 'network').then((handled) => {
+            if (!handled) {
+              hls.startLoad();
+            }
+          });
         } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
           hls.recoverMediaError();
         } else {
@@ -1266,6 +1520,60 @@ export class PlayerController {
       });
     } catch {
       // ignore
+    }
+  }
+
+  private handleEmbeddedMpvStateEvent(evt: EmbeddedMpvStateEvent): void {
+    if (this.activeEngine !== 'mpv-embedded') return;
+    this.telemetry.engine = 'mpv-embedded';
+    this.telemetry.width = evt.width || this.telemetry.width;
+    this.telemetry.height = evt.height || this.telemetry.height;
+    this.telemetry.resolutionLabel = formatResolutionLabel(
+      this.telemetry.width,
+      this.telemetry.height
+    );
+    this.telemetry.fps = evt.fps || this.telemetry.fps;
+    this.telemetry.bitrateKbps = evt.bitrateKbps || this.telemetry.bitrateKbps;
+    this.telemetry.droppedFrames = evt.droppedFrames || 0;
+    this.telemetry.videoCodec = evt.videoCodec || this.telemetry.videoCodec;
+    this.telemetry.audioCodec = evt.audioCodec || this.telemetry.audioCodec;
+    this.telemetry.positionSec = evt.positionSec;
+    this.telemetry.durationSec = evt.durationSec;
+    this.telemetry.paused = evt.paused;
+    this.telemetry.playbackRate = evt.playbackRate || 1;
+    this.telemetry.audioTracks = evt.tracks.filter((t) => t.type === 'audio');
+    this.telemetry.subtitleTracks = evt.tracks.filter((t) => t.type === 'sub');
+    if (evt.state === 'playing' && this.currentSource?.isLive) {
+      this.wasHealthyLive = true;
+      this.reconnectAttempts = 0;
+    }
+    this.emitTelemetry();
+    this.maybeApplyPreferredTracks();
+
+    if (evt.state === 'ended' && evt.eof) {
+      this.callbacks.onEnded?.({
+        eof: true,
+        mediaId: evt.mediaId,
+        engine: 'mpv-embedded',
+      });
+    } else if (evt.state === 'error' && evt.error) {
+      if (this.currentSource?.isLive) {
+        void this.tryLiveFallbackOrReconnect('mpv-embedded', evt.error).then((handled) => {
+          if (!handled) {
+            this.callbacks.onError?.({
+              message: evt.error || 'Embedded MPV error',
+              recoverable: false,
+              engine: 'mpv-embedded',
+            });
+          }
+        });
+      } else {
+        this.callbacks.onError?.({
+          message: evt.error,
+          recoverable: false,
+          engine: 'mpv-embedded',
+        });
+      }
     }
   }
 

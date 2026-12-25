@@ -20,6 +20,7 @@ import { getWindowStateSnapshot, registerIpcHandlers } from './ipc/registerHandl
 import { AppUpdateService, type ElectronUpdaterLike } from './services/appUpdateService';
 import { CatalogIndexClient } from './services/catalogIndexClient';
 import { DvrRecorderService } from './services/dvrRecorder';
+import { EmbeddedMpvController } from './services/embeddedMpv';
 import { EpgMappingStore } from './services/epgMappingStore';
 import { LocalProxyService } from './services/localProxy';
 import { M3uService } from './services/m3uService';
@@ -49,6 +50,7 @@ let localProxy: LocalProxyService | null = null;
 let catalogIndex: CatalogIndexClient | null = null;
 let mpvPlayer: MpvPlayerController | null = null;
 let vlcPlayer: VlcPlayerController | null = null;
+let embeddedMpv: EmbeddedMpvController | null = null;
 let dvrRecorder: DvrRecorderService | null = null;
 let vodDownloader: VodDownloaderService | null = null;
 let pendingPlaylistFile: string | null = null;
@@ -438,6 +440,15 @@ if (!singleInstanceLock) {
       progressStore,
       onStateChange: broadcastExternalState,
     });
+    embeddedMpv = new EmbeddedMpvController({
+      progressStore,
+      onStateChange: (evt) => {
+        updateKeepAwake(-2, evt.state === 'playing' || evt.state === 'buffering');
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send(IPC_CHANNELS.EMBEDDED_MPV_STATE_CHANGED, evt);
+        }
+      },
+    });
 
     catalogIndex = new CatalogIndexClient({
       userDataDir,
@@ -500,6 +511,7 @@ if (!singleInstanceLock) {
       progressStore,
       mpvPlayer,
       vlcPlayer,
+      embeddedMpv,
       tmdb,
       trakt,
       dvrRecorder,
@@ -511,6 +523,7 @@ if (!singleInstanceLock) {
 
     const initialSettings = await profileStore.getSettings().catch(() => undefined);
     mainWindow = createMainWindow(profileStore, initialSettings);
+    embeddedMpv.attachParentWindow(mainWindow);
 
     // Windows System Tray for background DVR/downloads & quick restore
     if (!process.argv.includes('--smoke-test')) {
@@ -650,6 +663,7 @@ if (!singleInstanceLock) {
         vodDownloader ? vodDownloader.pauseAll() : Promise.resolve(),
         mpvPlayer ? mpvPlayer.disposeAll() : Promise.resolve(),
         vlcPlayer ? vlcPlayer.disposeAll() : Promise.resolve(),
+        embeddedMpv ? embeddedMpv.dispose() : Promise.resolve(),
         localProxy ? localProxy.stop() : Promise.resolve(),
         catalogIndex ? catalogIndex.shutdown() : Promise.resolve(),
       ]),

@@ -31,6 +31,10 @@ import type {
 } from './profile';
 import type {
   DetectedPlayersResult,
+  EmbeddedMpvBounds,
+  EmbeddedMpvControlCommand,
+  EmbeddedMpvLoadRequest,
+  EmbeddedMpvStateEvent,
   ExternalControlRequest,
   ExternalLaunchRequest,
   ExternalLaunchResult,
@@ -193,6 +197,15 @@ export interface VortixDesktopApi {
   launchExternal(req: ExternalLaunchRequest): Promise<ExternalLaunchResult>;
   controlExternal(req: ExternalControlRequest): Promise<boolean>;
   onPlaybackState(callback: (event: ExternalPlaybackStateEvent) => void): () => void;
+  embeddedMpv: {
+    load(req: EmbeddedMpvLoadRequest): Promise<{ ok: boolean; exePath?: string; error?: string }>;
+    stop(): Promise<boolean>;
+    setBounds(bounds: EmbeddedMpvBounds): Promise<boolean>;
+    setVisible(visible: boolean): Promise<boolean>;
+    control(command: EmbeddedMpvControlCommand): Promise<boolean>;
+    getState(): Promise<EmbeddedMpvStateEvent>;
+    onStateChanged(callback: (event: EmbeddedMpvStateEvent) => void): () => void;
+  };
   stalker: {
     authenticate(profile: PortalProfile): Promise<StalkerAuthResult>;
     getGenres(profile: PortalProfile): Promise<CatalogCategory[]>;

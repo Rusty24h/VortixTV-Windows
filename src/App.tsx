@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Maximize2, Pin, X } from 'lucide-react';
 import type {
   CatalogCategory,
   CatalogItem,
@@ -61,16 +60,28 @@ import {
   type EpgReminder,
   type ScheduledDvrJob,
 } from './core/epgScheduler';
+import { findBackupChannels, normalizeChannelTitleForBackup } from './core/liveFailover';
 import { PlayerController } from './core/playerController';
 import {
   isBackupOverdue,
   resolveKeymap,
   setPreferredClockFormat,
 } from './core/systemTools';
+import {
+  createCustomList,
+  deleteCustomList,
+  getProfileLists,
+  removeItemFromList,
+  renameCustomList,
+  toggleItemInList,
+  WATCHLIST_ID,
+  type LocalMediaList,
+} from './core/watchlistStore';
 import { applyDocumentLanguage, loadLocale, translate } from './i18n';
 import { CommandPalette } from './components/CommandPalette';
 import { DownloadsDvrView } from './components/DownloadsDvrView';
 import { EpgGridModal } from './components/EpgGridModal';
+import { FloatingMiniPlayer } from './components/FloatingMiniPlayer';
 import { HomeHubView } from './components/HomeHubView';
 import { LibraryView } from './components/LibraryView';
 import { LiveTvWorkspace } from './components/LiveTvWorkspace';
@@ -246,7 +257,9 @@ export const App: React.FC = () => {
   }>({ categoryId: '*', query: '', sortBy: 'default', page: 0 });
   const [progressRecords, setProgressRecords] = useState<PlaybackProgressRecord[]>([]);
   const [favorites, setFavorites] = useState<FavoriteEntry[]>([]);
+  const [localLists, setLocalLists] = useState<LocalMediaList[]>(() => getProfileLists('default'));
   const [history, setHistory] = useState<WatchHistoryEntry[]>([]);
+  const triedBackupIdsRef = useRef<Set<string>>(new Set());
   const [dvrRecordings, setDvrRecordings] = useState<DvrRecordingRecord[]>([]);
   const [vodDownloads, setVodDownloads] = useState<VodDownloadRecord[]>([]);
   const [offlineTheaterOpen, setOfflineTheaterOpen] = useState(false);
@@ -408,8 +421,16 @@ export const App: React.FC = () => {
               settingsRef.current.autoFallbackExternalMpv &&
               detectedPlayersRef.current?.mpv.found
             ) {
-              showToast(`Unsupported codec (${notice.detectedCodecs.join('/')}) — launching bundled MPV…`);
-              void controller.fallbackToExternal('mpv').then(() => setUnsupportedCodec(null)).catch(() => undefined);
+              const forceExternal = settingsRef.current.mpvWindowMode === 'external';
+              showToast(
+                `Unsupported codec (${notice.detectedCodecs.join('/')}) — switching to ${
+                  forceExternal ? 'external MPV' : 'embedded native MPV'
+                }…`
+              );
+              void controller
+                .fallbackToExternal('mpv', { forceExternalWindow: forceExternal })
+                .then(() => setUnsupportedCodec(null))
+                .catch(() => undefined);
             }
           },
           onEnded: (info) => {
@@ -503,6 +524,46 @@ export const App: React.FC = () => {
               preferredEngine: isAltHls ? 'hls' : 'mpegts',
             };
           },
+          onRequestBackupChannelFailover: async ({ reason }) => {
+            const bridge = getDesktopBridge();
+            const media = activeMediaRef.current;
+            const currentCh = media?.sourceChannel;
+            const profId = activeProfileIdRef.current;
+            if (
+              !bridge ||
+              !currentCh ||
+              media?.kind !== 'live' ||
+              media.isArchive ||
+              settingsRef.current.liveBackupFailoverEnabled === false
+            ) {
+              return false;
+            }
+            triedBackupIdsRef.current.add(currentCh.id);
+            const normQuery = normalizeChannelTitleForBackup(currentCh.name);
+            let pool: CatalogItem[] = liveChannelsRef.current.slice();
+            if (profId && normQuery.length >= 3) {
+              const res = await bridge.catalog
+                .search({
+                  profileId: profId,
+                  query: normQuery,
+                  kinds: ['live'],
+                  limit: 40,
+                })
+                .catch(() => ({ items: [] as CatalogItem[] }));
+              pool = [...pool, ...(res.items || [])];
+            }
+            const backups = findBackupChannels(currentCh, pool, triedBackupIdsRef.current, 5);
+            const nextBackup = backups.find(
+              (b) => !isItemLocked(b, settingsRef.current, false)
+            );
+            if (!nextBackup || !handlePlayChannelRef.current) {
+              return false;
+            }
+            triedBackupIdsRef.current.add(nextBackup.id);
+            showToast(`Stream ${reason} — auto-switching to backup: ${nextBackup.name}`);
+            void handlePlayChannelRef.current(nextBackup);
+            return true;
+          },
         },
       }),
     [refreshProgress, sendTraktScrobble, showToast]
@@ -512,6 +573,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     controller.configureRuntimePreferences({
       autoReconnectEnabled: settings.autoReconnectEnabled !== false,
+      liveBackupFailoverEnabled: settings.liveBackupFailoverEnabled !== false,
       preferredAudioLang: settings.preferredAudioLang || 'auto',
       preferredSubLang: settings.preferredSubLang || 'off',
       audioNightMode: Boolean(settings.audioNightMode),
@@ -520,6 +582,7 @@ export const App: React.FC = () => {
   }, [
     controller,
     settings.autoReconnectEnabled,
+    settings.liveBackupFailoverEnabled,
     settings.preferredAudioLang,
     settings.preferredSubLang,
     settings.audioNightMode,
@@ -1069,6 +1132,7 @@ export const App: React.FC = () => {
         bridge.history.list(active.id).catch(() => []),
       ]);
       setFavorites(favList);
+      setLocalLists(getProfileLists(active.id));
       setHistory(histList);
       const hasCached = await loadCachedCatalogFromWorker(active);
       if (
@@ -1264,7 +1328,17 @@ export const App: React.FC = () => {
       setUnsupportedCodec(null);
       setActiveMedia(media);
       try {
-        if (playerChoice === 'mpv' || playerChoice === 'vlc') {
+        if (playerChoice === 'mpv' && (settings.mpvWindowMode || 'embedded') === 'embedded') {
+          await controller.loadEmbeddedMpv({
+            proxyUrl: media.proxyUrl,
+            originalUrl: media.originalUrl,
+            mediaId: media.id,
+            title: media.title,
+            isLive: media.kind === 'live' && !media.isArchive,
+            resumeSec: media.resumeSec,
+            drmMeta: media.drmMeta,
+          });
+        } else if (playerChoice === 'mpv' || playerChoice === 'vlc') {
           await controller.launchExternal({
             player: playerChoice,
             proxyUrl: media.proxyUrl,
@@ -1287,7 +1361,7 @@ export const App: React.FC = () => {
         showToast(err instanceof Error ? err.message : String(err));
       }
     },
-    [controller, preferredPlayer, showToast]
+    [controller, preferredPlayer, settings.mpvWindowMode, showToast]
   );
 
   const resolveStreamToProxy = useCallback(
@@ -1534,6 +1608,9 @@ export const App: React.FC = () => {
       const prevCh = activeMediaRef.current?.sourceChannel;
       if (prevCh && prevCh.id !== channel.id) {
         setPreviousLiveChannel(prevCh);
+        if (normalizeChannelTitleForBackup(prevCh.name) !== normalizeChannelTitleForBackup(channel.name)) {
+          triedBackupIdsRef.current.clear();
+        }
       }
       const ownerProfile = channel.sourceProfileId
         ? profiles.find((p) => p.id === channel.sourceProfileId) || undefined
@@ -1852,15 +1929,74 @@ export const App: React.FC = () => {
   );
 
   const handleFallbackToExternal = useCallback(
-    async (player?: ExternalPlayerKind) => {
+    async (player?: ExternalPlayerKind, opts?: { forceExternalWindow?: boolean }) => {
       try {
-        await controller.fallbackToExternal(player);
+        const forceExternal =
+          opts?.forceExternalWindow ??
+          (player === 'mpv' && settings.mpvWindowMode === 'external');
+        await controller.fallbackToExternal(player, { forceExternalWindow: forceExternal });
         setUnsupportedCodec(null);
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err));
       }
     },
-    [controller, showToast]
+    [controller, settings.mpvWindowMode, showToast]
+  );
+
+  const handleToggleLocalListItem = useCallback(
+    (listId: string, item: CatalogItem) => {
+      const pid = activeProfileIdRef.current || activeProfileId || 'default';
+      const res = toggleItemInList(pid, listId, item);
+      setLocalLists(res.lists);
+      const listName = res.lists.find((l) => l.id === listId)?.name || 'List';
+      showToast(
+        res.added ? `Added "${item.name}" to ${listName}` : `Removed "${item.name}" from ${listName}`
+      );
+    },
+    [activeProfileId, showToast]
+  );
+
+  const handleCreateLocalList = useCallback(
+    (name: string, initialItem?: CatalogItem) => {
+      const pid = activeProfileIdRef.current || activeProfileId || 'default';
+      const res = createCustomList(pid, name);
+      if (!res.created) return;
+      if (initialItem) {
+        const toggled = toggleItemInList(pid, res.created.id, initialItem);
+        setLocalLists(toggled.lists);
+        showToast(`Created "${res.created.name}" and added "${initialItem.name}"`);
+      } else {
+        setLocalLists(res.lists);
+        showToast(`Created list "${res.created.name}"`);
+      }
+    },
+    [activeProfileId, showToast]
+  );
+
+  const handleRenameLocalList = useCallback(
+    (listId: string, name: string) => {
+      const pid = activeProfileIdRef.current || activeProfileId || 'default';
+      setLocalLists(renameCustomList(pid, listId, name));
+      showToast(`Renamed list to "${name}"`);
+    },
+    [activeProfileId, showToast]
+  );
+
+  const handleDeleteLocalList = useCallback(
+    (listId: string) => {
+      const pid = activeProfileIdRef.current || activeProfileId || 'default';
+      setLocalLists(deleteCustomList(pid, listId));
+      showToast('Deleted custom list.');
+    },
+    [activeProfileId, showToast]
+  );
+
+  const handleRemoveFromLocalList = useCallback(
+    (listId: string, itemId: string) => {
+      const pid = activeProfileIdRef.current || activeProfileId || 'default';
+      setLocalLists(removeItemFromList(pid, listId, itemId));
+    },
+    [activeProfileId]
   );
 
   const handleSelectProfile = useCallback(
@@ -1879,6 +2015,7 @@ export const App: React.FC = () => {
       ]);
       if (activeProfileIdRef.current === profileId) {
         setFavorites(favList);
+        setLocalLists(getProfileLists(profileId));
         setHistory(histList);
       }
       const prof = profiles.find((p) => p.id === profileId);
@@ -2139,7 +2276,23 @@ export const App: React.FC = () => {
       unsupportedCodec={unsupportedCodec}
       onDismissUnsupportedCodec={() => setUnsupportedCodec(null)}
       detectedPlayers={detectedPlayers}
-      onFallbackToExternal={(p) => void handleFallbackToExternal(p)}
+      onFallbackToExternal={(p, opts) => void handleFallbackToExternal(p, opts)}
+      onSwitchToWeb={() => {
+        const media = activeMediaRef.current;
+        if (!media) return;
+        const pos = telemetryRef.current.positionSec;
+        void startPlayback(
+          { ...media, resumeSec: media.kind === 'live' ? 0 : pos },
+          'web'
+        );
+      }}
+      embeddedMpvOccluded={Boolean(
+        settingsOpen ||
+          commandPaletteOpen ||
+          profilePickerOpen ||
+          pinDialogOpen ||
+          quickCleanKind !== null
+      )}
       onStop={() => {
         void controller.stop().then(() => refreshProgress());
         setActiveMedia(null);
@@ -2275,6 +2428,7 @@ export const App: React.FC = () => {
               parentalUnlocked={parentalUnlocked}
               progressRecords={progressRecords}
               favorites={favorites}
+              watchlistItems={localLists.find((l) => l.id === WATCHLIST_ID)?.items || []}
               history={history}
               liveChannels={homeSpotlight.live.length > 0 ? homeSpotlight.live : liveChannels}
               vodItems={homeSpotlight.vod.length > 0 ? homeSpotlight.vod : vodItems}
@@ -2426,6 +2580,9 @@ export const App: React.FC = () => {
               favoriteIds={favoriteIdSet}
               favoriteItems={activeTab === 'vod' ? favoriteVodItems : favoriteSeriesItems}
               onToggleFavorite={(item) => void handleToggleFavorite(item)}
+              localLists={localLists}
+              onToggleLocalListItem={handleToggleLocalListItem}
+              onCreateLocalList={handleCreateLocalList}
               history={history}
               categories={activeTab === 'vod' ? categories.vod : categories.series}
               items={activeTab === 'vod' ? vodItems : seriesItems}
@@ -2593,6 +2750,11 @@ export const App: React.FC = () => {
               favorites={favorites}
               history={history}
               progressRecords={progressRecords}
+              localLists={localLists}
+              onCreateList={(name) => handleCreateLocalList(name)}
+              onRenameList={handleRenameLocalList}
+              onDeleteList={handleDeleteLocalList}
+              onRemoveFromList={handleRemoveFromLocalList}
               onPlayItem={(item) => {
                 const launch = () => {
                   if (item.kind === 'live') {
@@ -2676,6 +2838,10 @@ export const App: React.FC = () => {
         scheduledDvrSlotIds={scheduledDvrSlotIdSet}
         onToggleReminder={handleToggleProgramReminder}
         onToggleScheduledDvr={handleToggleProgramScheduledDvr}
+        onOpenEpgSettings={() => {
+          setSettingsTab('epg');
+          setSettingsOpen(true);
+        }}
       />
 
       {/* Unified Command Palette (Ctrl+K) */}
@@ -3000,76 +3166,36 @@ export const App: React.FC = () => {
           </div>
         )}
 
-      {/* Floating Corner Mini-Player (keeps Live TV / VOD playing seamlessly while browsing Home, Favorites, History, or Downloads) */}
+      {/* Draggable & Resizable Floating Corner Mini-Player (persists corner/size across sessions) */}
       {showFloatingMiniPlayer && activeMedia && (
-          <div
-            data-floating-mini-player="true"
-            className="fixed bottom-4 right-4 z-40 w-[340px] max-w-[40vw] rounded-2xl border border-white/20 bg-black/95 shadow-2xl overflow-hidden backdrop-blur-xl"
-          >
-            <div className="h-8 px-2.5 bg-slate-950/90 border-b border-white/10 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span
-                  className={`w-2 h-2 rounded-full shrink-0 ${
-                    activeMedia.kind === 'live' ? 'bg-red-500 animate-pulse' : 'bg-blue-400'
-                  }`}
-                />
-                <span className="text-[11px] font-semibold text-white truncate">
-                  {activeMedia.title}
-                </span>
-              </div>
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (activeMedia.kind === 'live') setActiveTab('live');
-                    else if (activeMedia.kind === 'series') setActiveTab('series');
-                    else setActiveTab('vod');
-                  }}
-                  className="p-1 rounded-md hover:bg-white/15 text-slate-300 hover:text-white cursor-pointer"
-                  title="Return to full player"
-                  aria-label="Return to full player"
-                >
-                  <Maximize2 className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const bridge = getDesktopBridge();
-                    if (!bridge) return;
-                    const st = await bridge.window.getState().catch(() => null);
-                    const next = await bridge.window.setAlwaysOnTop(!st?.isAlwaysOnTop);
-                    showToast(next ? 'Window pinned Always on Top.' : 'Unpinned Always on Top.');
-                  }}
-                  className="p-1 rounded-md hover:bg-white/15 text-slate-300 hover:text-white cursor-pointer"
-                  title="Toggle Always on Top"
-                  aria-label="Pin mini-player always on top"
-                >
-                  <Pin className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    sendTraktScrobble('stop');
-                    void controller.stop().then(() => refreshProgress());
-                    setActiveMedia(null);
-                    setUnsupportedCodec(null);
-                  }}
-                  className="p-1 rounded-md hover:bg-red-500/25 text-slate-300 hover:text-red-300 cursor-pointer"
-                  title="Stop & close mini-player"
-                  aria-label="Close mini-player"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-            <div className="w-full aspect-video bg-black flex">
-              <VideoStageSlot
-                host={videoHostEl}
-                parkingRef={videoParkingRef}
-                active={showFloatingMiniPlayer}
-              />
-            </div>
-          </div>
+        <FloatingMiniPlayer
+          title={activeMedia.title}
+          isLive={activeMedia.kind === 'live'}
+          onExpand={() => {
+            if (activeMedia.kind === 'live') setActiveTab('live');
+            else if (activeMedia.kind === 'series') setActiveTab('series');
+            else setActiveTab('vod');
+          }}
+          onToggleAlwaysOnTop={async () => {
+            const bridge = getDesktopBridge();
+            if (!bridge) return;
+            const st = await bridge.window.getState().catch(() => null);
+            const next = await bridge.window.setAlwaysOnTop(!st?.isAlwaysOnTop);
+            showToast(next ? 'Window pinned Always on Top.' : 'Unpinned Always on Top.');
+          }}
+          onClose={() => {
+            sendTraktScrobble('stop');
+            void controller.stop().then(() => refreshProgress());
+            setActiveMedia(null);
+            setUnsupportedCodec(null);
+          }}
+        >
+          <VideoStageSlot
+            host={videoHostEl}
+            parkingRef={videoParkingRef}
+            active={showFloatingMiniPlayer}
+          />
+        </FloatingMiniPlayer>
       )}
 
       {/* Toast Notification */}

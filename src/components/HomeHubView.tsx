@@ -42,6 +42,7 @@ interface HomeHubViewProps {
   parentalUnlocked: boolean;
   progressRecords: PlaybackProgressRecord[];
   favorites: FavoriteEntry[];
+  watchlistItems?: CatalogItem[];
   history: WatchHistoryEntry[];
   liveChannels: CatalogItem[];
   vodItems: CatalogItem[];
@@ -135,6 +136,7 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
   parentalUnlocked,
   progressRecords,
   favorites,
+  watchlistItems = [],
   history,
   liveChannels,
   vodItems,
@@ -191,6 +193,27 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
     }
     return out;
   }, [progressRecords, history, vodItems, seriesItems, settings, parentalUnlocked]);
+
+  const watchlistCards = useMemo<HomeMediaCard[]>(() => {
+    const out: HomeMediaCard[] = [];
+    for (const item of watchlistItems) {
+      if (out.length >= 14) break;
+      if (isItemLocked(item, settings, parentalUnlocked)) continue;
+      const ratingLabel = formatRatingBadge(item.rating);
+      out.push({
+        id: `wl_${item.id}`,
+        item,
+        title: item.name,
+        sub: item.year || (item.kind === 'series' ? 'Watchlist · Series' : 'Watchlist · Movie'),
+        badge: ratingLabel ? `★ ${ratingLabel}` : item.kind === 'series' ? 'SERIES' : 'MOVIE',
+        poster: item.poster || item.logo,
+        isLogo: false,
+        progressPct: 0,
+        openDetails: true,
+      });
+    }
+    return out;
+  }, [watchlistItems, settings, parentalUnlocked]);
 
   const favLiveCards = useMemo<HomeMediaCard[]>(() => {
     const out: HomeMediaCard[] = [];
@@ -580,6 +603,16 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
             countLabel={`${continueCards.length} ${continueCards.length === 1 ? 'item' : 'items'}`}
           >
             {continueCards.map(renderMediaCard)}
+          </ShelfCarousel>
+        )}
+
+        {/* 1b. My Watchlist (Offline Local Watchlist) */}
+        {watchlistCards.length > 0 && (
+          <ShelfCarousel
+            title="My Watchlist"
+            countLabel={`${watchlistCards.length} ${watchlistCards.length === 1 ? 'title' : 'titles'}`}
+          >
+            {watchlistCards.map(renderMediaCard)}
           </ShelfCarousel>
         )}
 

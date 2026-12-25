@@ -109,6 +109,8 @@ export interface AppSettings {
   traktScrobbleEnabled?: boolean;
   mpvPath?: string;
   vlcPath?: string;
+  mpvWindowMode?: 'embedded' | 'external';
+  liveBackupFailoverEnabled?: boolean;
   recordingsDir?: string;
   downloadsDir?: string;
   parentalEnabled?: boolean;

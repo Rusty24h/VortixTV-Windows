@@ -27,6 +27,9 @@ import type {
   XmltvLoadRequest,
 } from '../../src/shared/types/ipc';
 import type {
+  EmbeddedMpvBounds,
+  EmbeddedMpvControlCommand,
+  EmbeddedMpvLoadRequest,
   ExternalControlRequest,
   ExternalLaunchRequest,
   ExternalPlayerKind,
@@ -40,6 +43,7 @@ import {
   runNetworkSpeedTest,
 } from '../services/diagnosticsService';
 import type { DvrRecorderService } from '../services/dvrRecorder';
+import type { EmbeddedMpvController } from '../services/embeddedMpv';
 import type { EpgMappingStore } from '../services/epgMappingStore';
 import type { LocalProxyService } from '../services/localProxy';
 import type { M3uService } from '../services/m3uService';
@@ -68,6 +72,7 @@ export interface BackendServices {
   progressStore: PlaybackProgressStore;
   mpvPlayer: MpvPlayerController;
   vlcPlayer: VlcPlayerController;
+  embeddedMpv: EmbeddedMpvController;
   tmdb: TmdbService;
   trakt: TraktService;
   dvrRecorder: DvrRecorderService;
@@ -303,6 +308,7 @@ export function registerIpcHandlers(services: BackendServices): void {
     IPC_CHANNELS.PLAYERS_LAUNCH_EXTERNAL,
     async (_event, req: ExternalLaunchRequest) => {
       const settings = await services.profileStore.getSettings();
+      await services.embeddedMpv.stop().catch(() => undefined);
       if (req.player === 'mpv') {
         await services.vlcPlayer.disposeAll();
         return services.mpvPlayer.launch({
@@ -320,6 +326,34 @@ export function registerIpcHandlers(services: BackendServices): void {
       throw new Error(`Unsupported external player: ${String(req.player)}`);
     }
   );
+
+  // Embedded In-Window Native MPV
+  ipcMain.handle(
+    IPC_CHANNELS.EMBEDDED_MPV_LOAD,
+    async (_event, req: EmbeddedMpvLoadRequest) => {
+      const settings = await services.profileStore.getSettings();
+      await services.mpvPlayer.disposeAll().catch(() => undefined);
+      await services.vlcPlayer.disposeAll().catch(() => undefined);
+      return services.embeddedMpv.load({
+        ...req,
+        customExePath: req.customExePath || settings.mpvPath,
+      });
+    }
+  );
+  ipcMain.handle(IPC_CHANNELS.EMBEDDED_MPV_STOP, () => services.embeddedMpv.stop());
+  ipcMain.handle(
+    IPC_CHANNELS.EMBEDDED_MPV_SET_BOUNDS,
+    (_event, bounds: EmbeddedMpvBounds) => services.embeddedMpv.setBounds(bounds)
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.EMBEDDED_MPV_SET_VISIBLE,
+    (_event, visible: boolean) => services.embeddedMpv.setVisible(visible)
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.EMBEDDED_MPV_CONTROL,
+    (_event, command: EmbeddedMpvControlCommand) => services.embeddedMpv.control(command)
+  );
+  ipcMain.handle(IPC_CHANNELS.EMBEDDED_MPV_GET_STATE, () => services.embeddedMpv.getState());
 
   ipcMain.handle(
     IPC_CHANNELS.PLAYERS_CONTROL_EXTERNAL,

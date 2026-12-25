@@ -66,6 +66,13 @@ import {
   resolveProfileAvatarIndex,
 } from '../assets/profileAvatars';
 import { getChannelOverrides, saveChannelOverride } from '../core/catalogManager';
+import {
+  isEpgPresetActive,
+  MAX_EPG_SOURCE_URLS,
+  parseEpgUrlLines,
+  REGIONAL_EPG_PRESETS,
+  toggleEpgPresetUrl,
+} from '../core/epgPresets';
 import { AvatarPickerModal } from './AvatarPickerModal';
 import {
   formatBytes,
@@ -364,6 +371,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   // XMLTV Sources State
   const [xmltvUrlsText, setXmltvUrlsText] = useState('');
+  const xmltvUrlsRef = useRef('');
+  xmltvUrlsRef.current = xmltvUrlsText;
 
   // Parental PIN Form State
   const [currentPinInput, setCurrentPinInput] = useState('');
@@ -838,7 +847,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       aria-label="Update available"
                     />
                   )}
-                  v{effectiveUpdaterStatus?.currentVersion || '1.2.0'}
+                  v{effectiveUpdaterStatus?.currentVersion || '1.2.1'}
                 </span>
               </button>
             </div>
@@ -1521,7 +1530,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   {eng === 'web'
                                     ? 'hls.js · mpegts · Shaka'
                                     : eng === 'mpv'
-                                      ? 'Named Pipe IPC'
+                                      ? (settings.mpvWindowMode || 'embedded') === 'embedded'
+                                        ? 'In-Window 4K HW · IPC'
+                                        : 'External Window · IPC'
                                       : 'HTTP Status Sync'}
                                 </div>
                               </button>
@@ -1581,9 +1592,43 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         }
                       />
 
+                      <SettingsRow
+                        title="MPV Playback Window Mode"
+                        description="Run native MPV directly inside VortixTV's video stage (with full 4K HDR/HEVC/DTS/ASS support) or open in a separate window."
+                        action={
+                          <div className="inline-flex rounded-xl border border-white/10 bg-black/40 p-0.5 text-xs">
+                            {(
+                              [
+                                { id: 'embedded', label: 'Embedded In-App' },
+                                { id: 'external', label: 'External Window' },
+                              ] as const
+                            ).map((opt) => {
+                              const active = (settings.mpvWindowMode || 'embedded') === opt.id;
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  onClick={() => void onUpdateSettings({ mpvWindowMode: opt.id })}
+                                  className={`px-3 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
+                                    active
+                                      ? 'text-white font-semibold'
+                                      : 'text-slate-400 hover:text-white'
+                                  }`}
+                                  style={
+                                    active ? { background: 'var(--accent-surface)' } : undefined
+                                  }
+                                >
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        }
+                      />
+
                       <SettingsToggleRow
-                        title="Auto-launch bundled MPV on unsupported codecs"
-                        description="Automatically hand off streams with unsupported DTS, TrueHD, or HEVC tracks straight to bundled mpv.exe without needing a manual click."
+                        title="Auto-switch to native MPV on unsupported codecs"
+                        description="Automatically hand off streams with unsupported DTS, TrueHD, or HEVC tracks straight to bundled MPV without needing a manual click."
                         checked={Boolean(settings.autoFallbackExternalMpv)}
                         onChange={(next) =>
                           void onUpdateSettings({ autoFallbackExternalMpv: next })
@@ -1744,11 +1789,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       />
 
                       <SettingsToggleRow
-                        title="Auto-Reconnect on Stream Drop"
-                        description="Automatically retry live HLS / MPEG-TS streams up to 3 times on drop."
+                        title="Auto-Reconnect on Stream Freeze / Drop"
+                        description="Detect frozen live video and silently reconnect HLS / MPEG-TS / MPV streams with backoff (up to 3 retries)."
                         checked={settings.autoReconnectEnabled !== false}
                         onChange={(next) =>
                           void onUpdateSettings({ autoReconnectEnabled: next })
+                        }
+                      />
+
+                      <SettingsToggleRow
+                        title="Smart Backup Channel Failover"
+                        description="Automatically tune a matching alternate mirror feed (e.g. RAW → FHD → HD) if the active live channel stays down after retries."
+                        checked={settings.liveBackupFailoverEnabled !== false}
+                        onChange={(next) =>
+                          void onUpdateSettings({ liveBackupFailoverEnabled: next })
                         }
                       />
 
@@ -1769,6 +1823,87 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       title="EPG & Playlists"
                       subtitle="XMLTV guide feeds (.xml and .xml.gz), automatic refresh schedules, and channel overrides."
                     />
+
+                    <SettingsGroup title="One-click regional XMLTV EPG presets">
+                      <div className="p-4 space-y-3">
+                        <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
+                          <span>
+                            Click any region to add its free gzipped{' '}
+                            <code className="text-slate-300">.xml.gz</code> guide feed (up to{' '}
+                            {MAX_EPG_SOURCE_URLS} active feeds).
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-300 shrink-0">
+                            {parseEpgUrlLines(xmltvUrlsText).length}/{MAX_EPG_SOURCE_URLS}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                          {REGIONAL_EPG_PRESETS.map((preset) => {
+                            const currentUrls = parseEpgUrlLines(xmltvUrlsText);
+                            const active = isEpgPresetActive(currentUrls, preset.url);
+                            return (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                data-epg-preset={preset.id}
+                                aria-pressed={active}
+                                onClick={() => {
+                                  const res = toggleEpgPresetUrl(
+                                    parseEpgUrlLines(xmltvUrlsRef.current),
+                                    preset.url
+                                  );
+                                  if (res.action === 'limit-reached') {
+                                    setStatusMsg(
+                                      `Maximum ${MAX_EPG_SOURCE_URLS} XMLTV feeds reached — remove one first.`
+                                    );
+                                    return;
+                                  }
+                                  const nextText = res.urls.join('\n');
+                                  xmltvUrlsRef.current = nextText;
+                                  setXmltvUrlsText(nextText);
+                                  setStatusMsg(
+                                    res.action === 'added'
+                                      ? `Added ${preset.region} XMLTV preset — click Save & Reload EPG.`
+                                      : `Removed ${preset.region} XMLTV preset.`
+                                  );
+                                }}
+                                title={preset.description}
+                                className={`px-3 py-2 rounded-xl border text-left transition-all cursor-pointer flex items-center justify-between gap-2 ${
+                                  active
+                                    ? 'text-white'
+                                    : 'border-white/10 bg-black/30 hover:bg-white/[0.07] text-slate-200'
+                                }`}
+                                style={
+                                  active
+                                    ? {
+                                        background: 'var(--accent-surface)',
+                                        borderColor: 'var(--accent-border)',
+                                      }
+                                    : undefined
+                                }
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-xs font-semibold truncate">
+                                    {preset.region}
+                                  </div>
+                                  <div className="text-[10px] text-slate-400 truncate">
+                                    {preset.description}
+                                  </div>
+                                </div>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 inline-flex items-center gap-0.5 ${
+                                    active
+                                      ? 'bg-emerald-500/25 text-emerald-200'
+                                      : 'bg-white/10 text-slate-300'
+                                  }`}
+                                >
+                                  {active ? <Check className="w-3 h-3" /> : preset.badge}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </SettingsGroup>
 
                     <SettingsGroup title="XMLTV EPG sources">
                       <div className="p-4 space-y-3">
@@ -2928,7 +3063,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             </p>
                           </div>
                           <span className="px-2.5 py-1 rounded-full text-[11px] font-mono bg-white/10 text-slate-200 shrink-0">
-                            v{effectiveUpdaterStatus?.currentVersion || '1.2.0'}
+                            v{effectiveUpdaterStatus?.currentVersion || '1.2.1'}
                           </span>
                         </div>
 

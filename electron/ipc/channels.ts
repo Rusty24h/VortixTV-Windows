@@ -24,12 +24,20 @@ export const IPC_CHANNELS = {
   PLAYBACK_SAVE_PROGRESS: 'playback:save-progress',
   PLAYBACK_LIST_PROGRESS: 'playback:list-progress',
 
-  // External Players (MPV & VLC)
+  // External Players (MPV & VLC) & Embedded In-Window Native MPV
   PLAYERS_DETECT: 'players:detect',
   PLAYERS_BROWSE_EXE: 'players:browse-exe',
   PLAYERS_LAUNCH_EXTERNAL: 'players:launch-external',
   PLAYERS_CONTROL_EXTERNAL: 'players:control-external',
   PLAYERS_PLAYBACK_STATE: 'players:playback-state',
+
+  EMBEDDED_MPV_LOAD: 'embedded-mpv:load',
+  EMBEDDED_MPV_STOP: 'embedded-mpv:stop',
+  EMBEDDED_MPV_SET_BOUNDS: 'embedded-mpv:set-bounds',
+  EMBEDDED_MPV_SET_VISIBLE: 'embedded-mpv:set-visible',
+  EMBEDDED_MPV_CONTROL: 'embedded-mpv:control',
+  EMBEDDED_MPV_GET_STATE: 'embedded-mpv:get-state',
+  EMBEDDED_MPV_STATE_CHANGED: 'embedded-mpv:state-changed',
 
   // Stalker / Ministra
   STALKER_AUTHENTICATE: 'stalker:authenticate',

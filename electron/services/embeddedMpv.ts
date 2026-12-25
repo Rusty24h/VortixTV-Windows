@@ -1,0 +1,884 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import crypto from 'node:crypto';
+import net from 'node:net';
+import { BrowserWindow } from 'electron';
+import type {
+  EmbeddedMpvBounds,
+  EmbeddedMpvControlCommand,
+  EmbeddedMpvLoadRequest,
+  EmbeddedMpvStateEvent,
+  PlaybackTrack,
+} from '../../src/shared/types/playback';
+import { buildMpvPipePath, detectMpvExecutable, type MpvSpawnFn } from './mpvPlayer';
+import type { PlaybackProgressStore } from './progressStore';
+
+export interface EmbeddedHostWindowLike {
+  isDestroyed(): boolean;
+  getNativeWindowHandle(): Buffer;
+  setBounds(bounds: EmbeddedMpvBounds): void;
+  setIgnoreMouseEvents(ignore: boolean): void;
+  showInactive(): void;
+  hide(): void;
+  destroy(): void;
+}
+
+export interface EmbeddedMpvControllerOptions {
+  progressStore?: PlaybackProgressStore;
+  onStateChange?: (event: EmbeddedMpvStateEvent) => void;
+  spawnFn?: MpvSpawnFn;
+  createHostWindow?: (parent: BrowserWindow) => EmbeddedHostWindowLike;
+  connectTimeoutMs?: number;
+  initialBackoffMs?: number;
+  progressThrottleMs?: number;
+}
+
+export function extractWin32Wid(hwndBuf: Buffer): string {
+  if (hwndBuf.length >= 8) {
+    return hwndBuf.readBigInt64LE(0).toString();
+  }
+  return String(hwndBuf.readUInt32LE(0));
+}
+
+export function buildEmbeddedMpvArgs(opts: { wid: string; pipePath: string }): string[] {
+  return [
+    `--wid=${opts.wid}`,
+    `--input-ipc-server=${opts.pipePath}`,
+    '--idle=yes',
+    '--keep-open=no',
+    '--osc=no',
+    '--osd-bar=no',
+    '--osd-level=0',
+    '--input-default-bindings=no',
+    '--input-vo-keyboard=no',
+    '--cursor-autohide=no',
+    '--ytdl=no',
+    '--vo=gpu',
+    '--gpu-context=d3d11',
+    '--hwdec=auto-safe',
+    '--force-window=yes',
+    '--cache=yes',
+    '--demuxer-max-bytes=96MiB',
+    '--demuxer-max-back-bytes=32MiB',
+    '--network-timeout=20',
+  ];
+}
+
+function parseTrackList(rawList: unknown): PlaybackTrack[] {
+  if (!Array.isArray(rawList)) return [];
+  const out: PlaybackTrack[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, unknown>;
+    const rawType = String(row.type || '');
+    if (rawType !== 'audio' && rawType !== 'sub' && rawType !== 'video') continue;
+    const id = row.id;
+    if (typeof id !== 'number' && typeof id !== 'string') continue;
+    out.push({
+      id,
+      type: rawType,
+      title: typeof row.title === 'string' && row.title ? row.title : undefined,
+      lang: typeof row.lang === 'string' && row.lang ? row.lang : undefined,
+      codec: typeof row.codec === 'string' && row.codec ? row.codec : undefined,
+      selected: Boolean(row.selected),
+      external: Boolean(row.external),
+    });
+  }
+  return out;
+}
+
+function forceKillPid(pid: number): void {
+  if (process.platform === 'win32') {
+    try {
+      const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        shell: false,
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+      killer.unref();
+    } catch {
+      // ignore
+    }
+  } else {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function createInitialState(): EmbeddedMpvStateEvent {
+  return {
+    state: 'idle',
+    positionSec: 0,
+    durationSec: 0,
+    paused: true,
+    buffering: false,
+    playbackRate: 1,
+    width: 0,
+    height: 0,
+    fps: 0,
+    bitrateKbps: 0,
+    droppedFrames: 0,
+    videoCodec: '',
+    audioCodec: '',
+    tracks: [],
+    eof: false,
+    updatedAt: Date.now(),
+  };
+}
+
+export class EmbeddedMpvController {
+  private readonly progressStore?: PlaybackProgressStore;
+  private readonly onStateChange?: (event: EmbeddedMpvStateEvent) => void;
+  private readonly spawnFn: MpvSpawnFn;
+  private readonly createHostWindowFn: (parent: BrowserWindow) => EmbeddedHostWindowLike;
+  private readonly connectTimeoutMs: number;
+  private readonly initialBackoffMs: number;
+  private readonly progressThrottleMs: number;
+
+  private parentWin: BrowserWindow | null = null;
+  private parentListeners: Array<{ event: string; fn: () => void }> = [];
+  private hostWin: EmbeddedHostWindowLike | null = null;
+  private child: ChildProcess | null = null;
+  private socket: net.Socket | null = null;
+  private pipePath: string | null = null;
+  private activeExePath: string | null = null;
+
+  private state: EmbeddedMpvStateEvent = createInitialState();
+  private currentIsLive = false;
+  private lastDomBounds: EmbeddedMpvBounds | null = null;
+  private desiredVisible = false;
+  private activeLoad = false;
+  private lastPersistedAt = 0;
+  private nextReqId = 100;
+  private pendingCommands = new Map<
+    number,
+    { resolve: (v: unknown) => void; reject: (e: Error) => void }
+  >();
+  private startPromise: Promise<string> | null = null;
+
+  constructor(opts: EmbeddedMpvControllerOptions = {}) {
+    this.progressStore = opts.progressStore;
+    this.onStateChange = opts.onStateChange;
+    this.spawnFn =
+      opts.spawnFn ??
+      ((command, args, spawnOpts) =>
+        spawn(command, args, {
+          shell: spawnOpts.shell,
+          stdio: spawnOpts.stdio,
+          windowsHide: true,
+        }));
+    this.createHostWindowFn =
+      opts.createHostWindow ??
+      ((parent) => {
+        const win = new BrowserWindow({
+          parent,
+          frame: false,
+          resizable: false,
+          movable: false,
+          minimizable: false,
+          maximizable: false,
+          focusable: false,
+          skipTaskbar: true,
+          hasShadow: false,
+          backgroundColor: '#000000',
+          show: false,
+        });
+        win.setIgnoreMouseEvents(true);
+        return win;
+      });
+    this.connectTimeoutMs = opts.connectTimeoutMs ?? 9000;
+    this.initialBackoffMs = opts.initialBackoffMs ?? 50;
+    this.progressThrottleMs = opts.progressThrottleMs ?? 5000;
+  }
+
+  public attachParentWindow(win: BrowserWindow | null): void {
+    this.detachParentListeners();
+    this.parentWin = win;
+    if (!win || win.isDestroyed()) return;
+
+    const sync = () => this.applyHostBoundsAndVisibility();
+    const onHideOrMin = () => {
+      if (this.hostWin && !this.hostWin.isDestroyed()) {
+        this.hostWin.hide();
+      }
+    };
+    const onShowOrRestore = () => {
+      setTimeout(() => this.applyHostBoundsAndVisibility(), 35);
+    };
+
+    const bind = (event: string, fn: () => void) => {
+      (win as unknown as { on: (e: string, cb: () => void) => void }).on(event, fn);
+      this.parentListeners.push({ event, fn });
+    };
+
+    bind('move', sync);
+    bind('resize', sync);
+    bind('maximize', onShowOrRestore);
+    bind('unmaximize', onShowOrRestore);
+    bind('enter-full-screen', onShowOrRestore);
+    bind('leave-full-screen', onShowOrRestore);
+    bind('minimize', onHideOrMin);
+    bind('hide', onHideOrMin);
+    bind('restore', onShowOrRestore);
+    bind('show', onShowOrRestore);
+  }
+
+  private detachParentListeners(): void {
+    if (this.parentWin && !this.parentWin.isDestroyed()) {
+      for (const { event, fn } of this.parentListeners) {
+        (this.parentWin as unknown as { off: (e: string, cb: () => void) => void }).off(event, fn);
+      }
+    }
+    this.parentListeners = [];
+  }
+
+  public getState(): EmbeddedMpvStateEvent {
+    return {
+      ...this.state,
+      tracks: this.state.tracks.slice(),
+    };
+  }
+
+  public isActive(): boolean {
+    return (
+      this.activeLoad &&
+      (this.state.state === 'loading' ||
+        this.state.state === 'playing' ||
+        this.state.state === 'buffering' ||
+        this.state.state === 'paused')
+    );
+  }
+
+  public setBounds(bounds: EmbeddedMpvBounds): boolean {
+    const clean: EmbeddedMpvBounds = {
+      x: Math.round(bounds.x),
+      y: Math.round(bounds.y),
+      width: Math.max(0, Math.round(bounds.width)),
+      height: Math.max(0, Math.round(bounds.height)),
+    };
+    this.lastDomBounds = clean;
+    this.applyHostBoundsAndVisibility();
+    return true;
+  }
+
+  public setVisible(visible: boolean): boolean {
+    this.desiredVisible = Boolean(visible);
+    this.applyHostBoundsAndVisibility();
+    return true;
+  }
+
+  private applyHostBoundsAndVisibility(): void {
+    if (!this.hostWin || this.hostWin.isDestroyed()) return;
+    if (!this.parentWin || this.parentWin.isDestroyed()) {
+      this.hostWin.hide();
+      return;
+    }
+
+    const parentVisible =
+      this.parentWin.isVisible() && !this.parentWin.isMinimized();
+    const b = this.lastDomBounds;
+    const hasRect = Boolean(b && b.width >= 32 && b.height >= 24);
+
+    if (!this.activeLoad || !this.desiredVisible || !parentVisible || !hasRect) {
+      this.hostWin.hide();
+      return;
+    }
+
+    const cb = this.parentWin.getContentBounds();
+    const zoom =
+      typeof this.parentWin.webContents?.getZoomFactor === 'function'
+        ? this.parentWin.webContents.getZoomFactor() || 1
+        : 1;
+
+    const screenX = cb.x + Math.round(b!.x * zoom);
+    const screenY = cb.y + Math.round(b!.y * zoom);
+    const screenW = Math.max(32, Math.round(b!.width * zoom));
+    const screenH = Math.max(24, Math.round(b!.height * zoom));
+
+    // Clamp strictly inside the parent content area so the child HWND never spills over borders
+    const clampedX = Math.max(cb.x, Math.min(cb.x + cb.width - 32, screenX));
+    const clampedY = Math.max(cb.y, Math.min(cb.y + cb.height - 24, screenY));
+    const clampedW = Math.max(32, Math.min(cb.x + cb.width - clampedX, screenW));
+    const clampedH = Math.max(24, Math.min(cb.y + cb.height - clampedY, screenH));
+
+    this.hostWin.setBounds({
+      x: clampedX,
+      y: clampedY,
+      width: clampedW,
+      height: clampedH,
+    });
+    this.hostWin.showInactive();
+  }
+
+  private async ensureProcessReady(
+    customExePath?: string,
+    pipePathOverride?: string
+  ): Promise<string> {
+    if (this.socket && !this.socket.destroyed && this.child && !this.child.killed) {
+      return this.activeExePath || 'mpv';
+    }
+    if (this.startPromise) {
+      return this.startPromise;
+    }
+
+    this.startPromise = (async () => {
+      const detected = detectMpvExecutable({ customPath: customExePath });
+      if (!detected.found || !detected.exePath) {
+        throw new Error(
+          'MPV executable (mpv.exe) not found. Configure a custom path in Settings → Playback.'
+        );
+      }
+
+      if (!this.parentWin || this.parentWin.isDestroyed()) {
+        throw new Error('Main desktop window is unavailable for embedded MPV playback.');
+      }
+
+      if (!this.hostWin || this.hostWin.isDestroyed()) {
+        this.hostWin = this.createHostWindowFn(this.parentWin);
+        this.hostWin.setIgnoreMouseEvents(true);
+      }
+
+      // Position briefly before spawning so MPV creates a valid non-zero D3D11 swapchain immediately
+      const cb = this.parentWin.getContentBounds();
+      this.hostWin.setBounds({
+        x: cb.x + 16,
+        y: cb.y + 48,
+        width: Math.max(320, this.lastDomBounds?.width || 640),
+        height: Math.max(180, this.lastDomBounds?.height || 360),
+      });
+
+      const wid = extractWin32Wid(this.hostWin.getNativeWindowHandle());
+      const sessionToken = crypto.randomUUID().slice(0, 10);
+      const pipePath = pipePathOverride || buildMpvPipePath(`embed-${sessionToken}`);
+      this.pipePath = pipePath;
+      this.activeExePath = detected.exePath;
+
+      const args = buildEmbeddedMpvArgs({ wid, pipePath });
+      const child = this.spawnFn(detected.exePath, args, {
+        shell: false,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      this.child = child;
+
+      child.once('error', (err) => {
+        this.state.state = 'error';
+        this.state.error = err.message;
+        this.state.updatedAt = Date.now();
+        this.emitState();
+        this.cleanupProcess();
+      });
+
+      child.once('exit', () => {
+        const wasPlaying = this.activeLoad;
+        this.cleanupProcess();
+        if (wasPlaying) {
+          this.activeLoad = false;
+          this.state.state = 'ended';
+          this.state.paused = true;
+          this.state.updatedAt = Date.now();
+          this.emitState();
+          this.applyHostBoundsAndVisibility();
+        }
+      });
+
+      const sock = await this.connectPipeWithBackoff(pipePath, child);
+      this.socket = sock;
+      this.attachSocketListeners(sock);
+
+      // Observe rich telemetry properties over persistent named pipe
+      const observedProps = [
+        'time-pos',
+        'duration',
+        'pause',
+        'paused-for-cache',
+        'track-list',
+        'video-params',
+        'video-codec',
+        'audio-codec-name',
+        'estimated-vf-fps',
+        'video-bitrate',
+        'frame-drop-count',
+        'speed',
+      ];
+      observedProps.forEach((prop, idx) => {
+        this.sendRaw(['observe_property', idx + 1, prop]);
+      });
+
+      return detected.exePath;
+    })();
+
+    try {
+      return await this.startPromise;
+    } finally {
+      this.startPromise = null;
+    }
+  }
+
+  public async load(
+    req: EmbeddedMpvLoadRequest,
+    opts?: { pipePathOverride?: string }
+  ): Promise<{ ok: boolean; exePath?: string; error?: string }> {
+    try {
+      const exePath = await this.ensureProcessReady(req.customExePath, opts?.pipePathOverride);
+      this.currentIsLive = Boolean(req.isLive);
+      this.activeLoad = true;
+      this.desiredVisible = true;
+      this.state = {
+        ...createInitialState(),
+        state: 'loading',
+        mediaId: req.mediaId,
+        positionSec: Math.max(0, req.resumeSec || 0),
+        paused: false,
+        playbackRate: req.playbackRate || 1,
+        updatedAt: Date.now(),
+      };
+      this.emitState();
+      this.applyHostBoundsAndVisibility();
+
+      if (typeof req.volume === 'number') {
+        await this.sendCommand(['set_property', 'volume', Math.max(0, Math.min(100, req.volume))]);
+      }
+      if (req.title) {
+        await this.sendCommand(['set_property', 'force-media-title', req.title]);
+      }
+      await this.sendCommand(['set_property', 'pause', false]);
+      if (typeof req.playbackRate === 'number' && !req.isLive) {
+        await this.sendCommand(['set_property', 'speed', Math.max(0.5, Math.min(2, req.playbackRate))]);
+      } else {
+        await this.sendCommand(['set_property', 'speed', 1]);
+      }
+      if (req.aspectMode) {
+        await this.applyAspectMode(req.aspectMode);
+      }
+      if (typeof req.nightMode === 'boolean') {
+        await this.applyNightMode(req.nightMode);
+      }
+      if (typeof req.audioDelayMs === 'number') {
+        await this.sendCommand(['set_property', 'audio-delay', req.audioDelayMs / 1000]);
+      }
+      if (typeof req.subDelaySec === 'number') {
+        await this.sendCommand(['set_property', 'sub-delay', req.subDelaySec]);
+      }
+
+      // Pass resume start position via MPV loadfile options (MPV 0.38+ takes index + options object or string)
+      const loadOpts: Record<string, string> = {};
+      if (!req.isLive && typeof req.resumeSec === 'number' && req.resumeSec > 1) {
+        loadOpts.start = String(Math.round(req.resumeSec * 100) / 100);
+      }
+      if (Object.keys(loadOpts).length > 0) {
+        await this.sendCommand(['loadfile', req.proxyUrl, 'replace', -1, loadOpts]).catch(async () => {
+          // Fallback for older MPV builds expecting options as 4th string arg
+          await this.sendCommand(['loadfile', req.proxyUrl, 'replace', `start=${loadOpts.start}`]);
+        });
+      } else {
+        await this.sendCommand(['loadfile', req.proxyUrl, 'replace']);
+      }
+
+      return { ok: true, exePath };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.activeLoad = false;
+      this.state.state = 'error';
+      this.state.error = msg;
+      this.state.updatedAt = Date.now();
+      this.emitState();
+      this.applyHostBoundsAndVisibility();
+      return { ok: false, error: msg };
+    }
+  }
+
+  public async stop(): Promise<boolean> {
+    if (this.state.mediaId && !this.currentIsLive && this.state.positionSec > 1) {
+      await this.persistProgress(false, true);
+    }
+    this.activeLoad = false;
+    this.desiredVisible = false;
+    this.applyHostBoundsAndVisibility();
+    if (this.socket && !this.socket.destroyed) {
+      await this.sendCommand(['stop']).catch(() => undefined);
+    }
+    this.state = createInitialState();
+    this.emitState();
+    return true;
+  }
+
+  public async control(command: EmbeddedMpvControlCommand): Promise<boolean> {
+    if (!this.socket || this.socket.destroyed) return false;
+    try {
+      switch (command.action) {
+        case 'play':
+          await this.sendCommand(['set_property', 'pause', false]);
+          return true;
+        case 'pause':
+          await this.sendCommand(['set_property', 'pause', true]);
+          return true;
+        case 'togglePause':
+          await this.sendCommand(['cycle', 'pause']);
+          return true;
+        case 'stop':
+          return this.stop();
+        case 'seek':
+          await this.sendCommand(['seek', Math.max(0, command.positionSec), 'absolute']);
+          return true;
+        case 'seekBy':
+          await this.sendCommand(['seek', command.deltaSec, 'relative']);
+          return true;
+        case 'setVolume':
+          await this.sendCommand([
+            'set_property',
+            'volume',
+            Math.max(0, Math.min(100, Math.round(command.volume))),
+          ]);
+          return true;
+        case 'setMute':
+          await this.sendCommand(['set_property', 'mute', Boolean(command.muted)]);
+          return true;
+        case 'setSpeed':
+          await this.sendCommand([
+            'set_property',
+            'speed',
+            Math.max(0.5, Math.min(2, Math.round(command.speed * 100) / 100)),
+          ]);
+          return true;
+        case 'setAspectMode':
+          await this.applyAspectMode(command.mode);
+          return true;
+        case 'setNightMode':
+          await this.applyNightMode(command.enabled);
+          return true;
+        case 'setAudioDelay':
+          await this.sendCommand(['set_property', 'audio-delay', command.delayMs / 1000]);
+          return true;
+        case 'setSubDelay':
+          await this.sendCommand(['set_property', 'sub-delay', command.delaySec]);
+          return true;
+        case 'setAudioTrack':
+          await this.sendCommand(['set_property', 'aid', command.trackId]);
+          return true;
+        case 'setSubtitleTrack':
+          await this.sendCommand(['set_property', 'sid', command.trackId === 'no' ? 'no' : command.trackId]);
+          return true;
+        case 'addSubtitleFile':
+          await this.sendCommand(['sub-add', command.filePath, 'select']);
+          return true;
+        default:
+          return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+
+  private async applyAspectMode(mode: 'fit' | '16:9' | 'zoom' | 'stretch'): Promise<void> {
+    if (mode === 'zoom') {
+      await this.sendCommand(['set_property', 'keepaspect', true]);
+      await this.sendCommand(['set_property', 'video-aspect-override', '-1']);
+      await this.sendCommand(['set_property', 'panscan', 1.0]);
+    } else if (mode === 'stretch') {
+      await this.sendCommand(['set_property', 'panscan', 0.0]);
+      await this.sendCommand(['set_property', 'video-aspect-override', '-1']);
+      await this.sendCommand(['set_property', 'keepaspect', false]);
+    } else if (mode === '16:9') {
+      await this.sendCommand(['set_property', 'panscan', 0.0]);
+      await this.sendCommand(['set_property', 'keepaspect', true]);
+      await this.sendCommand(['set_property', 'video-aspect-override', '16:9']);
+    } else {
+      await this.sendCommand(['set_property', 'panscan', 0.0]);
+      await this.sendCommand(['set_property', 'keepaspect', true]);
+      await this.sendCommand(['set_property', 'video-aspect-override', '-1']);
+    }
+  }
+
+  private async applyNightMode(enabled: boolean): Promise<void> {
+    if (enabled) {
+      await this.sendCommand([
+        'set_property',
+        'af',
+        'lavfi=[acompressor=threshold=-20dB:ratio=6:attack=5:release=150]',
+      ]).catch(() => undefined);
+    } else {
+      await this.sendCommand(['set_property', 'af', '']).catch(() => undefined);
+    }
+  }
+
+  public async dispose(): Promise<void> {
+    this.activeLoad = false;
+    this.desiredVisible = false;
+    this.detachParentListeners();
+    if (this.socket && !this.socket.destroyed) {
+      this.sendRaw(['quit']);
+      try {
+        this.socket.end();
+        this.socket.destroy();
+      } catch {
+        // ignore
+      }
+    }
+    const pid = this.child?.pid;
+    if (pid) {
+      forceKillPid(pid);
+    }
+    this.cleanupProcess();
+    if (this.hostWin && !this.hostWin.isDestroyed()) {
+      try {
+        this.hostWin.destroy();
+      } catch {
+        // ignore
+      }
+    }
+    this.hostWin = null;
+  }
+
+  private cleanupProcess(): void {
+    for (const pending of this.pendingCommands.values()) {
+      pending.reject(new Error('Embedded MPV IPC closed'));
+    }
+    this.pendingCommands.clear();
+    if (this.socket) {
+      try {
+        this.socket.destroy();
+      } catch {
+        // ignore
+      }
+      this.socket = null;
+    }
+    this.child = null;
+    this.pipePath = null;
+  }
+
+  private async connectPipeWithBackoff(
+    pipePath: string,
+    child: ChildProcess
+  ): Promise<net.Socket> {
+    const deadline = Date.now() + this.connectTimeoutMs;
+    let delayMs = this.initialBackoffMs;
+    let lastError: Error | null = null;
+
+    while (Date.now() < deadline) {
+      if (child.exitCode !== null) {
+        throw new Error(`Embedded MPV exited before IPC connected (code ${child.exitCode})`);
+      }
+      try {
+        const socket = await new Promise<net.Socket>((resolve, reject) => {
+          const s = net.connect(pipePath);
+          const onError = (err: Error) => {
+            s.removeListener('connect', onConnect);
+            s.destroy();
+            reject(err);
+          };
+          const onConnect = () => {
+            s.removeListener('error', onError);
+            resolve(s);
+          };
+          s.once('error', onError);
+          s.once('connect', onConnect);
+        });
+        return socket;
+      } catch (err) {
+        lastError = err instanceof Error ? err : new Error(String(err));
+        await new Promise((r) => setTimeout(r, delayMs));
+        delayMs = Math.min(300, Math.round(delayMs * 1.5));
+      }
+    }
+    throw lastError || new Error('Timed out connecting to embedded MPV IPC pipe');
+  }
+
+  private attachSocketListeners(socket: net.Socket): void {
+    let buffer = '';
+    socket.on('data', (chunk: Buffer | string) => {
+      buffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      let nlIdx = buffer.indexOf('\n');
+      while (nlIdx >= 0) {
+        const line = buffer.slice(0, nlIdx).trim();
+        buffer = buffer.slice(nlIdx + 1);
+        if (line) {
+          this.handleIpcMessage(line);
+        }
+        nlIdx = buffer.indexOf('\n');
+      }
+    });
+    socket.on('error', () => {
+      // handled on close/exit
+    });
+  }
+
+  private handleIpcMessage(line: string): void {
+    let msg: Record<string, unknown>;
+    try {
+      msg = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    if (typeof msg.request_id === 'number' && this.pendingCommands.has(msg.request_id)) {
+      const pending = this.pendingCommands.get(msg.request_id)!;
+      this.pendingCommands.delete(msg.request_id);
+      if (msg.error && msg.error !== 'success') {
+        pending.reject(new Error(String(msg.error)));
+      } else {
+        pending.resolve(msg.data);
+      }
+      return;
+    }
+
+    const evt = String(msg.event || '');
+    if (evt === 'property-change') {
+      const name = String(msg.name || '');
+      const data = msg.data;
+      let changed = false;
+
+      if (name === 'time-pos' && typeof data === 'number' && Number.isFinite(data)) {
+        this.state.positionSec = data;
+        if (this.activeLoad && this.state.state === 'loading') {
+          this.state.state = this.state.paused ? 'paused' : 'playing';
+        }
+        changed = true;
+        void this.persistProgress(false, false);
+      } else if (name === 'duration' && typeof data === 'number' && Number.isFinite(data)) {
+        this.state.durationSec = data;
+        changed = true;
+      } else if (name === 'pause' && typeof data === 'boolean') {
+        this.state.paused = data;
+        if (this.activeLoad && this.state.state !== 'ended') {
+          this.state.state = data ? 'paused' : this.state.buffering ? 'buffering' : 'playing';
+        }
+        changed = true;
+        if (data) void this.persistProgress(false, true);
+      } else if (name === 'paused-for-cache' && typeof data === 'boolean') {
+        this.state.buffering = data;
+        if (this.activeLoad && !this.state.paused) {
+          this.state.state = data ? 'buffering' : 'playing';
+        }
+        changed = true;
+      } else if (name === 'track-list') {
+        this.state.tracks = parseTrackList(data);
+        changed = true;
+      } else if (name === 'video-params' && data && typeof data === 'object') {
+        const vp = data as Record<string, unknown>;
+        if (typeof vp.w === 'number' && vp.w > 0) this.state.width = vp.w;
+        if (typeof vp.h === 'number' && vp.h > 0) this.state.height = vp.h;
+        changed = true;
+      } else if (name === 'video-codec' && typeof data === 'string') {
+        this.state.videoCodec = data.split(' ')[0] || data;
+        changed = true;
+      } else if (name === 'audio-codec-name' && typeof data === 'string') {
+        this.state.audioCodec = data;
+        changed = true;
+      } else if (name === 'estimated-vf-fps' && typeof data === 'number' && Number.isFinite(data)) {
+        this.state.fps = Math.round(data * 10) / 10;
+        changed = true;
+      } else if (name === 'video-bitrate' && typeof data === 'number' && Number.isFinite(data)) {
+        this.state.bitrateKbps = Math.round(data / 1000);
+        changed = true;
+      } else if (name === 'frame-drop-count' && typeof data === 'number') {
+        this.state.droppedFrames = data;
+        changed = true;
+      } else if (name === 'speed' && typeof data === 'number' && Number.isFinite(data)) {
+        this.state.playbackRate = Math.round(data * 100) / 100;
+        changed = true;
+      }
+
+      if (changed) {
+        this.state.updatedAt = Date.now();
+        this.emitState();
+      }
+      return;
+    }
+
+    if (evt === 'playback-restart' && this.activeLoad) {
+      this.state.state = this.state.paused ? 'paused' : 'playing';
+      this.state.buffering = false;
+      this.state.updatedAt = Date.now();
+      this.applyHostBoundsAndVisibility();
+      this.emitState();
+      return;
+    }
+
+    if (evt === 'end-file') {
+      const reason = String(msg.reason || '');
+      if (reason === 'stop' || reason === 'redirect') return;
+      const isEof = reason === 'eof';
+      const isErr = reason === 'error';
+      if (isErr && this.activeLoad) {
+        this.state.state = 'error';
+        this.state.error = msg.file_error ? String(msg.file_error) : 'MPV playback error';
+        this.state.updatedAt = Date.now();
+        this.emitState();
+        return;
+      }
+      if (isEof && this.activeLoad) {
+        this.state.eof = true;
+        this.state.state = 'ended';
+        this.state.paused = true;
+        this.state.updatedAt = Date.now();
+        void this.persistProgress(true, true);
+        this.emitState();
+      }
+    }
+  }
+
+  private sendRaw(command: unknown[]): void {
+    if (!this.socket || this.socket.destroyed) return;
+    try {
+      this.socket.write(`${JSON.stringify({ command })}\n`);
+    } catch {
+      // ignore
+    }
+  }
+
+  private sendCommand(command: unknown[]): Promise<unknown> {
+    if (!this.socket || this.socket.destroyed) {
+      return Promise.reject(new Error('Embedded MPV IPC not connected'));
+    }
+    const requestId = this.nextReqId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.pendingCommands.has(requestId)) {
+          this.pendingCommands.delete(requestId);
+          reject(new Error('Embedded MPV IPC command timed out'));
+        }
+      }, 4000);
+      this.pendingCommands.set(requestId, {
+        resolve: (v) => {
+          clearTimeout(timer);
+          resolve(v);
+        },
+        reject: (e) => {
+          clearTimeout(timer);
+          reject(e);
+        },
+      });
+      try {
+        this.socket!.write(`${JSON.stringify({ command, request_id: requestId })}\n`);
+      } catch (err) {
+        clearTimeout(timer);
+        this.pendingCommands.delete(requestId);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  private async persistProgress(completed: boolean, force: boolean): Promise<void> {
+    if (!this.progressStore || !this.state.mediaId || this.currentIsLive) return;
+    const now = Date.now();
+    if (!force && now - this.lastPersistedAt < this.progressThrottleMs) return;
+    this.lastPersistedAt = now;
+    try {
+      await this.progressStore.save({
+        mediaId: this.state.mediaId,
+        positionSec: completed ? 0 : this.state.positionSec,
+        durationSec: this.state.durationSec,
+        completed,
+        player: 'mpv-embedded',
+      });
+    } catch {
+      // ignore
+    }
+  }
+
+  private emitState(): void {
+    this.onStateChange?.(this.getState());
+  }
+}

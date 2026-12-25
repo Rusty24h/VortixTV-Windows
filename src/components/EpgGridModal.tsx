@@ -34,6 +34,7 @@ interface EpgGridModalProps {
   scheduledDvrSlotIds?: Set<string>;
   onToggleReminder?: (channel: CatalogItem, program: EpgProgram) => void;
   onToggleScheduledDvr?: (channel: CatalogItem, program: EpgProgram) => void;
+  onOpenEpgSettings?: () => void;
 }
 
 export const EpgGridModal: React.FC<EpgGridModalProps> = ({
@@ -51,6 +52,7 @@ export const EpgGridModal: React.FC<EpgGridModalProps> = ({
   scheduledDvrSlotIds,
   onToggleReminder,
   onToggleScheduledDvr,
+  onOpenEpgSettings,
 }) => {
   const [hideWithoutEpg, setHideWithoutEpg] = useState(false);
   const [rowDensity, setRowDensity] = useState<'comfortable' | 'compact'>('comfortable');
@@ -215,9 +217,22 @@ export const EpgGridModal: React.FC<EpgGridModalProps> = ({
                 {filteredChannels.length} channels
               </div>
               <div className="text-[10px] text-slate-400 tabular-nums">
-                {channelsWithEpgCount > 0
-                  ? `${channelsWithEpgCount} with guide data`
-                  : 'Configure XMLTV in Settings'}
+                {channelsWithEpgCount > 0 ? (
+                  `${channelsWithEpgCount} with guide data`
+                ) : onOpenEpgSettings ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenEpgSettings();
+                    }}
+                    className="text-blue-300 hover:text-blue-200 underline cursor-pointer"
+                  >
+                    Add Regional XMLTV Presets →
+                  </button>
+                ) : (
+                  'Configure XMLTV in Settings'
+                )}
               </div>
             </div>
           </div>

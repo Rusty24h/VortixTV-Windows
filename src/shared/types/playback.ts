@@ -2,7 +2,7 @@ import type { DrmMeta } from './media';
 
 export type ExternalPlayerKind = 'mpv' | 'vlc';
 export type WebPlayerEngine = 'shaka' | 'hls' | 'mpegts' | 'html5';
-export type ActivePlayerEngine = WebPlayerEngine | ExternalPlayerKind | 'none';
+export type ActivePlayerEngine = WebPlayerEngine | ExternalPlayerKind | 'mpv-embedded' | 'none';
 
 export type PlayerDetectionSource =
   | 'custom'
@@ -128,6 +128,67 @@ export interface UnsupportedCodecNotice {
   reason: string;
   message: string;
   suggestedPlayers: ExternalPlayerKind[];
+}
+
+export interface EmbeddedMpvBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface EmbeddedMpvLoadRequest {
+  proxyUrl: string;
+  mediaId?: string;
+  title?: string;
+  isLive?: boolean;
+  resumeSec?: number;
+  volume?: number;
+  aspectMode?: 'fit' | '16:9' | 'zoom' | 'stretch';
+  nightMode?: boolean;
+  audioDelayMs?: number;
+  subDelaySec?: number;
+  playbackRate?: number;
+  customExePath?: string;
+}
+
+export type EmbeddedMpvControlCommand =
+  | { action: 'play' }
+  | { action: 'pause' }
+  | { action: 'togglePause' }
+  | { action: 'stop' }
+  | { action: 'seek'; positionSec: number }
+  | { action: 'seekBy'; deltaSec: number }
+  | { action: 'setVolume'; volume: number }
+  | { action: 'setMute'; muted: boolean }
+  | { action: 'setSpeed'; speed: number }
+  | { action: 'setAspectMode'; mode: 'fit' | '16:9' | 'zoom' | 'stretch' }
+  | { action: 'setNightMode'; enabled: boolean }
+  | { action: 'setAudioDelay'; delayMs: number }
+  | { action: 'setSubDelay'; delaySec: number }
+  | { action: 'setAudioTrack'; trackId: string | number }
+  | { action: 'setSubtitleTrack'; trackId: string | number | 'no' }
+  | { action: 'addSubtitleFile'; filePath: string };
+
+export interface EmbeddedMpvStateEvent {
+  state: 'idle' | 'loading' | 'playing' | 'paused' | 'buffering' | 'ended' | 'error';
+  mediaId?: string;
+  positionSec: number;
+  durationSec: number;
+  paused: boolean;
+  buffering: boolean;
+  playbackRate: number;
+  width: number;
+  height: number;
+  fps: number;
+  bitrateKbps: number;
+  droppedFrames: number;
+  videoCodec: string;
+  audioCodec: string;
+  tracks: PlaybackTrack[];
+  eof: boolean;
+  error?: string;
+  updatedAt: number;
 }
 
 export interface PlaybackSourceInput {

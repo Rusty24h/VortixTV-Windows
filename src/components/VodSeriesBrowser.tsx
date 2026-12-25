@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Bookmark,
   BookmarkPlus,
+  Check,
   CheckCheck,
   ChevronLeft,
   ChevronRight,
@@ -11,9 +13,11 @@ import {
   ExternalLink,
   Film,
   Filter,
+  ListPlus,
   Lock,
   Play,
   PlayCircle,
+  Plus,
   Search,
   Sparkles,
   Star,
@@ -43,6 +47,11 @@ import {
   getCategoryPrefs,
 } from '../core/catalogManager';
 import {
+  isItemInList,
+  WATCHLIST_ID,
+  type LocalMediaList,
+} from '../core/watchlistStore';
+import {
   findSimilarCatalogItems,
   getSeasonProgressSummary,
   matchesDiscoveryFilter,
@@ -61,6 +70,9 @@ interface VodSeriesBrowserProps {
   favoriteIds: Set<string>;
   favoriteItems: CatalogItem[];
   onToggleFavorite: (item: CatalogItem) => void;
+  localLists?: LocalMediaList[];
+  onToggleLocalListItem?: (listId: string, item: CatalogItem) => void;
+  onCreateLocalList?: (name: string, initialItem?: CatalogItem) => void;
   history: WatchHistoryEntry[];
   categories: CatalogCategory[];
   items: CatalogItem[];
@@ -114,6 +126,9 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
   favoriteIds,
   favoriteItems,
   onToggleFavorite,
+  localLists = [],
+  onToggleLocalListItem,
+  onCreateLocalList,
   history,
   categories,
   items,
@@ -151,6 +166,9 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
   const [loadingMeta, setLoadingMeta] = useState(false);
   const [trailerOpen, setTrailerOpen] = useState(false);
   const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [activeListFilterId, setActiveListFilterId] = useState<string>('');
+  const [listsMenuOpen, setListsMenuOpen] = useState(false);
+  const [newListName, setNewListName] = useState('');
   const [discoveryFilter, setDiscoveryFilter] = useState<DiscoveryFilter | null>(null);
   const [discoveryResults, setDiscoveryResults] = useState<CatalogItem[] | null>(null);
   const [similarPool, setSimilarPool] = useState<CatalogItem[]>([]);
@@ -168,6 +186,8 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
     setLoadedSeasons([]);
     setRichMeta(null);
     setTrailerOpen(false);
+    setActiveListFilterId('');
+    setListsMenuOpen(false);
     setDiscoveryFilter(null);
     setDiscoveryResults(null);
     setResumePrompt(null);
@@ -496,22 +516,36 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
   ]);
 
   const totalPages =
-    favoritesOnly || discoveryFilter ? 1 : Math.max(1, Math.ceil(totalItemCount / pageSize));
+    favoritesOnly || activeListFilterId || discoveryFilter
+      ? 1
+      : Math.max(1, Math.ceil(totalItemCount / pageSize));
   const safePage = Math.min(page, totalPages - 1);
   const pageItems = useMemo(() => {
+    const activeList = activeListFilterId
+      ? localLists.find((l) => l.id === activeListFilterId) || null
+      : null;
     const base = discoveryFilter
       ? discoveryResults ?? items.filter((i) => matchesDiscoveryFilter(i, discoveryFilter))
-      : favoritesOnly
-        ? favoriteItems.filter((i) => {
+      : activeList
+        ? activeList.items.filter((i) => {
+            if (i.kind !== mode) return false;
             const q = searchQuery.trim().toLowerCase();
             return !q || i.name.toLowerCase().includes(q);
           })
-        : items;
+        : favoritesOnly
+          ? favoriteItems.filter((i) => {
+              const q = searchQuery.trim().toLowerCase();
+              return !q || i.name.toLowerCase().includes(q);
+            })
+          : items;
     if (!settings.parentalHideLocked) return base;
     return base.filter((i) => !isItemLocked(i, settings, parentalUnlocked, lockedCatIdSet));
   }, [
     discoveryFilter,
     discoveryResults,
+    activeListFilterId,
+    localLists,
+    mode,
     favoritesOnly,
     favoriteItems,
     searchQuery,
@@ -1053,6 +1087,114 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
                     {favoriteIds.has(selectedItem.id) ? 'Favorited' : 'Favorite'}
                   </button>
 
+                  {/* Built-in Offline Watchlist Toggle + Custom Lists Popover */}
+                  {onToggleLocalListItem && (
+                    <>
+                      <button
+                        type="button"
+                        data-local-watchlist-btn="true"
+                        onClick={() => onToggleLocalListItem(WATCHLIST_ID, selectedItem)}
+                        className={`px-3.5 py-2.5 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                          isItemInList(localLists, WATCHLIST_ID, selectedItem.id)
+                            ? 'bg-blue-500/25 border-blue-400/60 text-blue-200'
+                            : 'bg-white/10 hover:bg-white/20 border-white/15 text-slate-100'
+                        }`}
+                      >
+                        <Bookmark
+                          className={`w-4 h-4 ${
+                            isItemInList(localLists, WATCHLIST_ID, selectedItem.id)
+                              ? 'fill-blue-300'
+                              : ''
+                          }`}
+                        />
+                        {isItemInList(localLists, WATCHLIST_ID, selectedItem.id)
+                          ? 'In Watchlist'
+                          : 'Watchlist'}
+                      </button>
+
+                      <div className="relative">
+                        <button
+                          type="button"
+                          data-custom-lists-btn="true"
+                          onClick={() => setListsMenuOpen((v) => !v)}
+                          className="px-3.5 py-2.5 rounded-xl text-xs font-semibold border border-white/15 bg-white/10 hover:bg-white/20 text-slate-100 inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                        >
+                          <ListPlus className="w-4 h-4" />
+                          <span>Lists</span>
+                        </button>
+                        {listsMenuOpen && (
+                          <div className="absolute left-0 top-12 z-30 w-64 rounded-2xl border vtx-panel-strong p-3 shadow-2xl space-y-2.5">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+                                Save to List
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setListsMenuOpen(false)}
+                                className="p-0.5 rounded hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer"
+                                aria-label="Close lists menu"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                            <div className="max-h-40 overflow-y-auto vtx-scroll space-y-1">
+                              {localLists.map((lst) => {
+                                const inList = lst.items.some((it) => it.id === selectedItem.id);
+                                return (
+                                  <button
+                                    key={lst.id}
+                                    type="button"
+                                    onClick={() => onToggleLocalListItem(lst.id, selectedItem)}
+                                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs cursor-pointer transition-colors ${
+                                      inList
+                                        ? 'bg-white/15 text-white font-semibold'
+                                        : 'bg-white/[0.04] hover:bg-white/10 text-slate-300'
+                                    }`}
+                                  >
+                                    <span className="truncate">{lst.name}</span>
+                                    <span className="inline-flex items-center gap-1 text-[10px] text-slate-400 shrink-0">
+                                      {lst.items.length}
+                                      {inList && <Check className="w-3.5 h-3.5 text-emerald-400" />}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            {onCreateLocalList && (
+                              <form
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  const clean = newListName.trim();
+                                  if (!clean) return;
+                                  onCreateLocalList(clean, selectedItem);
+                                  setNewListName('');
+                                }}
+                                className="flex items-center gap-1.5 pt-2 border-t border-white/10"
+                              >
+                                <input
+                                  type="text"
+                                  value={newListName}
+                                  onChange={(e) => setNewListName(e.target.value)}
+                                  placeholder="New list name…"
+                                  className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg text-xs bg-black/40 border border-white/15 text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-400"
+                                />
+                                <button
+                                  type="submit"
+                                  disabled={!newListName.trim()}
+                                  className="p-1.5 rounded-lg text-white disabled:opacity-40 cursor-pointer shrink-0"
+                                  style={{ background: 'var(--accent-primary)' }}
+                                  aria-label="Create custom list"
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                </button>
+                              </form>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
+
                   {settings.traktToken && (
                     <>
                       <button
@@ -1069,7 +1211,7 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
                         title="Add to Trakt Watchlist"
                         className="px-3 py-2.5 rounded-xl text-xs font-semibold bg-white/10 hover:bg-white/20 border border-white/15 text-blue-300 inline-flex items-center gap-1.5 cursor-pointer"
                       >
-                        <BookmarkPlus className="w-4 h-4" /> Watchlist
+                        <BookmarkPlus className="w-4 h-4" /> Trakt
                       </button>
                     </>
                   )}
@@ -1399,7 +1541,10 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
 
           <button
             type="button"
-            onClick={() => setFavoritesOnly((v) => !v)}
+            onClick={() => {
+              setActiveListFilterId('');
+              setFavoritesOnly((v) => !v);
+            }}
             aria-pressed={favoritesOnly}
             className={`px-2.5 py-1.5 rounded-lg border text-xs inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors ${
               favoritesOnly
@@ -1410,6 +1555,30 @@ export const VodSeriesBrowser: React.FC<VodSeriesBrowserProps> = ({
             <Star className={`w-3.5 h-3.5 ${favoritesOnly ? 'fill-amber-300' : ''}`} />
             <span>Favorites{favoriteItems.length > 0 ? ` (${favoriteItems.length})` : ''}</span>
           </button>
+
+          {localLists.length > 0 && (
+            <select
+              value={activeListFilterId}
+              onChange={(e) => {
+                setFavoritesOnly(false);
+                setActiveListFilterId(e.target.value);
+              }}
+              aria-label="Filter by Watchlist or Custom List"
+              className="max-w-[175px] px-2.5 py-1.5 rounded-lg text-xs bg-white/5 border border-white/10 text-slate-200 cursor-pointer"
+            >
+              <option value="" className="bg-slate-900">
+                My Lists…
+              </option>
+              {localLists.map((lst) => {
+                const count = lst.items.filter((it) => it.kind === mode).length;
+                return (
+                  <option key={lst.id} value={lst.id} className="bg-slate-900">
+                    {lst.name} ({count})
+                  </option>
+                );
+              })}
+            </select>
+          )}
 
           {discoveryFilter && (
             <button

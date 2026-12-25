@@ -522,7 +522,7 @@ async function waitForCdpTarget(port, timeoutMs = 20000) {
       await new Promise((r) => setTimeout(r, 1500));
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', bubbles: true }));
       await new Promise((r) => setTimeout(r, 700));
-      const stageText = document.querySelector('video')?.closest('div[class*="relative"]')?.innerText || '';
+      const stageText = document.querySelector('[data-fullscreen]')?.innerText || '';
       const recalledTitle = /SKY SPORT NEWS/i.test(stageText);
 
       // Stop playback and verify zero active Dolby buffers

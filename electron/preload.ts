@@ -2,7 +2,10 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { IpcRendererEvent } from 'electron';
 import type { VortixDesktopApi } from '../src/shared/types/ipc';
 import type { DvrRecordingRecord, VodDownloadRecord } from '../src/shared/types/media';
-import type { ExternalPlaybackStateEvent } from '../src/shared/types/playback';
+import type {
+  EmbeddedMpvStateEvent,
+  ExternalPlaybackStateEvent,
+} from '../src/shared/types/playback';
 import type { AutoUpdateStatus, WindowStateSnapshot } from '../src/shared/types/profile';
 import type { IPC_CHANNELS as MainIpcChannels } from './ipc/channels';
 
@@ -36,6 +39,14 @@ const CHANNELS: typeof MainIpcChannels = {
   PLAYERS_LAUNCH_EXTERNAL: 'players:launch-external',
   PLAYERS_CONTROL_EXTERNAL: 'players:control-external',
   PLAYERS_PLAYBACK_STATE: 'players:playback-state',
+
+  EMBEDDED_MPV_LOAD: 'embedded-mpv:load',
+  EMBEDDED_MPV_STOP: 'embedded-mpv:stop',
+  EMBEDDED_MPV_SET_BOUNDS: 'embedded-mpv:set-bounds',
+  EMBEDDED_MPV_SET_VISIBLE: 'embedded-mpv:set-visible',
+  EMBEDDED_MPV_CONTROL: 'embedded-mpv:control',
+  EMBEDDED_MPV_GET_STATE: 'embedded-mpv:get-state',
+  EMBEDDED_MPV_STATE_CHANGED: 'embedded-mpv:state-changed',
 
   STALKER_AUTHENTICATE: 'stalker:authenticate',
   STALKER_GET_GENRES: 'stalker:get-genres',
@@ -188,6 +199,15 @@ const vortixDesktopApi: VortixDesktopApi = {
   launchExternal: (req) => ipcRenderer.invoke(CHANNELS.PLAYERS_LAUNCH_EXTERNAL, req),
   controlExternal: (req) => ipcRenderer.invoke(CHANNELS.PLAYERS_CONTROL_EXTERNAL, req),
   onPlaybackState: createPushSubscriber<ExternalPlaybackStateEvent>(CHANNELS.PLAYERS_PLAYBACK_STATE),
+  embeddedMpv: {
+    load: (req) => ipcRenderer.invoke(CHANNELS.EMBEDDED_MPV_LOAD, req),
+    stop: () => ipcRenderer.invoke(CHANNELS.EMBEDDED_MPV_STOP),
+    setBounds: (bounds) => ipcRenderer.invoke(CHANNELS.EMBEDDED_MPV_SET_BOUNDS, bounds),
+    setVisible: (visible) => ipcRenderer.invoke(CHANNELS.EMBEDDED_MPV_SET_VISIBLE, visible),
+    control: (command) => ipcRenderer.invoke(CHANNELS.EMBEDDED_MPV_CONTROL, command),
+    getState: () => ipcRenderer.invoke(CHANNELS.EMBEDDED_MPV_GET_STATE),
+    onStateChanged: createPushSubscriber<EmbeddedMpvStateEvent>(CHANNELS.EMBEDDED_MPV_STATE_CHANGED),
+  },
   stalker: {
     authenticate: (profile) => ipcRenderer.invoke(CHANNELS.STALKER_AUTHENTICATE, profile),
     getGenres: (profile) => ipcRenderer.invoke(CHANNELS.STALKER_GET_GENRES, profile),

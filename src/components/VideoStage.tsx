@@ -73,7 +73,9 @@ interface VideoStageProps {
   unsupportedCodec: UnsupportedCodecNotice | null;
   onDismissUnsupportedCodec?: () => void;
   detectedPlayers: DetectedPlayersResult | null;
-  onFallbackToExternal: (player?: ExternalPlayerKind) => void;
+  onFallbackToExternal: (player?: ExternalPlayerKind, opts?: { forceExternalWindow?: boolean }) => void;
+  onSwitchToWeb?: () => void;
+  embeddedMpvOccluded?: boolean;
   onStop: () => void;
   onReturnToLive?: () => void;
   isRecording?: boolean;
@@ -108,6 +110,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   onDismissUnsupportedCodec,
   detectedPlayers,
   onFallbackToExternal,
+  onSwitchToWeb,
+  embeddedMpvOccluded = false,
   onStop,
   onReturnToLive,
   isRecording = false,
@@ -131,6 +135,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 }) => {
   const stageRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const mpvViewportRef = useRef<HTMLDivElement>(null);
+  const [hasOpenDialog, setHasOpenDialog] = useState(false);
   const [showTelemetry, setShowTelemetry] = useState(true);
   const [showTracksMenu, setShowTracksMenu] = useState(false);
   const [showSpeedMenu, setShowSpeedMenu] = useState(false);
@@ -173,9 +179,92 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const lastEndedNonceRef = useRef<number>(playbackEndedNonce);
 
   const isExternal = telemetry.engine === 'mpv' || telemetry.engine === 'vlc';
+  const isEmbeddedMpv = telemetry.engine === 'mpv-embedded';
   const isLive = media?.kind === 'live' && !media?.isArchive;
   const isArchive = Boolean(media?.isArchive);
   const isVodOrSeries = Boolean(media && (media.kind === 'vod' || media.kind === 'series' || isArchive));
+
+  // Sync aspectRatio & subtitle sync offset into PlayerController (for real-time Embedded MPV control)
+  useEffect(() => {
+    controller.configureRuntimePreferences({ aspectMode, subDelaySec: subOffsetSec });
+  }, [controller, aspectMode, subOffsetSec]);
+
+  // Track any open modal <dialog> so native Embedded MPV HWND hides cleanly underneath modals
+  useEffect(() => {
+    if (!isEmbeddedMpv) {
+      setHasOpenDialog(false);
+      return;
+    }
+    const checkDialogs = () => {
+      setHasOpenDialog(Boolean(document.querySelector('dialog[open]')));
+    };
+    checkDialogs();
+    const obs = new MutationObserver(checkDialogs);
+    obs.observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['open'],
+    });
+    return () => obs.disconnect();
+  }, [isEmbeddedMpv]);
+
+  const anyEmbeddedMenuOpen = showTracksMenu || showSpeedMenu || showBookmarksMenu || showSleepMenu;
+  const shouldHideEmbeddedHwnd = Boolean(
+    embeddedMpvOccluded || hasOpenDialog || anyEmbeddedMenuOpen || !media
+  );
+
+  // Sync Embedded MPV child HWND bounds & visibility to the exact mpvViewportRef DOM rectangle
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge?.embeddedMpv || !isEmbeddedMpv) return;
+
+    const pushBounds = () => {
+      const el = mpvViewportRef.current;
+      if (!el || !el.isConnected || shouldHideEmbeddedHwnd) {
+        void bridge.embeddedMpv.setVisible(false);
+        return;
+      }
+      const r = el.getBoundingClientRect();
+      if (r.width < 32 || r.height < 24) {
+        void bridge.embeddedMpv.setVisible(false);
+        return;
+      }
+      void bridge.embeddedMpv.setBounds({
+        x: Math.round(r.left),
+        y: Math.round(r.top),
+        width: Math.round(r.width),
+        height: Math.round(r.height),
+      });
+      void bridge.embeddedMpv.setVisible(true);
+    };
+
+    pushBounds();
+    const rafId = requestAnimationFrame(pushBounds);
+    const el = mpvViewportRef.current;
+    const ro = el ? new ResizeObserver(pushBounds) : null;
+    if (el && ro) ro.observe(el);
+    window.addEventListener('resize', pushBounds);
+    window.addEventListener('scroll', pushBounds, true);
+    const syncInterval = setInterval(pushBounds, 180);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      window.removeEventListener('resize', pushBounds);
+      window.removeEventListener('scroll', pushBounds, true);
+      clearInterval(syncInterval);
+    };
+  }, [
+    isEmbeddedMpv,
+    shouldHideEmbeddedHwnd,
+    isFullscreen,
+    osdVisible,
+    drawerOpen,
+    episodesDrawerOpen,
+    miniMode,
+    compact,
+  ]);
 
   const showQuickFeedback = (msg: string) => {
     setOsdFeedback(msg);
@@ -185,7 +274,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
   // Track seekable live buffer range for HLS/MPEG-TS Live Time-Shift
   useEffect(() => {
-    if (!isLive || isExternal || settings?.timeshiftEnabled === false) {
+    if (!isLive || isExternal || isEmbeddedMpv || settings?.timeshiftEnabled === false) {
       setLiveBufferRange({ start: 0, end: 0 });
       return;
     }
@@ -201,7 +290,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     sample();
     const id = setInterval(sample, 1000);
     return () => clearInterval(id);
-  }, [isLive, isExternal, settings?.timeshiftEnabled, media?.id]);
+  }, [isLive, isExternal, isEmbeddedMpv, settings?.timeshiftEnabled, media?.id]);
 
   const liveLagSec =
     isLive && liveBufferRange.end > 0
@@ -793,6 +882,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       ref={stageRef}
       data-fullscreen={isFullscreen ? 'true' : 'false'}
       data-osd-visible={showChrome ? 'true' : 'false'}
+      data-embedded-mpv={isEmbeddedMpv ? 'true' : 'false'}
       onMouseMove={handleStageMouseMove}
       onMouseDown={() => {
         if (isFullscreen) setWakeNonce((n) => n + 1);
@@ -807,108 +897,16 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             : 'h-full rounded-xl border border-white/10'
       } ${className}`}
     >
-      {/* Persistent HTML5 <video> element so fullscreen survives channel/episode switches */}
-      <video
-        ref={videoRef}
-        data-aspect-mode={aspectMode}
-        className={`${videoAspectClass} bg-black ${isExternal ? 'opacity-15' : 'opacity-100'}`}
-        playsInline
-        onDoubleClick={() => void toggleFullscreen()}
-      />
-
-      {/* Styled Primary & Dual External Subtitle Overlay (windowed + fullscreen) */}
-      {(activePrimaryCueText || activeSecondaryCueText) && !isExternal && (
+      {/* Top Overlay / Cinema Header: non-overlapping shrink-0 bar when Embedded MPV is active */}
+      {media && !(miniMode && !isFullscreen) && (!isEmbeddedMpv || showChrome) && (
         <div
-          data-subtitle-overlay="true"
-          className={`absolute inset-x-6 z-20 flex flex-col items-center pointer-events-none gap-1.5 ${
-            settings?.subtitlePosition === 'top'
-              ? 'top-16'
-              : settings?.subtitlePosition === 'raised'
-                ? 'bottom-28'
-                : 'bottom-16'
-          }`}
-        >
-          {activeSecondaryCueText && (
-            <div
-              className="px-3 py-1 rounded-md text-center whitespace-pre-line max-w-[85%] leading-snug opacity-95"
-              style={{ ...subtitleCueStyle, fontSize: '0.95rem' }}
-            >
-              {activeSecondaryCueText}
-            </div>
-          )}
-          {activePrimaryCueText && (
-            <div
-              className="px-3.5 py-1 rounded-md text-center whitespace-pre-line max-w-[85%] leading-snug"
-              style={subtitleCueStyle}
-            >
-              {activePrimaryCueText}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Numeric Channel Jump OSD (0-9 on Live TV) */}
-      {numJumpBuffer && (
-        <div className="absolute top-14 right-4 z-30 px-4 py-2.5 rounded-2xl border vtx-panel-strong shadow-2xl text-right">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-blue-300">
-            Channel Jump
-          </div>
-          <div className="text-2xl font-mono font-bold text-white tracking-widest">
-            {numJumpBuffer}
-          </div>
-          {numericJumpPreview && (
-            <div className="text-xs text-slate-300 truncate max-w-[200px] mt-0.5">
-              {numericJumpPreview.name}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Idle placeholder */}
-      {!media && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center text-slate-400 gap-2 pointer-events-none">
-          <Play className="w-10 h-10 opacity-35" />
-          <p className="text-sm font-medium text-slate-300">Select a channel, movie, or episode</p>
-          <p className="text-xs text-slate-500">
-            Shortcuts: Ctrl+K Search · G EPG Grid · C Channels · E Episodes · 0–9 Seek % · B Bookmark
-          </p>
-        </div>
-      )}
-
-      {/* Transient OSD Feedback Pill (Seek %, Speed, Bookmark, Skip Intro) */}
-      {osdFeedback && (
-        <div className="absolute top-14 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-black/80 border border-white/20 backdrop-blur-md text-xs font-semibold text-white shadow-xl pointer-events-none">
-          {osdFeedback}
-        </div>
-      )}
-
-      {/* External Player Active Overlay (MPV / VLC) */}
-      {media && isExternal && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/80 backdrop-blur-md p-6 text-center gap-3">
-          <div
-            className="px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider"
-            style={{
-              background: 'var(--accent-surface)',
-              border: '1px solid var(--accent-border)',
-              color: 'var(--accent-bright)',
-            }}
-          >
-            Playing in External {telemetry.engine.toUpperCase()}
-          </div>
-          <h3 className="text-base font-semibold text-white max-w-md truncate">{media.title}</h3>
-          <p className="text-xs text-slate-400">
-            Progress sync &amp; remote controls active via{' '}
-            {telemetry.engine === 'mpv' ? 'Windows Named Pipe IPC' : 'VLC HTTP Status Polling'}
-          </p>
-        </div>
-      )}
-
-      {/* Top Overlay: Title + Stream Telemetry HUD (hidden inside compact corner mini-player) */}
-      {media && !(miniMode && !isFullscreen) && (
-        <div
-          className={`absolute top-0 inset-x-0 p-3 flex items-start justify-between gap-3 bg-gradient-to-b from-black/80 via-black/40 to-transparent transition-opacity duration-300 ${
-            showChrome ? 'opacity-100 pointer-events-none' : 'opacity-0 invisible pointer-events-none'
-          }`}
+          className={
+            isEmbeddedMpv
+              ? 'relative z-20 shrink-0 px-3 py-2 flex items-center justify-between gap-3 bg-[#060913]/95 border-b border-white/10'
+              : `absolute top-0 inset-x-0 z-20 p-3 flex items-start justify-between gap-3 bg-gradient-to-b from-black/80 via-black/40 to-transparent transition-opacity duration-300 ${
+                  showChrome ? 'opacity-100 pointer-events-none' : 'opacity-0 invisible pointer-events-none'
+                }`
+          }
         >
           <div className="min-w-0 pointer-events-auto">
             <div className="flex items-center gap-2">
@@ -944,7 +942,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                 </button>
               )}
             </div>
-            {media.subtitle && (
+            {media.subtitle && !isEmbeddedMpv && (
               <p className="text-xs text-slate-300 truncate mt-0.5">{media.subtitle}</p>
             )}
           </div>
@@ -953,7 +951,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             {showTelemetry && telemetry.engine !== 'none' && (
               <div className="hidden md:flex items-center gap-2 px-2.5 py-1 rounded-lg bg-black/65 border border-white/15 backdrop-blur-md text-[11px] font-mono text-slate-200">
                 <span className="uppercase font-bold" style={{ color: 'var(--accent-light)' }}>
-                  {telemetry.engine}
+                  {telemetry.engine === 'mpv-embedded' ? 'MPV HW' : telemetry.engine}
                 </span>
                 {telemetry.resolutionLabel && <span>{telemetry.resolutionLabel}</span>}
                 {telemetry.fps > 0 && <span>{telemetry.fps}fps</span>}
@@ -1004,41 +1002,298 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         </div>
       )}
 
-      {/* Unsupported Codec (DTS / TrueHD / Decode Error) One-Click MPV/VLC Fallback Banner */}
-      {media && unsupportedCodec && !isExternal && showChrome && (
-        <div className="absolute top-14 inset-x-3 z-20 flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-950/90 border border-amber-400/40 backdrop-blur-md text-xs text-amber-100 shadow-lg">
-          <div className="flex items-center gap-2 min-w-0">
-            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-            <span className="truncate">{unsupportedCodec.message}</span>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => onFallbackToExternal('mpv')}
-              className="px-2.5 py-1 rounded-lg font-semibold bg-amber-400 text-slate-950 hover:bg-amber-300 transition-colors cursor-pointer"
+      {/* Middle Video Canvas Row (flex-1 so Embedded MPV HWND + side drawers never overlap!) */}
+      <div className="relative flex-1 min-h-0 flex overflow-hidden">
+        <div
+          ref={mpvViewportRef}
+          onClick={() => {
+            if (isEmbeddedMpv && media) {
+              if (telemetry.paused) void controller.play();
+              else void controller.pause();
+            }
+          }}
+          onDoubleClick={() => void toggleFullscreen()}
+          className="relative flex-1 min-w-0 h-full bg-black flex items-center justify-center overflow-hidden"
+        >
+          {/* Persistent HTML5 <video> element so fullscreen survives channel/episode switches */}
+          <video
+            ref={videoRef}
+            data-aspect-mode={aspectMode}
+            className={`${videoAspectClass} bg-black ${isExternal || isEmbeddedMpv ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
+            playsInline
+            onDoubleClick={(e) => {
+              e.stopPropagation();
+              void toggleFullscreen();
+            }}
+          />
+
+          {/* Embedded MPV loading/backdrop indicator (visible behind or while HWND is hidden under a menu/modal) */}
+          {media && isEmbeddedMpv && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center text-slate-400 gap-2 pointer-events-none select-none">
+              <div
+                className="px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider"
+                style={{
+                  background: 'var(--accent-surface)',
+                  border: '1px solid var(--accent-border)',
+                  color: 'var(--accent-bright)',
+                }}
+              >
+                Native MPV Engine · D3D11 Hardware
+              </div>
+              <p className="text-xs text-slate-500">
+                {shouldHideEmbeddedHwnd
+                  ? 'Video paused visually while menu is open · Audio active'
+                  : 'Rendering hardware video inside VortixTV…'}
+              </p>
+            </div>
+          )}
+
+          {/* Styled Primary & Dual External Subtitle Overlay (windowed + fullscreen) */}
+          {(activePrimaryCueText || activeSecondaryCueText) && !isExternal && !isEmbeddedMpv && (
+            <div
+              data-subtitle-overlay="true"
+              className={`absolute inset-x-6 z-20 flex flex-col items-center pointer-events-none gap-1.5 ${
+                settings?.subtitlePosition === 'top'
+                  ? 'top-16'
+                  : settings?.subtitlePosition === 'raised'
+                    ? 'bottom-28'
+                    : 'bottom-16'
+              }`}
             >
-              Open in MPV{detectedPlayers?.mpv.found ? '' : ' *'}
-            </button>
-            <button
-              type="button"
-              onClick={() => onFallbackToExternal('vlc')}
-              className="px-2.5 py-1 rounded-lg font-semibold bg-white/15 text-white hover:bg-white/25 transition-colors cursor-pointer"
-            >
-              Open in VLC
-            </button>
-            {onDismissUnsupportedCodec && (
+              {activeSecondaryCueText && (
+                <div
+                  className="px-3 py-1 rounded-md text-center whitespace-pre-line max-w-[85%] leading-snug opacity-95"
+                  style={{ ...subtitleCueStyle, fontSize: '0.95rem' }}
+                >
+                  {activeSecondaryCueText}
+                </div>
+              )}
+              {activePrimaryCueText && (
+                <div
+                  className="px-3.5 py-1 rounded-md text-center whitespace-pre-line max-w-[85%] leading-snug"
+                  style={subtitleCueStyle}
+                >
+                  {activePrimaryCueText}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Numeric Channel Jump OSD (0-9 on Live TV) */}
+          {numJumpBuffer && (
+            <div className="absolute top-14 right-4 z-30 px-4 py-2.5 rounded-2xl border vtx-panel-strong shadow-2xl text-right">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-blue-300">
+                Channel Jump
+              </div>
+              <div className="text-2xl font-mono font-bold text-white tracking-widest">
+                {numJumpBuffer}
+              </div>
+              {numericJumpPreview && (
+                <div className="text-xs text-slate-300 truncate max-w-[200px] mt-0.5">
+                  {numericJumpPreview.name}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Idle placeholder */}
+          {!media && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center text-slate-400 gap-2 pointer-events-none">
+              <Play className="w-10 h-10 opacity-35" />
+              <p className="text-sm font-medium text-slate-300">Select a channel, movie, or episode</p>
+              <p className="text-xs text-slate-500">
+                Shortcuts: Ctrl+K Search · G EPG Grid · C Channels · E Episodes · 0–9 Seek % · B Bookmark
+              </p>
+            </div>
+          )}
+
+          {/* Transient OSD Feedback Pill (Seek %, Speed, Bookmark, Skip Intro) */}
+          {osdFeedback && (
+            <div className="absolute top-14 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-black/80 border border-white/20 backdrop-blur-md text-xs font-semibold text-white shadow-xl pointer-events-none">
+              {osdFeedback}
+            </div>
+          )}
+
+          {/* External Player Active Overlay (Separate Window MPV / VLC) */}
+          {media && isExternal && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/80 backdrop-blur-md p-6 text-center gap-3">
+              <div
+                className="px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider"
+                style={{
+                  background: 'var(--accent-surface)',
+                  border: '1px solid var(--accent-border)',
+                  color: 'var(--accent-bright)',
+                }}
+              >
+                Playing in External {telemetry.engine.toUpperCase()}
+              </div>
+              <h3 className="text-base font-semibold text-white max-w-md truncate">{media.title}</h3>
+              <p className="text-xs text-slate-400">
+                Progress sync &amp; remote controls active via{' '}
+                {telemetry.engine === 'mpv' ? 'Windows Named Pipe IPC' : 'VLC HTTP Status Polling'}
+              </p>
+            </div>
+          )}
+
+          {/* Unsupported Codec (DTS / TrueHD / Decode Error) One-Click MPV/VLC Fallback Banner */}
+          {media && unsupportedCodec && !isExternal && !isEmbeddedMpv && showChrome && (
+            <div className="absolute top-14 inset-x-3 z-20 flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-950/90 border border-amber-400/40 backdrop-blur-md text-xs text-amber-100 shadow-lg">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                <span className="truncate">{unsupportedCodec.message}</span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onFallbackToExternal('mpv')}
+                  className="px-2.5 py-1 rounded-lg font-semibold bg-amber-400 text-slate-950 hover:bg-amber-300 transition-colors cursor-pointer"
+                >
+                  Switch to MPV{detectedPlayers?.mpv.found ? '' : ' *'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onFallbackToExternal('vlc')}
+                  className="px-2.5 py-1 rounded-lg font-semibold bg-white/15 text-white hover:bg-white/25 transition-colors cursor-pointer"
+                >
+                  Open in VLC
+                </button>
+                {onDismissUnsupportedCodec && (
+                  <button
+                    type="button"
+                    onClick={onDismissUnsupportedCodec}
+                    className="p-1 rounded-lg hover:bg-white/15 text-amber-200 hover:text-white cursor-pointer"
+                    aria-label="Dismiss codec notice"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Side-by-Side Flex Drawers for Embedded MPV (zero HWND overlap!) */}
+        {isEmbeddedMpv && drawerOpen && channelsForDrawer.length > 0 && onSelectChannel && (
+          <div className="w-72 shrink-0 z-30 border-l vtx-panel-strong flex flex-col shadow-2xl">
+            <div className="p-2.5 border-b border-white/10 flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-white">Channels (C)</span>
               <button
                 type="button"
-                onClick={onDismissUnsupportedCodec}
-                className="p-1 rounded-lg hover:bg-white/15 text-amber-200 hover:text-white cursor-pointer"
-                aria-label="Dismiss codec notice"
+                onClick={() => onToggleDrawer(false)}
+                className="p-1 rounded hover:bg-white/10 text-slate-300 cursor-pointer"
+                aria-label="Close channel drawer"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-4 h-4" />
               </button>
-            )}
+            </div>
+            <div className="p-2 border-b border-white/10">
+              <input
+                type="search"
+                value={drawerQuery}
+                onChange={(e) => setDrawerQuery(e.target.value)}
+                placeholder="Filter channels…"
+                className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-white/5 border border-white/10 text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-400"
+              />
+            </div>
+            <div className="flex-1 overflow-y-auto vtx-scroll p-1.5 space-y-0.5">
+              {filteredDrawerChannels.map((ch) => {
+                const active = media?.id === ch.id;
+                return (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    onClick={() => onSelectChannel(ch)}
+                    className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs text-left transition-colors cursor-pointer ${
+                      active ? 'text-white font-semibold' : 'text-slate-300 hover:bg-white/10'
+                    }`}
+                    style={
+                      active
+                        ? { background: 'var(--accent-surface)', border: '1px solid var(--accent-border)' }
+                        : undefined
+                    }
+                  >
+                    {ch.num !== undefined && (
+                      <span className="text-[10px] font-mono text-slate-400 w-7 shrink-0">
+                        {ch.num}
+                      </span>
+                    )}
+                    <span className="truncate flex-1">{ch.name}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        </div>
-      )}
+        )}
+
+        {isEmbeddedMpv && episodesDrawerOpen && hasSeriesEpisodes && media?.sourceSeries && onSelectEpisode && (
+          <div className="w-80 shrink-0 z-30 border-l vtx-panel-strong flex flex-col shadow-2xl">
+            <div className="p-2.5 border-b border-white/10 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-white truncate">
+                  {media.sourceSeries.name}
+                </div>
+                <div className="text-[10px] text-slate-400">Episodes Drawer (E)</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onToggleEpisodesDrawer?.(false)}
+                className="p-1 rounded hover:bg-white/10 text-slate-300 cursor-pointer"
+                aria-label="Close episodes drawer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="px-2.5 py-2 border-b border-white/10 flex items-center gap-1.5 overflow-x-auto vtx-scroll">
+              {(media.seriesSeasons || []).map((s) => (
+                <button
+                  key={s.seasonNum}
+                  type="button"
+                  onClick={() => setEpisodeDrawerSeasonNum(s.seasonNum)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold shrink-0 cursor-pointer ${
+                    s.seasonNum === activeDrawerSeason?.seasonNum
+                      ? 'text-white'
+                      : 'text-slate-400 hover:bg-white/10'
+                  }`}
+                  style={
+                    s.seasonNum === activeDrawerSeason?.seasonNum
+                      ? { background: 'var(--accent-primary)' }
+                      : undefined
+                  }
+                >
+                  S{s.seasonNum}
+                </button>
+              ))}
+            </div>
+            <div className="flex-1 overflow-y-auto vtx-scroll p-2 space-y-1">
+              {(activeDrawerSeason?.episodes || []).map((ep) => {
+                const active = media.id === ep.id || media.currentEpisode?.id === ep.id;
+                return (
+                  <button
+                    key={ep.id}
+                    type="button"
+                    onClick={() => {
+                      onSelectEpisode(media.sourceSeries!, ep);
+                      onToggleEpisodesDrawer?.(false);
+                    }}
+                    className={`w-full text-left p-2 rounded-xl text-xs transition-colors cursor-pointer ${
+                      active ? 'text-white font-semibold' : 'text-slate-300 hover:bg-white/10'
+                    }`}
+                    style={
+                      active
+                        ? { background: 'var(--accent-surface)', border: '1px solid var(--accent-border)' }
+                        : { border: '1px solid transparent' }
+                    }
+                  >
+                    <div className="truncate">
+                      E{ep.episodeNum} · {ep.title}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* Per-Series Skip Intro Floating Pill */}
       {skipIntroState.visible && upNextRemainingSec === null && (
@@ -1140,7 +1395,13 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       {/* Bottom Transport Controls */}
       {media && (
         miniMode && !isFullscreen ? (
-          <div className="absolute bottom-0 inset-x-0 p-2 bg-gradient-to-t from-black/85 via-black/45 to-transparent flex items-center justify-between gap-2 opacity-0 group-hover:opacity-100 transition-opacity duration-200">
+          <div
+            className={
+              isEmbeddedMpv
+                ? 'relative z-20 shrink-0 px-2 py-1 bg-[#060913]/95 border-t border-white/10 flex items-center justify-between gap-2'
+                : 'absolute bottom-0 inset-x-0 p-2 bg-gradient-to-t from-black/85 via-black/45 to-transparent flex items-center justify-between gap-2 opacity-0 group-hover:opacity-100 transition-opacity duration-200'
+            }
+          >
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
@@ -1202,15 +1463,20 @@ export const VideoStage: React.FC<VideoStageProps> = ({
               </button>
             </div>
           </div>
-        ) : (
+        ) : (!isEmbeddedMpv || showChrome) ? (
         <div
-          className={`absolute bottom-0 inset-x-0 p-2.5 pt-6 bg-gradient-to-t from-black/95 via-black/70 to-transparent space-y-1.5 transition-opacity duration-300 ${
-            showChrome ? 'opacity-100 pointer-events-auto' : 'opacity-0 invisible pointer-events-none'
-          }`}
+          className={
+            isEmbeddedMpv
+              ? 'relative z-20 shrink-0 px-3 py-2 bg-[#060913]/95 border-t border-white/10 space-y-1.5'
+              : `absolute bottom-0 inset-x-0 z-20 p-2.5 pt-6 bg-gradient-to-t from-black/95 via-black/70 to-transparent space-y-1.5 transition-opacity duration-300 ${
+                  showChrome ? 'opacity-100 pointer-events-auto' : 'opacity-0 invisible pointer-events-none'
+                }`
+          }
         >
           {/* Live Time-Shift Buffer Scrub Bar (when buffer window > 6s and timeshift enabled) */}
           {isLive &&
             !isExternal &&
+            !isEmbeddedMpv &&
             settings?.timeshiftEnabled !== false &&
             liveBufferRange.end - liveBufferRange.start >= 6 && (
               <div className="flex items-center gap-2 text-[11px] font-mono text-slate-300">
@@ -1851,16 +2117,40 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                 </button>
               )}
 
-              {/* One-Click External Player Switchers */}
-              <button
-                type="button"
-                onClick={() => onFallbackToExternal('mpv')}
-                className="px-2 py-1 rounded-lg text-[11px] font-medium bg-white/10 hover:bg-white/20 text-slate-200 inline-flex items-center gap-1 cursor-pointer"
-                title="Open current stream in MPV"
-              >
-                <ExternalLink className="w-3 h-3" />
-                MPV
-              </button>
+              {/* One-Click Engine Switchers (Embedded MPV / Pop-Out MPV / Web / VLC) */}
+              {isEmbeddedMpv ? (
+                <>
+                  {onSwitchToWeb && (
+                    <button
+                      type="button"
+                      onClick={onSwitchToWeb}
+                      className="px-2 py-1 rounded-lg text-[11px] font-medium bg-white/10 hover:bg-white/20 text-slate-200 cursor-pointer"
+                      title="Switch back to built-in Web Player"
+                    >
+                      Web
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onFallbackToExternal('mpv', { forceExternalWindow: true })}
+                    className="px-2 py-1 rounded-lg text-[11px] font-medium bg-white/10 hover:bg-white/20 text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                    title="Pop out stream into separate external MPV window"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    Pop Out
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onFallbackToExternal('mpv')}
+                  className="px-2 py-1 rounded-lg text-[11px] font-medium bg-white/10 hover:bg-white/20 text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                  title="Play current stream in native MPV (4K HDR / HEVC / DTS)"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  MPV
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onFallbackToExternal('vlc')}
@@ -1903,7 +2193,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
               )}
 
               {/* Native Picture-in-Picture (PiP) */}
-              {!isExternal && typeof document !== 'undefined' && document.pictureInPictureEnabled && (
+              {!isExternal && !isEmbeddedMpv && typeof document !== 'undefined' && document.pictureInPictureEnabled && (
                 <button
                   type="button"
                   onClick={async () => {
@@ -1939,11 +2229,11 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             </div>
           </div>
         </div>
-        )
+        ) : null
       )}
 
       {/* Fullscreen / Overlay Channel Drawer (C key) — stays inside fullscreen element */}
-      {drawerOpen && channelsForDrawer.length > 0 && onSelectChannel && (
+      {!isEmbeddedMpv && drawerOpen && channelsForDrawer.length > 0 && onSelectChannel && (
         <div className="absolute inset-y-0 right-0 w-72 z-30 border-l vtx-panel-strong flex flex-col shadow-2xl">
           <div className="p-2.5 border-b border-white/10 flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-white">Channels (C)</span>
@@ -1996,7 +2286,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       )}
 
       {/* Fullscreen / In-Player Episodes Drawer (E key) — stays inside fullscreen element */}
-      {episodesDrawerOpen && hasSeriesEpisodes && media?.sourceSeries && onSelectEpisode && (
+      {!isEmbeddedMpv && episodesDrawerOpen && hasSeriesEpisodes && media?.sourceSeries && onSelectEpisode && (
         <div className="absolute inset-y-0 right-0 w-80 z-30 border-l vtx-panel-strong flex flex-col shadow-2xl">
           <div className="p-2.5 border-b border-white/10 flex items-center justify-between gap-2">
             <div className="min-w-0">
