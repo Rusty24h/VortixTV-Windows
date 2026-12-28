@@ -49,7 +49,7 @@ interface VodCatalogGridProps {
     onConfirmRestart: () => void;
   } | null;
   onDismissResumePrompt: () => void;
-  onRequestParentalUnlock: (afterUnlock?: () => void) => void;
+  onRequestParentalUnlock: (afterUnlock?: () => void, targetName?: string) => void;
   onQueryChange: (next: {
     categoryId: string;
     query: string;
@@ -110,10 +110,14 @@ export const VodCatalogGrid: React.FC<VodCatalogGridProps> = ({
           onChange={(e) => {
             const nextCatId = e.target.value;
             if (nextCatId !== '*' && lockedCatIdSet.has(nextCatId)) {
-              onRequestParentalUnlock(() => {
-                onSetFavoritesOnly(false);
-                onQueryChange({ categoryId: nextCatId, query: searchQuery, sortBy, page: 0 });
-              });
+              const lockedCat = visibleCategories.find((c) => c.id === nextCatId);
+              e.currentTarget.blur();
+              setTimeout(() => {
+                onRequestParentalUnlock(() => {
+                  onSetFavoritesOnly(false);
+                  onQueryChange({ categoryId: nextCatId, query: searchQuery, sortBy, page: 0 });
+                }, lockedCat?.name);
+              }, 25);
               return;
             }
             onSetFavoritesOnly(false);
@@ -329,7 +333,7 @@ export const VodCatalogGrid: React.FC<VodCatalogGridProps> = ({
                   type="button"
                   onClick={() => {
                     if (isLocked) {
-                      onRequestParentalUnlock(() => onOpenItemDetails(item));
+                      onRequestParentalUnlock(() => onOpenItemDetails(item), item.name);
                       return;
                     }
                     onOpenItemDetails(item);
@@ -337,7 +341,7 @@ export const VodCatalogGrid: React.FC<VodCatalogGridProps> = ({
                   onDoubleClick={() => {
                     if (mode === 'vod') {
                       if (isLocked) {
-                        onRequestParentalUnlock(() => onLaunchVod(item));
+                        onRequestParentalUnlock(() => onLaunchVod(item), item.name);
                       } else {
                         onLaunchVod(item);
                       }

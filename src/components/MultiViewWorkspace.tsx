@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { CatalogItem, DvrRecordingRecord } from '../shared/types/media';
 import type { PortalAccountStatus, PortalProfile } from '../shared/types/profile';
+import { isSeparatorChannelName } from '../core/cinemaHelpers';
 import { getDesktopBridge } from '../core/desktopBridge';
 import { PlayerController } from '../core/playerController';
 
@@ -267,6 +268,7 @@ interface MultiViewWorkspaceProps {
   accountStatus?: PortalAccountStatus | null;
   channels: CatalogItem[];
   favoriteLiveItems: CatalogItem[];
+  hideDividerChannels?: boolean;
   initialChannel?: CatalogItem | null;
   activeRecordings: DvrRecordingRecord[];
   resolveMultiViewStream: (
@@ -281,6 +283,7 @@ export const MultiViewWorkspace: React.FC<MultiViewWorkspaceProps> = ({
   accountStatus,
   channels,
   favoriteLiveItems,
+  hideDividerChannels = false,
   initialChannel,
   activeRecordings,
   resolveMultiViewStream,
@@ -327,7 +330,12 @@ export const MultiViewWorkspace: React.FC<MultiViewWorkspaceProps> = ({
       void bridge.catalog
         .search({ profileId: profile.id, query: q, kinds: ['live'], limit: 80 })
         .then((res) => {
-          if (!cancelled) setPickerHits(res.items || []);
+          if (!cancelled) {
+            const raw = res.items || [];
+            setPickerHits(
+              hideDividerChannels ? raw.filter((c) => !isSeparatorChannelName(c.name)) : raw
+            );
+          }
         })
         .catch(() => undefined);
     }, 80);
@@ -335,16 +343,22 @@ export const MultiViewWorkspace: React.FC<MultiViewWorkspaceProps> = ({
       cancelled = true;
       clearTimeout(t);
     };
-  }, [pickerSlot, pickerQuery, pickerTab, profile]);
+  }, [pickerSlot, pickerQuery, pickerTab, profile, hideDividerChannels]);
 
   const pickerList = useMemo(() => {
     const q = pickerQuery.trim().toLowerCase();
+    const clean = (arr: CatalogItem[]) =>
+      hideDividerChannels ? arr.filter((c) => !isSeparatorChannelName(c.name)) : arr;
     if (pickerTab === 'favorites') {
-      return favoriteLiveItems.filter((c) => !q || c.name.toLowerCase().includes(q)).slice(0, 100);
+      return clean(favoriteLiveItems)
+        .filter((c) => !q || c.name.toLowerCase().includes(q))
+        .slice(0, 100);
     }
-    if (q && pickerHits.length > 0) return pickerHits;
-    return channels.filter((c) => !q || c.name.toLowerCase().includes(q)).slice(0, 120);
-  }, [pickerTab, favoriteLiveItems, pickerQuery, pickerHits, channels]);
+    if (q && pickerHits.length > 0) return clean(pickerHits);
+    return clean(channels)
+      .filter((c) => !q || c.name.toLowerCase().includes(q))
+      .slice(0, 120);
+  }, [pickerTab, favoriteLiveItems, pickerQuery, pickerHits, channels, hideDividerChannels]);
 
   const recordingChannelIds = useMemo(
     () => new Set(activeRecordings.filter((r) => r.status === 'recording').map((r) => r.channelId)),

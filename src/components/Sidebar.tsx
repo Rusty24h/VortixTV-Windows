@@ -58,10 +58,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'live', label: t('mode_live', 'Live TV'), icon: Radio, count: counts.live },
     { id: 'vod', label: t('mode_vod', 'Movies'), icon: Film, count: counts.vod },
     { id: 'series', label: t('mode_series', 'Series'), icon: Clapperboard, count: counts.series },
-    { id: 'multiview', label: 'Multi-View', icon: LayoutGrid, count: 0 },
+    { id: 'multiview', label: t('qa_multiview', 'Multi-View'), icon: LayoutGrid, count: 0 },
     { id: 'favorites', label: t('mode_favorites', 'Favorites'), icon: Star, count: counts.favorites },
     { id: 'history', label: t('mode_history', 'History'), icon: History, count: counts.history },
-    { id: 'downloads', label: 'DVR & Offline', icon: HardDriveDownload, count: counts.downloadsActive },
+    { id: 'downloads', label: t('mode_downloads', 'DVR & Offline'), icon: HardDriveDownload, count: counts.downloadsActive },
   ];
 
   return (

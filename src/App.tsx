@@ -74,6 +74,7 @@ import { useAppKeyboardShortcuts } from './hooks/useAppKeyboardShortcuts';
 import { useDownloadsAndDvr } from './hooks/useDownloadsAndDvr';
 import { useEpgAutomation } from './hooks/useEpgAutomation';
 import { useWindowsMediaControls } from './hooks/useWindowsMediaControls';
+import { AddSourceModal } from './components/AddSourceModal';
 import { AppOverlays } from './components/AppOverlays';
 import { FloatingMiniPlayer } from './components/FloatingMiniPlayer';
 import { HomeHubView } from './components/HomeHubView';
@@ -254,6 +255,10 @@ export const App: React.FC = () => {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [localeReadyRev, setLocaleReadyRev] = useState(0);
 
+  const [livePreferredPlayer, setLivePreferredPlayer] = useState<'web' | ExternalPlayerKind>(() => {
+    const saved = localStorage.getItem('vtx_live_preferred_player');
+    return saved === 'mpv' || saved === 'vlc' ? saved : 'web';
+  });
   const [preferredPlayer, setPreferredPlayer] = useState<'web' | ExternalPlayerKind>(() => {
     const saved = localStorage.getItem('vtx_preferred_player');
     return saved === 'mpv' || saved === 'vlc' ? saved : 'web';
@@ -307,7 +312,11 @@ export const App: React.FC = () => {
   const [offlineTheaterOpen, setOfflineTheaterOpen] = useState(false);
   const [parentalUnlocked, setParentalUnlocked] = useState(false);
   const [pinDialogOpen, setPinDialogOpen] = useState(false);
+  const [pinTargetName, setPinTargetName] = useState('');
   const pendingAfterUnlockRef = useRef<(() => void) | null>(null);
+  const [addSourceOpen, setAddSourceOpen] = useState(false);
+  const [addSourceEditProfile, setAddSourceEditProfile] = useState<PortalProfile | null>(null);
+  const firstRunSourcePromptedRef = useRef(false);
 
   const VOD_PAGE_SIZE = 48;
 
@@ -741,7 +750,7 @@ export const App: React.FC = () => {
       `theme-${settings.theme || 'blue'}`,
       `surface-${settings.surfaceTheme || 'liquid-glass'}`,
       `font-${settings.uiFontSize || 'normal'}`,
-      `effects-${settings.uiEffectsMode || 'full'}`,
+      'effects-full',
     ];
     if (settings.reduceMotion) {
       classes.push('reduce-motion');
@@ -760,7 +769,6 @@ export const App: React.FC = () => {
     settings.theme,
     settings.surfaceTheme,
     settings.uiFontSize,
-    settings.uiEffectsMode,
     settings.reduceMotion,
     settings.uiScale,
     settings.language,
@@ -1284,6 +1292,13 @@ export const App: React.FC = () => {
     await Promise.all([refreshDetectedPlayers(), refreshProgress()]);
 
     const active = profData.profiles.find((p) => p.id === profData.activeProfileId);
+    if (!firstRunSourcePromptedRef.current) {
+      firstRunSourcePromptedRef.current = true;
+      if (profData.profiles.length === 0) {
+        setAddSourceEditProfile(null);
+        setAddSourceOpen(true);
+      }
+    }
     if (active) {
       const [favList, histList] = await Promise.all([
         bridge.favorites.list(active.id).catch(() => []),
@@ -1424,9 +1439,11 @@ export const App: React.FC = () => {
   const startPlayback = useCallback(
     async (
       media: ActivePlaybackMedia,
-      playerChoice: 'web' | ExternalPlayerKind = preferredPlayer,
+      playerChoice?: 'web' | ExternalPlayerKind,
       opts?: { allowHtml5?: boolean }
     ) => {
+      const resolvedChoice: 'web' | ExternalPlayerKind =
+        playerChoice ?? (media.kind === 'live' ? livePreferredPlayer : preferredPlayer);
       setUnsupportedCodec(null);
       setActiveMedia(media);
       try {
@@ -1448,11 +1465,11 @@ export const App: React.FC = () => {
           Boolean(detectedPlayersRef.current?.mpv.found) &&
           (settings.mpvWindowMode || 'embedded') === 'embedded';
 
-        if (playerChoice === 'mpv' && (settings.mpvWindowMode || 'embedded') === 'embedded') {
+        if (resolvedChoice === 'mpv' && (settings.mpvWindowMode || 'embedded') === 'embedded') {
           await controller.loadEmbeddedMpv(sourceInput);
-        } else if (playerChoice === 'mpv' || playerChoice === 'vlc') {
+        } else if (resolvedChoice === 'mpv' || resolvedChoice === 'vlc') {
           await controller.launchExternal({
-            player: playerChoice,
+            player: resolvedChoice,
             proxyUrl: media.proxyUrl,
             mediaId: media.id,
             title: media.title,
@@ -1469,7 +1486,7 @@ export const App: React.FC = () => {
         showToast(err instanceof Error ? err.message : String(err));
       }
     },
-    [controller, preferredPlayer, settings.mpvWindowMode, showToast]
+    [controller, livePreferredPlayer, preferredPlayer, settings.mpvWindowMode, showToast]
   );
 
   const resolveStreamToProxy = useCallback(
@@ -1590,10 +1607,14 @@ export const App: React.FC = () => {
     [activeProfileId]
   );
 
-  const requestParentalUnlock = useCallback((afterUnlock?: () => void) => {
-    pendingAfterUnlockRef.current = afterUnlock || null;
-    setPinDialogOpen(true);
-  }, []);
+  const requestParentalUnlock = useCallback(
+    (afterUnlock?: () => void, targetName?: string) => {
+      pendingAfterUnlockRef.current = afterUnlock || null;
+      setPinTargetName(targetName || '');
+      setPinDialogOpen(true);
+    },
+    []
+  );
 
   const {
     dvrRecordings,
@@ -2189,6 +2210,11 @@ export const App: React.FC = () => {
     [loadCachedCatalogFromWorker, profiles, syncProfileCatalog]
   );
 
+  const handleChangeLivePreferredPlayer = useCallback((p: 'web' | ExternalPlayerKind) => {
+    setLivePreferredPlayer(p);
+    localStorage.setItem('vtx_live_preferred_player', p);
+  }, []);
+
   const handleChangePreferredPlayer = useCallback((p: 'web' | ExternalPlayerKind) => {
     setPreferredPlayer(p);
     localStorage.setItem('vtx_preferred_player', p);
@@ -2313,6 +2339,7 @@ export const App: React.FC = () => {
           commandPaletteOpen ||
           profilePickerOpen ||
           pinDialogOpen ||
+          addSourceOpen ||
           quickCleanKind !== null ||
           isFileDragActive
       )}
@@ -2431,7 +2458,9 @@ export const App: React.FC = () => {
             setSettingsTab(tab || 'general');
             setSettingsOpen(true);
           }}
-          preferredPlayer={preferredPlayer}
+          preferredPlayer={
+            activeTab === 'vod' || activeTab === 'series' ? preferredPlayer : livePreferredPlayer
+          }
           counts={{
             ...catalogCounts,
             favorites: favorites.length,
@@ -2495,6 +2524,10 @@ export const App: React.FC = () => {
               onOpenSearch={() => setCommandPaletteOpen(true)}
               onOpenEpgGrid={() => setEpgGridOpen(true)}
               onOpenProfilePicker={() => setProfilePickerOpen(true)}
+              onOpenAddSource={() => {
+                setAddSourceEditProfile(null);
+                setAddSourceOpen(true);
+              }}
               onOpenSettings={(tab) => {
                 setSettingsTab(tab);
                 setSettingsOpen(true);
@@ -2679,6 +2712,7 @@ export const App: React.FC = () => {
                 accountStatus={activeAccountStatus}
                 channels={liveChannels}
                 favoriteLiveItems={favoriteLiveItems}
+                hideDividerChannels={Boolean(settings.hideDividerChannels)}
                 initialChannel={activeMedia?.sourceChannel || null}
                 activeRecordings={dvrRecordings}
                 resolveMultiViewStream={resolveMultiViewStream}
@@ -2912,6 +2946,7 @@ export const App: React.FC = () => {
             nowNextByChannel={nowNextByChannel}
             epgOffsetHours={activeProfile?.epgOffsetHours || 0}
             epgFuzzyEnabled={settings.epgFuzzyEnabled}
+            hideDividerChannels={Boolean(settings.hideDividerChannels)}
             clockFormat={settings.clockFormat}
             reminderSlotIds={reminderSlotIdSet}
             scheduledDvrSlotIds={scheduledDvrSlotIdSet}
@@ -2956,6 +2991,7 @@ export const App: React.FC = () => {
             profiles={profiles}
             activeProfileId={activeProfileId}
             settings={settings}
+            livePreferredPlayer={livePreferredPlayer}
             preferredPlayer={preferredPlayer}
             detectedPlayers={detectedPlayers}
             epgMappings={epgMappings}
@@ -2993,6 +3029,7 @@ export const App: React.FC = () => {
                 setSettings(saved);
               }
             }}
+            onChangeLivePreferredPlayer={handleChangeLivePreferredPlayer}
             onChangePreferredPlayer={handleChangePreferredPlayer}
             onRefreshDetectedPlayers={refreshDetectedPlayers}
             onReloadEpg={async (urls) => {
@@ -3077,6 +3114,11 @@ export const App: React.FC = () => {
             }}
             updaterStatus={updaterStatus}
             onOpenProfilePicker={() => setProfilePickerOpen(true)}
+            onOpenAddSource={() => {
+              setSettingsOpen(false);
+              setAddSourceEditProfile(null);
+              setAddSourceOpen(true);
+            }}
             liveCategories={categories.live}
             liveChannels={liveChannels}
             onDeadChannelsHidden={(count) => {
@@ -3097,14 +3139,14 @@ export const App: React.FC = () => {
             activeProfileId={activeProfileId}
             onSelectProfile={(id) => void handleSelectProfile(id)}
             onAddProfile={() => {
-              setSettingsEditProfile(null);
-              setSettingsTab('profiles');
-              setSettingsOpen(true);
+              setProfilePickerOpen(false);
+              setAddSourceEditProfile(null);
+              setAddSourceOpen(true);
             }}
             onEditProfile={(prof) => {
-              setSettingsEditProfile(prof);
-              setSettingsTab('profiles');
-              setSettingsOpen(true);
+              setProfilePickerOpen(false);
+              setAddSourceEditProfile(prof);
+              setAddSourceOpen(true);
             }}
             onManageProfiles={() => {
               setSettingsEditProfile(null);
@@ -3137,11 +3179,39 @@ export const App: React.FC = () => {
         </Suspense>
       )}
 
+      {/* Standalone Modern Profile / Source Setup Wizard (auto-opens on first run when 0 profiles exist) */}
+      <AddSourceModal
+        open={addSourceOpen}
+        isFirstRun={profiles.length === 0 && !addSourceEditProfile}
+        editProfile={addSourceEditProfile}
+        existingProfileCount={profiles.length}
+        onClose={() => {
+          setAddSourceOpen(false);
+          setAddSourceEditProfile(null);
+        }}
+        onSaveProfile={async (prof) => {
+          const bridge = getDesktopBridge();
+          if (!bridge) return;
+          await bridge.profiles.save(prof);
+          await bridge.profiles.setActive(prof.id);
+          await loadAppState();
+          await syncProfileCatalog(prof);
+        }}
+        onImportedVtxSync={async () => {
+          await loadAppState();
+          showToast('VTX1: sync imported successfully.');
+        }}
+        t={t}
+      />
+
       {/* Parental Control PIN Prompt Dialog */}
       <PinLockDialog
         open={pinDialogOpen}
+        targetName={pinTargetName}
+        t={t}
         onCancel={() => {
           pendingAfterUnlockRef.current = null;
+          setPinTargetName('');
           setPinDialogOpen(false);
         }}
         onVerify={async (pin) => {
@@ -3150,6 +3220,7 @@ export const App: React.FC = () => {
           const ok = await bridge.parental.verifyPin(pin);
           if (ok) {
             setParentalUnlocked(true);
+            setPinTargetName('');
             setPinDialogOpen(false);
             showToast('Parental control unlocked for this session.');
             const fn = pendingAfterUnlockRef.current;
@@ -3214,9 +3285,14 @@ export const App: React.FC = () => {
             >
               <Film className="w-7 h-7" style={{ color: 'var(--accent-light)' }} />
             </div>
-            <h3 className="text-lg font-bold text-white">Drop to Play in VortixTV</h3>
+            <h3 className="text-lg font-bold text-white">
+              {t('drop_to_play_title', 'Drop to Play in VortixTV')}
+            </h3>
             <p className="text-xs text-slate-300 mt-1.5 leading-relaxed">
-              Drop a video to play, a subtitle onto an active video, or a playlist to import.
+              {t(
+                'drop_to_play_desc',
+                'Drop a video to play, a subtitle onto an active video, or a playlist to import.'
+              )}
             </p>
             <div className="flex flex-wrap items-center justify-center gap-1.5 mt-4 text-[11px] font-mono">
               <span className="px-2 py-0.5 rounded-full bg-white/10 text-cyan-300">

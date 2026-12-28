@@ -14,12 +14,14 @@ interface AppearanceTabProps {
   settings: AppSettings;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   onStatusMessage: (msg: string) => void;
+  t?: (key: string, fallback?: string) => string;
 }
 
 export const AppearanceTab: React.FC<AppearanceTabProps> = ({
   settings,
   onUpdateSettings,
   onStatusMessage,
+  t = (_key: string, fallback?: string) => fallback || _key,
 }) => {
   const activeAccentMeta =
     ACCENT_PALETTES.find((p) => p.id === settings.theme) || ACCENT_PALETTES[0];
@@ -27,7 +29,7 @@ export const AppearanceTab: React.FC<AppearanceTabProps> = ({
   return (
     <>
       <SettingsPageHeader
-        title="Appearance"
+        title={t('settings_cat_appearance', 'Appearance')}
         subtitle="Visual theme, accent palette, cover grid layout, and interface zoom."
       />
 
@@ -346,45 +348,18 @@ export const AppearanceTab: React.FC<AppearanceTabProps> = ({
 
       <SettingsGroup title="Effects & comfort">
         <SettingsRow
-          title="Visual effects mode"
-          description="Switch to Lite to disable glass blur & backdrop gradients for maximum laptop performance."
+          title={t('ambient_glow_label', 'Ambient Cinema Glow')}
+          description={t(
+            'ambient_glow_desc',
+            'Dynamic edge backlight sampled from the playing video.'
+          )}
           action={
             <div className="inline-flex rounded-xl border border-white/10 bg-black/40 p-0.5 text-xs">
               {(
                 [
-                  { id: 'full', label: 'Full Glass' },
-                  { id: 'lite', label: 'Lite (Fast)' },
-                ] as const
-              ).map((opt) => {
-                const active = (settings.uiEffectsMode || 'full') === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => void onUpdateSettings({ uiEffectsMode: opt.id })}
-                    className={`px-3 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
-                      active ? 'text-white font-semibold' : 'text-slate-400 hover:text-white'
-                    }`}
-                    style={active ? { background: 'var(--accent-surface)' } : undefined}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-          }
-        />
-
-        <SettingsRow
-          title="Ambient cinema glow"
-          description="Real-time dynamic edge backlight sampled at low FPS from the playing video."
-          action={
-            <div className="inline-flex rounded-xl border border-white/10 bg-black/40 p-0.5 text-xs">
-              {(
-                [
-                  { id: 'off' as AmbientGlowMode, label: 'Off' },
-                  { id: 'subtle' as AmbientGlowMode, label: 'Subtle' },
-                  { id: 'vivid' as AmbientGlowMode, label: 'Vivid' },
+                  { id: 'off' as AmbientGlowMode, label: t('ambient_glow_off', 'Off') },
+                  { id: 'subtle' as AmbientGlowMode, label: t('ambient_glow_subtle', 'Subtle') },
+                  { id: 'vivid' as AmbientGlowMode, label: t('ambient_glow_vivid', 'Vivid') },
                 ] as const
               ).map((opt) => {
                 const active = (settings.ambientGlow || 'subtle') === opt.id;

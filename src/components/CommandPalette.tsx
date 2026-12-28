@@ -14,6 +14,7 @@ import {
 import type { CatalogItem, EpgProgram } from '../shared/types/media';
 import type { EpgNowNextEntry, EpgProgramSearchHit } from '../shared/types/ipc';
 import type { ClockFormatKind, PortalProfile } from '../shared/types/profile';
+import { isSeparatorChannelName } from '../core/cinemaHelpers';
 import { getDesktopBridge, type SettingsTabId } from '../core/desktopBridge';
 import { buildProgramSlotKey } from '../core/epgScheduler';
 import { formatClockTime } from '../core/systemTools';
@@ -40,6 +41,7 @@ interface CommandPaletteProps {
   nowNextByChannel?: Record<string, EpgNowNextEntry>;
   epgOffsetHours?: number;
   epgFuzzyEnabled?: boolean;
+  hideDividerChannels?: boolean;
   clockFormat?: ClockFormatKind;
   reminderSlotIds?: Set<string>;
   scheduledDvrSlotIds?: Set<string>;
@@ -183,6 +185,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   nowNextByChannel = {},
   epgOffsetHours = 0,
   epgFuzzyEnabled = true,
+  hideDividerChannels = false,
   clockFormat = '24h',
   reminderSlotIds,
   scheduledDvrSlotIds,
@@ -271,8 +274,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         })
         .then((res) => {
           if (!cancelled) {
-            setWorkerHits(res.items || []);
-            setWorkerTotal(res.total || (res.items || []).length);
+            const rawItems = res.items || [];
+            const filtered = hideDividerChannels
+              ? rawItems.filter((it) => !(it.kind === 'live' && isSeparatorChannelName(it.name)))
+              : rawItems;
+            const dropped = rawItems.length - filtered.length;
+            setWorkerHits(filtered);
+            setWorkerTotal(Math.max(filtered.length, (res.total || rawItems.length) - dropped));
             setSearching(false);
           }
         })
@@ -288,7 +296,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [open, query, scope, activeProfileId]);
+  }, [open, query, scope, activeProfileId, hideDividerChannels]);
 
   // Query live & upcoming XMLTV EPG programs when in Guide, Live TV, or All scope
   useEffect(() => {
@@ -352,6 +360,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
     const seenEpgKeys = new Set<string>();
     const addEpgHit = (hit: EpgProgramSearchHit) => {
+      if (hideDividerChannels && isSeparatorChannelName(hit.channelName)) return;
       const key = `${hit.epgChannelId}:${hit.program.startSec}:${hit.program.title}`;
       if (seenEpgKeys.has(key)) return;
       seenEpgKeys.add(key);
@@ -403,6 +412,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     const seenIds = new Set<string>();
     const addCatalog = (item: CatalogItem) => {
       if (scope !== 'all' && item.kind !== scope) return;
+      if (hideDividerChannels && item.kind === 'live' && isSeparatorChannelName(item.name)) return;
       const k = `${item.kind}:${item.id}`;
       if (seenIds.has(k)) return;
       seenIds.add(k);
@@ -476,6 +486,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     query,
     workerHits,
     epgHits,
+    hideDividerChannels,
     liveItems,
     vodItems,
     seriesItems,
@@ -611,7 +622,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           <div className="flex items-center gap-2.5 min-w-0">
             <Search className="w-5 h-5 shrink-0" style={{ color: 'var(--accent-light)' }} />
             <h1 id="command-palette-title" className="text-base font-bold text-white truncate">
-              Global Search
+              {t('mode_search', 'Global Search')}
             </h1>
             <span
               aria-live="polite"

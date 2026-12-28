@@ -58,6 +58,7 @@ interface HomeHubViewProps {
   onOpenSearch: () => void;
   onOpenEpgGrid: () => void;
   onOpenProfilePicker: () => void;
+  onOpenAddSource?: () => void;
   onOpenSettings: (tab: SettingsTabId) => void;
   onOpenLocalM3u: () => Promise<void>;
   t: (key: string, fallback?: string) => string;
@@ -148,6 +149,7 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
   onOpenSearch,
   onOpenEpgGrid,
   onOpenProfilePicker,
+  onOpenAddSource,
   onOpenSettings,
   onOpenLocalM3u,
   t,
@@ -572,25 +574,25 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
             <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
-                onClick={() => onOpenSettings('profiles')}
+                onClick={() => (onOpenAddSource ? onOpenAddSource() : onOpenSettings('profiles'))}
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold text-white cursor-pointer"
                 style={{ background: 'var(--accent-primary)' }}
               >
-                <Plus className="w-4 h-4" /> Add Portal Profile
+                <Plus className="w-4 h-4" /> {t('add_source_title', 'Add IPTV Source')}
               </button>
               <button
                 type="button"
                 onClick={() => onOpenSettings('sync')}
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-white/10 hover:bg-white/15 border border-white/15 text-white cursor-pointer"
               >
-                <Share2 className="w-4 h-4" /> Import VTX1: Sync Code
+                <Share2 className="w-4 h-4" /> {t('btn_sync_import', 'Import VTX1: Sync Code')}
               </button>
               <button
                 type="button"
                 onClick={() => void onOpenLocalM3u()}
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-white/[0.05] hover:bg-white/12 border border-white/15 text-slate-200 hover:text-white cursor-pointer"
               >
-                <FolderOpen className="w-4 h-4" /> Open Local .m3u File
+                <FolderOpen className="w-4 h-4" /> {t('upload_m3u', 'Open Local .m3u File')}
               </button>
             </div>
           </section>

@@ -17,22 +17,28 @@ import {
 
 interface PlaybackTabProps {
   settings: AppSettings;
+  livePreferredPlayer: 'web' | ExternalPlayerKind;
   preferredPlayer: 'web' | ExternalPlayerKind;
   detectedPlayers: DetectedPlayersResult | null;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
+  onChangeLivePreferredPlayer: (p: 'web' | ExternalPlayerKind) => void;
   onChangePreferredPlayer: (p: 'web' | ExternalPlayerKind) => void;
   onRefreshDetectedPlayers: () => Promise<void>;
   onStatusMessage: (msg: string) => void;
+  t?: (key: string, fallback?: string) => string;
 }
 
 export const PlaybackTab: React.FC<PlaybackTabProps> = ({
   settings,
+  livePreferredPlayer,
   preferredPlayer,
   detectedPlayers,
   onUpdateSettings,
+  onChangeLivePreferredPlayer,
   onChangePreferredPlayer,
   onRefreshDetectedPlayers,
   onStatusMessage,
+  t = (_key: string, fallback?: string) => fallback || _key,
 }) => {
   const handleBrowsePlayer = async (player: ExternalPlayerKind) => {
     const bridge = getDesktopBridge();
@@ -47,49 +53,103 @@ export const PlaybackTab: React.FC<PlaybackTabProps> = ({
   return (
     <>
       <SettingsPageHeader
-        title="Playback"
+        title={t('settings_cat_playback', 'Playback')}
         subtitle="Default player engine, external MPV / VLC paths, cinema binge-watching, picture processing, and reliability."
       />
 
       <SettingsGroup title="Player engine">
-        <div className="p-4 space-y-3">
-          <div className="grid grid-cols-3 gap-2.5">
-            {(['web', 'mpv', 'vlc'] as const).map((eng) => {
-              const active = preferredPlayer === eng;
-              return (
-                <button
-                  key={eng}
-                  type="button"
-                  onClick={() => onChangePreferredPlayer(eng)}
-                  className={`p-3 rounded-xl border text-left cursor-pointer transition-colors ${
-                    active
-                      ? 'text-white'
-                      : 'border-white/10 bg-black/25 text-slate-300 hover:bg-white/10'
-                  }`}
-                  style={
-                    active
-                      ? {
-                          background: 'var(--accent-surface)',
-                          borderColor: 'var(--accent-border)',
-                        }
-                      : undefined
-                  }
-                >
-                  <div className="text-xs font-bold uppercase">
-                    {eng === 'web' ? 'Web Player' : eng}
-                  </div>
-                  <div className="text-[11px] text-slate-400 mt-0.5">
-                    {eng === 'web'
-                      ? 'Built-in player'
-                      : eng === 'mpv'
-                        ? (settings.mpvWindowMode || 'embedded') === 'embedded'
-                          ? 'In-App Player'
-                          : 'External Window'
-                        : 'External Player'}
-                  </div>
-                </button>
-              );
-            })}
+        <div className="p-4 space-y-4">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-white">
+                {t('live_player_engine', 'Live TV Default Player')}
+              </div>
+              <span className="text-[11px] text-slate-400">Default: Web Player</span>
+            </div>
+            <div className="grid grid-cols-3 gap-2.5" data-live-player-picker="true">
+              {(['web', 'mpv', 'vlc'] as const).map((eng) => {
+                const active = livePreferredPlayer === eng;
+                return (
+                  <button
+                    key={eng}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => onChangeLivePreferredPlayer(eng)}
+                    className={`p-3 rounded-xl border text-left cursor-pointer transition-colors ${
+                      active
+                        ? 'text-white'
+                        : 'border-white/10 bg-black/25 text-slate-300 hover:bg-white/10'
+                    }`}
+                    style={
+                      active
+                        ? {
+                            background: 'var(--accent-surface)',
+                            borderColor: 'var(--accent-border)',
+                          }
+                        : undefined
+                    }
+                  >
+                    <div className="text-xs font-bold uppercase">
+                      {eng === 'web' ? 'Web Player' : eng}
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      {eng === 'web'
+                        ? 'Built-in player'
+                        : eng === 'mpv'
+                          ? (settings.mpvWindowMode || 'embedded') === 'embedded'
+                            ? 'In-App Player'
+                            : 'External Window'
+                          : 'External Player'}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-2 pt-2 border-t border-white/[0.06]">
+            <div className="text-xs font-semibold text-white">
+              {t('vod_player_engine', 'Movies & Series Default Player')}
+            </div>
+            <div className="grid grid-cols-3 gap-2.5" data-vod-player-picker="true">
+              {(['web', 'mpv', 'vlc'] as const).map((eng) => {
+                const active = preferredPlayer === eng;
+                return (
+                  <button
+                    key={eng}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => onChangePreferredPlayer(eng)}
+                    className={`p-3 rounded-xl border text-left cursor-pointer transition-colors ${
+                      active
+                        ? 'text-white'
+                        : 'border-white/10 bg-black/25 text-slate-300 hover:bg-white/10'
+                    }`}
+                    style={
+                      active
+                        ? {
+                            background: 'var(--accent-surface)',
+                            borderColor: 'var(--accent-border)',
+                          }
+                        : undefined
+                    }
+                  >
+                    <div className="text-xs font-bold uppercase">
+                      {eng === 'web' ? 'Web Player' : eng}
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      {eng === 'web'
+                        ? 'Built-in player'
+                        : eng === 'mpv'
+                          ? (settings.mpvWindowMode || 'embedded') === 'embedded'
+                            ? 'In-App Player'
+                            : 'External Window'
+                          : 'External Player'}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
 
@@ -351,14 +411,21 @@ export const PlaybackTab: React.FC<PlaybackTabProps> = ({
         />
 
         <SettingsRow
-          title="Fullscreen Controls Auto-Hide"
-          description="Seconds of inactivity before fullscreen controls silently hide."
+          title={t('auto_hide_controls', 'Auto-Hide Controls')}
+          description={t(
+            'auto_hide_controls_desc',
+            'Seconds of inactivity before player controls automatically hide.'
+          )}
           action={
             <select
               value={settings.osdTimeoutSec ?? 3}
               onChange={(e) => void onUpdateSettings({ osdTimeoutSec: Number(e.target.value) })}
+              aria-label={t('auto_hide_controls', 'Auto-Hide Controls')}
               className={SELECT_CLASS}
             >
+              <option value={0} className="bg-slate-900">
+                {t('auto_hide_off', 'Off (Always Show)')}
+              </option>
               {[3, 5, 7, 10].map((sec) => (
                 <option key={sec} value={sec} className="bg-slate-900">
                   {sec}s

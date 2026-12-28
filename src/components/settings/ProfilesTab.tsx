@@ -59,6 +59,7 @@ interface ProfilesTabProps {
   onSelectProfile: (profileId: string) => void;
   onDeleteProfile: (profileId: string) => Promise<void>;
   onSyncActiveProfile: () => Promise<void>;
+  onOpenAddSource?: () => void;
   onOpenAvatarPicker: (
     target: { mode: 'form' } | { mode: 'profile'; profile: PortalProfile; fallbackIdx: number }
   ) => void;
@@ -76,6 +77,7 @@ export const ProfilesTab: React.FC<ProfilesTabProps> = ({
   onSelectProfile,
   onDeleteProfile,
   onSyncActiveProfile,
+  onOpenAddSource,
   onOpenAvatarPicker,
 }) => (
   <>
@@ -83,15 +85,27 @@ export const ProfilesTab: React.FC<ProfilesTabProps> = ({
       title="Profiles"
       subtitle="Manage Stalker MAG, Xtream Codes, and M3U portal accounts and profile avatars."
       badge={
-        activeProfileId ? (
-          <button
-            type="button"
-            onClick={() => void onSyncActiveProfile()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-white/10 hover:bg-white/15 text-white cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5" /> Sync Active Catalog
-          </button>
-        ) : undefined
+        <div className="flex items-center gap-2">
+          {onOpenAddSource && (
+            <button
+              type="button"
+              onClick={onOpenAddSource}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-white cursor-pointer"
+              style={{ background: 'var(--accent-primary)' }}
+            >
+              <Plus className="w-3.5 h-3.5" /> Add Source
+            </button>
+          )}
+          {activeProfileId && (
+            <button
+              type="button"
+              onClick={() => void onSyncActiveProfile()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-white/10 hover:bg-white/15 text-white cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Sync Active Catalog
+            </button>
+          )}
+        </div>
       }
     />
 

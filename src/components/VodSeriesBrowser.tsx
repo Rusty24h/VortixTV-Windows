@@ -32,7 +32,7 @@ export interface VodSeriesBrowserProps {
   profile: PortalProfile | null;
   settings: AppSettings;
   parentalUnlocked: boolean;
-  onRequestParentalUnlock: (afterUnlock?: () => void) => void;
+  onRequestParentalUnlock: (afterUnlock?: () => void, targetName?: string) => void;
   favoriteIds: Set<string>;
   favoriteItems: CatalogItem[];
   onToggleFavorite: (item: CatalogItem) => void;

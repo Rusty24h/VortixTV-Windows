@@ -5,32 +5,48 @@ interface PinLockDialogProps {
   open: boolean;
   title?: string;
   description?: string;
+  targetName?: string;
   onCancel: () => void;
   onVerify: (pin: string) => Promise<boolean>;
+  t?: (key: string, fallback?: string) => string;
 }
 
 export const PinLockDialog: React.FC<PinLockDialogProps> = ({
   open,
-  title = 'Parental Control PIN Required',
-  description = 'Enter your 4–8 digit parental PIN (default: 0000) to unlock restricted channels and categories for this session.',
+  title,
+  description,
+  targetName,
   onCancel,
   onVerify,
+  t = (_key, fallback) => fallback || _key,
 }) => {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const openedAtRef = useRef<number>(0);
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
   const [verifying, setVerifying] = useState(false);
+
+  const resolvedTitle = title || t('pin_dialog_title', 'Parental Control PIN Required');
+  const resolvedDescription =
+    description ||
+    (targetName
+      ? `${t('pin_dialog_unlock_target', 'Enter your Parental PIN (default: 0000) to unlock')} "${targetName}".`
+      : t(
+          'pin_dialog_desc',
+          'Enter your 4–8 digit parental PIN (default: 0000) to unlock restricted channels and categories for this session.'
+        ));
 
   useEffect(() => {
     const dlg = dialogRef.current;
     if (!dlg) return;
     if (open && !dlg.open) {
+      openedAtRef.current = performance.now();
       setPin('');
       setError('');
       setVerifying(false);
       dlg.showModal();
-      setTimeout(() => inputRef.current?.focus(), 15);
+      setTimeout(() => inputRef.current?.focus(), 20);
     } else if (!open && dlg.open) {
       dlg.close();
     }
@@ -40,7 +56,7 @@ export const PinLockDialog: React.FC<PinLockDialogProps> = ({
     e.preventDefault();
     const clean = pin.trim();
     if (!clean) {
-      setError('Enter your PIN.');
+      setError(t('pin_enter_prompt', 'Enter your PIN.'));
       return;
     }
     setVerifying(true);
@@ -48,7 +64,7 @@ export const PinLockDialog: React.FC<PinLockDialogProps> = ({
     try {
       const ok = await onVerify(clean);
       if (!ok) {
-        setError('Incorrect PIN. Please try again.');
+        setError(t('pin_incorrect', 'Incorrect PIN. Please try again.'));
         setPin('');
         inputRef.current?.focus();
       }
@@ -61,13 +77,15 @@ export const PinLockDialog: React.FC<PinLockDialogProps> = ({
     <dialog
       ref={dialogRef}
       aria-labelledby="vtx-pin-dialog-title"
-      {...({ closedby: 'any' } as Record<string, string>)}
       onCancel={(e) => {
         e.preventDefault();
         onCancel();
       }}
-      onClick={(e) => {
-        if (e.target === dialogRef.current) onCancel();
+      onMouseDown={(e) => {
+        // Ignore stray pointer events from native <select> popup dismissal within 200ms of opening
+        if (e.target === dialogRef.current && performance.now() - openedAtRef.current > 200) {
+          onCancel();
+        }
       }}
       className="vtx-dialog w-[400px]"
     >
@@ -86,9 +104,9 @@ export const PinLockDialog: React.FC<PinLockDialogProps> = ({
             </div>
             <div>
               <h1 id="vtx-pin-dialog-title" className="text-sm font-bold text-white">
-                {title}
+                {resolvedTitle}
               </h1>
-              <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">{description}</p>
+              <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">{resolvedDescription}</p>
             </div>
           </div>
           <button
@@ -136,7 +154,7 @@ export const PinLockDialog: React.FC<PinLockDialogProps> = ({
             onClick={onCancel}
             className="px-3.5 py-1.5 rounded-xl text-xs font-medium bg-white/5 hover:bg-white/10 text-slate-300 cursor-pointer"
           >
-            Cancel
+            {t('btn_cancel', 'Cancel')}
           </button>
           <button
             type="submit"
@@ -144,7 +162,7 @@ export const PinLockDialog: React.FC<PinLockDialogProps> = ({
             className="px-4 py-1.5 rounded-xl text-xs font-semibold text-white disabled:opacity-45 cursor-pointer"
             style={{ background: 'var(--accent-primary)' }}
           >
-            {verifying ? 'Verifying…' : 'Unlock Session'}
+            {verifying ? t('pin_verifying', 'Verifying…') : t('btn_unlock', 'Unlock')}
           </button>
         </div>
       </form>

@@ -24,6 +24,7 @@ interface GeneralTabProps {
   onStatusMessage: (msg: string) => void;
   onClose: () => void;
   onOpenProfilePicker?: () => void;
+  t?: (key: string, fallback?: string) => string;
 }
 
 export const GeneralTab: React.FC<GeneralTabProps> = ({
@@ -34,10 +35,11 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   onStatusMessage,
   onClose,
   onOpenProfilePicker,
+  t = (_key: string, fallback?: string) => fallback || _key,
 }) => (
   <>
     <SettingsPageHeader
-      title="General"
+      title={t('settings_cat_general', 'General')}
       subtitle="Language, startup behavior, window mode, downloads, and channel display preferences."
     />
 
@@ -304,8 +306,11 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
       />
 
       <SettingsToggleRow
-        title="Hide divider / header channels"
-        description='Hides decorative IPTV separator channels like "##### 4K UHD #####" or "## SPORTS ##" from the Live TV list. When off, they remain visible and clickable.'
+        title={t('hide_divider_channels_label', 'Hide divider / header channels')}
+        description={t(
+          'hide_divider_channels_desc',
+          'Hide decorative banner rows (##### ... #####) from Live TV and search.'
+        )}
         checked={Boolean(settings.hideDividerChannels)}
         onChange={(next) => void onUpdateSettings({ hideDividerChannels: next })}
       />

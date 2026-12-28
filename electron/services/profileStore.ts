@@ -134,7 +134,11 @@ export class ProfileStore {
             const disabledByUser = Boolean(parsed.parentalDisabledByUser);
             const hasExistingHash =
               typeof parsed.parentalPinHash === 'string' && parsed.parentalPinHash.length > 0;
-            const mergedSettings: AppSettings = { ...DEFAULT_SETTINGS, ...(parsed.settings || {}) };
+            const mergedSettings: AppSettings = {
+              ...DEFAULT_SETTINGS,
+              ...(parsed.settings || {}),
+              uiEffectsMode: 'full',
+            };
             let pinHash: string | undefined = hasExistingHash ? parsed.parentalPinHash : undefined;
             if (!pinHash && !disabledByUser) {
               pinHash = hashParentalPin(DEFAULT_PARENTAL_PIN);
@@ -241,7 +245,7 @@ export class ProfileStore {
     if (this.state.parentalPinHash && this.state.settings.parentalEnabled && safePatch.parentalEnabled === false) {
       delete safePatch.parentalEnabled;
     }
-    const merged: AppSettings = { ...this.state.settings, ...safePatch };
+    const merged: AppSettings = { ...this.state.settings, ...safePatch, uiEffectsMode: 'full' };
     if (!VALID_THEMES.has(merged.theme)) {
       merged.theme = this.state.settings.theme;
     }

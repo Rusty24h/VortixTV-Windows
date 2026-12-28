@@ -569,6 +569,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     shouldHideEmbeddedHwnd,
     isFullscreen,
     osdVisible,
+    telemetry.paused,
     drawerOpen,
     episodesDrawerOpen,
     showTracksMenu,
@@ -948,17 +949,20 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     showHealthGraph ||
     upNextRemainingSec !== null;
 
+  const autoHideEnabled = Boolean(
+    media && !isExternal && !miniMode && (settings?.osdTimeoutSec ?? 3) > 0
+  );
   const osdTimeoutMs = Math.max(2, Math.min(15, settings?.osdTimeoutSec ?? 3)) * 1000;
 
   useEffect(() => {
-    if (!isFullscreen || anyOverlayPinned) {
+    if (!autoHideEnabled || anyOverlayPinned || telemetry.paused) {
       setOsdVisible(true);
       return;
     }
     setOsdVisible(true);
     const tHide = setTimeout(() => setOsdVisible(false), osdTimeoutMs);
     return () => clearTimeout(tHide);
-  }, [isFullscreen, anyOverlayPinned, wakeNonce, osdTimeoutMs]);
+  }, [autoHideEnabled, anyOverlayPinned, telemetry.paused, wakeNonce, osdTimeoutMs, media?.id]);
 
   const nextEpisodeMatch = useMemo(() => {
     if (!media || media.kind !== 'series' || !media.seriesSeasons?.length) return null;
@@ -1097,7 +1101,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     const onKey = (e: KeyboardEvent) => {
       const isQuietZapKey =
         isLive && (e.key === 'PageUp' || e.key === 'PageDown' || e.key.toLowerCase() === 'i');
-      if (isFullscreen && !isQuietZapKey) setWakeNonce((n) => n + 1);
+      if (autoHideEnabled && !isQuietZapKey) setWakeNonce((n) => n + 1);
       if (!media) return;
 
       const target = e.target as HTMLElement | null;
@@ -1268,26 +1272,25 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     onBack,
   ]);
 
-  // Wake fullscreen controls when window regains focus
+  // Wake auto-hidden controls when window regains focus
   useEffect(() => {
-    if (!isFullscreen || !isEmbeddedMpv) return;
+    if (!autoHideEnabled || !isEmbeddedMpv) return;
     const onWinFocus = () => setWakeNonce((n) => n + 1);
     window.addEventListener('focus', onWinFocus);
     return () => window.removeEventListener('focus', onWinFocus);
-  }, [isFullscreen, isEmbeddedMpv]);
+  }, [autoHideEnabled, isEmbeddedMpv]);
 
   // Receive forwarded input events from Embedded MPV IPC
   useEffect(() => {
     if (!isEmbeddedMpv || !media) return;
     const unsub = getDesktopBridge()?.embeddedMpv?.onInput?.((evt) => {
       if (evt.kind === 'mouse-move') {
-        if (document.fullscreenElement) setWakeNonce((n) => n + 1);
+        if (autoHideEnabled) setWakeNonce((n) => n + 1);
         return;
       }
       if (evt.kind === 'click') {
-        if (document.fullscreenElement) {
-          setWakeNonce((n) => n + 1);
-        } else {
+        if (autoHideEnabled) setWakeNonce((n) => n + 1);
+        if (!document.fullscreenElement) {
           if (telemetry.paused) void controller.play();
           else void controller.pause();
         }
@@ -1301,7 +1304,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         const isQuietZapKey =
           isLive &&
           (evt.key === 'PageUp' || evt.key === 'PageDown' || evt.key.toLowerCase() === 'i');
-        if (document.fullscreenElement && !isQuietZapKey) setWakeNonce((n) => n + 1);
+        if (autoHideEnabled && !isQuietZapKey) setWakeNonce((n) => n + 1);
         if (evt.key === 'PageUp' || evt.key === 'PageDown') {
           if (isLive && channelsForDrawer.length > 1) {
             stepLiveChannel(evt.key === 'PageUp' ? 1 : -1);
@@ -1369,14 +1372,15 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   ]);
 
   const handleStageMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!isFullscreen) return;
+    if (!autoHideEnabled) return;
     const prev = lastPointerRef.current;
     if (prev && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 6) return;
     lastPointerRef.current = { x: e.clientX, y: e.clientY };
     setWakeNonce((n) => n + 1);
   };
 
-  const showChrome = !isFullscreen || osdVisible || anyOverlayPinned || isExternal;
+  const showChrome =
+    !autoHideEnabled || osdVisible || anyOverlayPinned || telemetry.paused || isExternal;
 
   const filteredDrawerChannels = useMemo(() => {
     const q = drawerQuery.trim().toLowerCase();
@@ -1579,8 +1583,11 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         data-embedded-mpv={isEmbeddedMpv ? 'true' : 'false'}
         data-ambient-glow={ambientGlowMode}
         onMouseMove={handleStageMouseMove}
+        onMouseEnter={() => {
+          if (autoHideEnabled) setWakeNonce((n) => n + 1);
+        }}
         onMouseDown={() => {
-          if (isFullscreen) setWakeNonce((n) => n + 1);
+          if (autoHideEnabled) setWakeNonce((n) => n + 1);
         }}
         className={`relative z-[1] w-full bg-black overflow-hidden flex flex-col justify-between group transition-[box-shadow,border-color] duration-500 ${
           isFullscreen

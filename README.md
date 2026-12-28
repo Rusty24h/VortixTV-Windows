@@ -5,7 +5,7 @@
 
   <p>
     <a href="https://github.com/Rusty24h/VortixTV-Windows/releases/latest">
-      <img src="https://img.shields.io/badge/Version-1.3.3-00e676?style=for-the-badge" alt="Version 1.3.3" />
+      <img src="https://img.shields.io/badge/Version-1.3.4-00e676?style=for-the-badge" alt="Version 1.3.4" />
     </a>
     <img src="https://img.shields.io/badge/Windows-10_%2F_11_(x64)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows 10/11 x64" />
     <img src="https://img.shields.io/badge/Electron_35-React_19_+_TypeScript-3b82f6?style=for-the-badge&logo=electron&logoColor=white" alt="Electron 35 + React 19" />
@@ -44,11 +44,12 @@
 - **Xtream Codes API:** Fast indexing of 300k+ item portals (`Live`, `VOD`, `Series`), account expiry & active connection status pill (`Exp YYYY-MM-DD · 0/1 conn`), and Catch-Up archive playback.
 - **M3U / M3U8 / MPEG-DASH & ClearKey DRM:** Parses `#KODIPROP`, `#EXTVLCOPT`, pipe headers (`|User-Agent=...&Referer=...`), local `.m3u/.m3u8` file associations, and ClearKey / Widevine MPD manifests via Shaka Player.
 - **Off-Thread 250k+ Catalog Worker & Live EPG Program Search:** Dedicated Node.js Worker Thread with NDJSON disk partitions and inverted-index 5-tab **`Ctrl+K`** unified search (`All`, `Live TV`, `Guide`, `Movies`, `Series`) across channels, **live & upcoming EPG TV shows** (with 1-click Tune, Remind & Record), movies, series, profiles, and settings in milliseconds.
-- **VortixTV Home Hub & First-Run Onboarding:** Unified **Home** dashboard with **Continue Watching**, **Favorite Live Channels** (with live EPG Now titles), **Favorite Movies & Series**, **Recently Watched**, **Quick Jump** shortcuts, spotlight discovery carousels, and a one-click onboarding welcome card for fresh installs.
-- **Mega-Portal Catalog Curation:** **Quick Clean** bulk country/language prefix filter, **Strip Country Prefixes** toggle (`US | `, `UK - `, `[FR] `), optional **Hide Divider / Header Channels** toggle (`##### ... #####` stay clickable when shown), Pin/Hide/Reorder categories, Hide Empty & Hide Adult categories, **Channel Editor & Custom Groups**, Duplicate Quality merge (`2x`/`3x` backup links), and **Merged Multi-Playlist Live View**.
+- **VortixTV Home Hub & Modern First-Run Source Setup Wizard:** Unified **Home** dashboard with **Continue Watching**, **Favorite Live Channels** (with live EPG Now titles), **Favorite Movies & Series**, **Recently Watched**, **Quick Jump** shortcuts, spotlight discovery carousels, and a standalone **Add IPTV Source** setup wizard that launches automatically on fresh installs for one-click Xtream Codes, Stalker MAG, M3U/M3U8, or `VTX1:` onboarding.
+- **Mega-Portal Catalog Curation:** **Quick Clean** bulk country/language prefix filter, **Strip Country Prefixes** toggle (`US | `, `UK - `, `[FR] `), optional **Hide Divider / Header Channels** toggle (`##### ... #####` stay clickable when shown and are hidden from both Live TV and `Ctrl+K` Search when enabled), Pin/Hide/Reorder categories, Hide Empty & Hide Adult categories, **Channel Editor & Custom Groups**, Duplicate Quality merge (`2x`/`3x` backup links), and **Merged Multi-Playlist Live View**.
 
 ### 🎬 Playback, Dolby E-AC-3 Audio & External Players
-- **Built-In Multi-Engine Web Player, Smart Live Failover & Live Stream Health Graph:** Automatically routes streams across **`hls.js`**, **`mpegts.js`**, **`shaka-player`**, and native HTML5 video with automatic `.ts` ↔ `.m3u8` live failover, terminal HTTP `458`/`456`/`429` fail-fast handling, mid-stream stall watchdog, **Smart Backup Channel Failover** (`RAW` → `FHD` → `HD` mirror auto-switch), proxy `#EXTM3U` content sniffing, and a clickable telemetry HUD that opens a floating **Stream Health Graph** popover (real-time bitrate sparkline, Buffer Ahead bar, FPS, resolution, dropped frames, and codecs over both Web and MPV).
+- **Built-In Multi-Engine Web Player (Live TV Default), Smart Live Failover & Live Stream Health Graph:** Live TV plays on the built-in **Web Player** by default (with independent Live TV vs. Movies & Series default player selectors in Settings), automatically routing streams across **`hls.js`**, **`mpegts.js`**, **`shaka-player`**, and native HTML5 video with automatic `.ts` ↔ `.m3u8` live failover, terminal HTTP `458`/`456`/`429` fail-fast handling, mid-stream stall watchdog, **Smart Backup Channel Failover** (`RAW` → `FHD` → `HD` mirror auto-switch), proxy `#EXTM3U` content sniffing, and a clickable telemetry HUD that opens a floating **Stream Health Graph** popover (real-time bitrate sparkline, Buffer Ahead bar, FPS, resolution, dropped frames, and codecs over both Web and MPV).
+- **GPU Ambient Cinema Glow & Auto-Hide Controls (Windowed + Fullscreen):** Zero-readback GPU edge backlight (`Off` / `Subtle` / `Vivid`) sampled live from the playing video at 60Hz-locked performance, plus configurable **Auto-Hide Controls** (`Off` / `3s` / `5s` / `7s` / `10s`) that smoothly fades player chrome in both windowed and fullscreen playback and wakes immediately on pointer or keyboard input.
 - **In-Window Native Win32 Hardware MPV Compositor (`MPV HW`), 200% Software Volume Boost & External VLC:** Ships with official Windows x64 `mpv.exe` ready out of the box—playing hardware-accelerated 4K HEVC/HDR and Dolby AC-3 / E-AC-3 / DTS / TrueHD audio seamlessly inside VortixTV's player stage using native Win32 compositing (`WS_EX_TOOLWINDOW` + `ClientToScreen` 0 px placement + pixel-exact `ExtCreateRegion` rounded cutouts so floating overlays and menus stay crisp over playing 4K video with zero blackout, no separate taskbar/Alt+Tab entry, and full IPC key/mouse forwarding). Boost quiet streams up to **200% volume** across Web Audio, Dolby WASM, and MPV with automatic **per-channel volume memory** and safe reset when changing channels. Normal AAC/MP3/Opus VODs stay in HTML5, while surround-audio VODs seamlessly route to built-in Native MPV. Closing external VLC during Live TV automatically replays the channel in the Web player.
 - **Drag-and-Drop Local Video, Subtitle & Playlist Player Mode:** Drop any local video file (`.mkv`, `.mp4`, `.m4v`, `.mov`, `.webm`, `.ts`, `.m2ts`, `.avi`, `.flv`, `.wmv`) directly onto VortixTV to play immediately via local HTTP Range streaming / Embedded MPV with auto-detected sibling `.srt`/`.vtt`/`.ass` subtitles, 200% boost, live picture controls, resume memory, and free online subtitle search — or drop a `.srt`/`.vtt`/`.ass` directly onto the active player.
 - **Native Built-In Dolby AC-3 / E-AC-3 Audio (Web Engine):** Integrated in-renderer WASM FFmpeg (`@audio/decode-eac3`) MSE SourceBuffer with ITU-R BS.775 5.1-to-stereo downmix — plays RAW 50fps Dolby broadcast channels with crisp sound right inside the Web player without transcoding.
@@ -73,7 +74,7 @@
 - **Full-Screen "Who's watching?" Picker:** Keyboard & mouse navigable profile switcher with `ACTIVE` & provider badges (`STALKER`/`XTREAM`/`M3U`) and optional launch-on-startup mode.
 - **3D Studio Avatar Gallery:** Choose from **22 high-DPI 3D studio character portraits** (*Originals & Heroes*: `Bot`, `Panda`, `Ghost`, `Alien`, `Ninja`, `Knight`, `Wizard` · *Animal Friends*: `Fox`, `Cat`, `Shiba`, `Owl`, `Wolf`, `Tiger`, `Lion`, `Koala`, `Penguin`, `Raccoon`, `Bunny`, `Bear`, `Corgi`, `Sloth`, `Frog`) directly inside **Settings → Profiles**.
 - **Tizen-Compatible `VTX1:` Sync Codes & Scannable QR:** Import/export profiles, favorites, and themes seamlessly between VortixTV on Samsung Tizen TVs and VortixTV for Windows via copy-paste or built-in scannable QR codes (Full or Compact QR + `.svg` download), plus per-profile custom HTTP headers (`User-Agent`, `Referer`, `Origin`).
-- **Liquid Glass, Classic Dark & Black OLED Themes + UI Scale:** Visual theme selector cards, 7 VortixTV accent palettes, native **UI Scale (`85%–150%`)**, text size & cover density controls, **Show titles under covers** toggle, **Lite Effects** & **Reduce Motion**, **43 localized languages** with automatic RTL support, and adult / 18+ categories locked by default with `scrypt`-hashed **Parental PIN (`0000`)**.
+- **Liquid Glass, Classic Dark & Black OLED Themes + UI Scale:** Visual theme selector cards with Full Glass active by default, 7 VortixTV accent palettes, native **UI Scale (`85%–150%`)**, text size & cover density controls, **Show titles under covers** toggle, **Reduce Motion**, **43 fully localized languages** with automatic RTL support, and adult / 18+ categories locked by default with click-to-unlock `scrypt`-hashed **Parental PIN (`0000`)**.
 
 ### 🛠️ Desktop System Tools & Diagnostics
 - **Reorganized Desktop Settings & Startup Control:** Grouped **APP / LIBRARY / DATA & SYSTEM** settings rail with Startup View, **Window on Startup** (*Last Size & Position*, *Maximized*, or *Fullscreen* + `F11`), and **Minimize to System Tray**.
@@ -90,9 +91,9 @@ No Node.js, coding tools, or external player installation required — `mpv.exe`
 
 1. Open the **[Releases Page](https://github.com/Rusty24h/VortixTV-Windows/releases/latest)**.
 2. Download either:
-   - **`VortixTV-1.3.3-win-x64-setup.exe`** — Standard Windows x64 installer (creates Start Menu/Desktop shortcuts, associates `.m3u`/`.m3u8` files, and supports in-app auto-updates).
-   - **`VortixTV-1.3.3-win-x64-portable.exe`** — Standalone portable build (run from any folder or USB drive with zero installation).
-3. Launch **VortixTV** → click the **⚙️ Settings** icon (top-right) → **Profiles** → add your **Stalker MAG**, **Xtream Codes**, or **M3U / M3U8** portal (or paste a **`VTX1:`** sync code from your Samsung TV!).
+   - **`VortixTV-1.3.4-win-x64-setup.exe`** — Standard Windows x64 installer (creates Start Menu/Desktop shortcuts, associates `.m3u`/`.m3u8` files, and supports in-app auto-updates).
+   - **`VortixTV-1.3.4-win-x64-portable.exe`** — Standalone portable build (run from any folder or USB drive with zero installation).
+3. Launch **VortixTV** → the **Add IPTV Source** setup wizard greets you on first launch to connect your **Xtream Codes**, **Stalker MAG**, or **M3U / M3U8** playlist (or paste a **`VTX1:`** sync code from your Samsung TV!).
 
 ### 📦 Install via Windows Package Manager (`winget`)
 
@@ -104,7 +105,7 @@ Official `winget-pkgs` v1.6.0 manifests live in [`winget/manifests/r/Rusty24h/Vo
   ```
 - **Or install directly right now from this repository's local manifest:**
   ```powershell
-  winget install --manifest winget\manifests\r\Rusty24h\VortixTV\1.3.3
+  winget install --manifest winget\manifests\r\Rusty24h\VortixTV\1.3.4
   ```
 
 > 💡 **Windows SmartScreen Note:** Because community builds are unsigned, Windows Defender SmartScreen may prompt on first run. Click **More info → Run anyway** to launch.
@@ -136,7 +137,7 @@ npm run fetch:mpv
 npm run dev
 ```
 
-### 4. Run Typecheck & Automated Tests (24 Suites / 94 Tests)
+### 4. Run Typecheck & Automated Tests (26 Suites / 103 Tests)
 ```powershell
 npm run typecheck
 npm test
@@ -226,7 +227,7 @@ VortixTV-Windows/
 ├── winget/manifests/                # Official Microsoft winget-pkgs v1.6.0 manifests (Rusty24h.VortixTV)
 ├── scripts/                         # fetch-mpv.mjs, update-winget-manifest.cjs, e2e-playback.cjs
 ├── .github/workflows/               # Automated Windows CI (typecheck/tests/build) & tagged Release builds
-├── tests/                           # 24 Vitest suites (94 automated tests)
+├── tests/                           # 26 Vitest suites (103 automated tests)
 └── electron-builder.yml             # Windows x64 NSIS + Portable packaging & GitHub auto-updater config
 ```
 

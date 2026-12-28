@@ -160,7 +160,7 @@ export function buildAlternateLiveFormatUrl(
 }
 
 const ADULT_KEYWORD_RE =
-  /(?:^|[\s|:\-([/])(?:18\+|\+18|xxx|adult[s]?|adulte[s]?|adulto[s]?|for\s+adults?|porn[o]?|erotic[a]?|erotik|nsfw|hentai|playboy|hustler|brazzers|dorcel|penthouse|redlight|vivid|bangbros|naughty\s+america|private\s+tv|sex\s+view|venus\s+tv)(?:$|[\s|:\-)\]/])/i;
+  /🔞|(?:^|[\s|:\-([/_•·*~>🔒])(?:18\+|\+18|xxx|adult[s]?|adulte[s]?|adulto[s]?|for\s+adults?|porn[o]?|erotic[a]?|erotik|nsfw|hentai|playboy|hustler|brazzers|dorcel|penthouse|redlight|vivid|bangbros|naughty\s+america|private\s+tv|sex\s+view|venus\s+tv)(?:$|[\s|:\-)\]/_•·*~<])/i;
 
 const NON_ADULT_ALLOWLIST_RE = /\b(?:adult[\s-]+swim|young[\s-]+adult)\b/gi;
 

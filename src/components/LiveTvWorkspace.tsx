@@ -55,7 +55,7 @@ interface LiveTvWorkspaceProps {
   profileId: string;
   settings: AppSettings;
   parentalUnlocked: boolean;
-  onRequestParentalUnlock: (afterUnlock?: () => void) => void;
+  onRequestParentalUnlock: (afterUnlock?: () => void, targetName?: string) => void;
   favoriteIds: Set<string>;
   favoriteLiveItems: CatalogItem[];
   onToggleFavorite: (item: CatalogItem) => void;
@@ -474,7 +474,7 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
 
   const attemptPlayChannel = (ch: CatalogItem, playerOverride?: 'web' | ExternalPlayerKind) => {
     if (isItemLocked(ch, settings, parentalUnlocked, lockedCatIdSet)) {
-      onRequestParentalUnlock(() => onPlayChannel(ch, playerOverride));
+      onRequestParentalUnlock(() => onPlayChannel(ch, playerOverride), ch.name);
       return;
     }
     onPlayChannel(ch, playerOverride);
@@ -495,11 +495,16 @@ export const LiveTvWorkspace: React.FC<LiveTvWorkspaceProps> = ({
               onChange={(e) => {
                 const nextCatId = e.target.value;
                 if (nextCatId !== '*' && lockedCatIdSet.has(nextCatId)) {
-                  onRequestParentalUnlock(() => {
-                    setFavoritesOnly(false);
-                    onFilterChange({ categoryId: nextCatId, query: searchQuery });
-                    listViewportRef.current?.scrollTo({ top: 0 });
-                  });
+                  const lockedCat = visibleCategories.find((c) => c.id === nextCatId);
+                  // Let native OS <select> popup finish closing before opening modal <dialog>
+                  e.currentTarget.blur();
+                  setTimeout(() => {
+                    onRequestParentalUnlock(() => {
+                      setFavoritesOnly(false);
+                      onFilterChange({ categoryId: nextCatId, query: searchQuery });
+                      listViewportRef.current?.scrollTo({ top: 0 });
+                    }, lockedCat?.name);
+                  }, 25);
                   return;
                 }
                 setFavoritesOnly(false);

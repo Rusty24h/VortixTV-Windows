@@ -139,7 +139,7 @@ describe('Group 5 — System Tools, Backups, M3U Export, Clock/Keymap & Network 
         expect(clampedHigh.stripChannelPrefixes).toBe(true);
         expect(clampedHigh.windowStartupMode).toBe('maximized');
         expect(clampedHigh.startupMode).toBe('last-view');
-        expect(clampedHigh.uiEffectsMode).toBe('lite');
+        expect(clampedHigh.uiEffectsMode).toBe('full');
         expect(clampedHigh.reduceMotion).toBe(true);
         const clampedLow = await storeB.updateSettings({ uiScale: 40 });
         expect(clampedLow.uiScale).toBe(85);

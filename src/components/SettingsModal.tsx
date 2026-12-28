@@ -43,6 +43,7 @@ export interface SettingsModalProps {
   profiles: PortalProfile[];
   activeProfileId: string;
   settings: AppSettings;
+  livePreferredPlayer: 'web' | ExternalPlayerKind;
   preferredPlayer: 'web' | ExternalPlayerKind;
   detectedPlayers: DetectedPlayersResult | null;
   epgMappings: EpgChannelMapping[];
@@ -52,6 +53,7 @@ export interface SettingsModalProps {
   onSelectProfile: (profileId: string) => void;
   onSyncActiveProfile: () => Promise<void>;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
+  onChangeLivePreferredPlayer: (p: 'web' | ExternalPlayerKind) => void;
   onChangePreferredPlayer: (p: 'web' | ExternalPlayerKind) => void;
   onRefreshDetectedPlayers: () => Promise<void>;
   onReloadEpg: (urls: string[]) => Promise<void>;
@@ -64,6 +66,7 @@ export interface SettingsModalProps {
   onRequestParentalUnlock?: () => void;
   updaterStatus?: AutoUpdateStatus | null;
   onOpenProfilePicker?: () => void;
+  onOpenAddSource?: () => void;
   liveCategories?: CatalogCategory[];
   liveChannels?: CatalogItem[];
   onDeadChannelsHidden?: (count: number) => void;
@@ -150,6 +153,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   profiles,
   activeProfileId,
   settings,
+  livePreferredPlayer,
   preferredPlayer,
   detectedPlayers,
   epgMappings,
@@ -159,6 +163,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSelectProfile,
   onSyncActiveProfile,
   onUpdateSettings,
+  onChangeLivePreferredPlayer,
   onChangePreferredPlayer,
   onRefreshDetectedPlayers,
   onReloadEpg,
@@ -171,6 +176,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onRequestParentalUnlock,
   updaterStatus,
   onOpenProfilePicker,
+  onOpenAddSource,
   liveCategories = [],
   liveChannels = [],
   onDeadChannelsHidden,
@@ -192,7 +198,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [defaultRecordingsDir, setDefaultRecordingsDir] = useState('');
 
   const effectiveUpdaterStatus = localUpdaterStatus || updaterStatus || null;
-  const displayVersion = effectiveUpdaterStatus?.currentVersion || appVersion || '1.3.2';
+  const displayVersion = effectiveUpdaterStatus?.currentVersion || appVersion || '1.3.4';
   const activeProfile = profiles.find((p) => p.id === activeProfileId);
 
   useEffect(() => {
@@ -386,9 +392,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   ? t('settings_cat_subtitles', item.label)
                                   : item.id === 'profiles'
                                     ? t('mode_profiles', item.label)
-                                    : item.id === 'parental'
-                                      ? t('parental_control_title', item.label)
-                                      : item.label}
+                                    : item.id === 'epg'
+                                      ? t('settings_cat_epg', item.label)
+                                      : item.id === 'sync'
+                                        ? t('settings_cat_sync', item.label)
+                                        : item.id === 'integrations'
+                                          ? t('settings_cat_integrations', item.label)
+                                          : item.id === 'parental'
+                                            ? t('parental_control_title', item.label)
+                                            : item.id === 'system'
+                                              ? t('settings_cat_system', item.label)
+                                              : item.label}
                         </span>
                       </button>
                     );
@@ -418,7 +432,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               >
                 <span className="inline-flex items-center gap-2 min-w-0">
                   <Info className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <span className="truncate font-medium">About</span>
+                  <span className="truncate font-medium">{t('settings_cat_about', 'About')}</span>
                 </span>
                 <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-slate-400 shrink-0">
                   {hasUpdateBadge && (
@@ -447,8 +461,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </span>
                 ) : (
                   <span className="text-slate-400 truncate">
-                    Settings <span className="mx-1 text-slate-600">/</span>{' '}
-                    <span className="text-slate-200 font-medium">{TAB_LABEL_MAP[activeTab]}</span>
+                    {t('settings_title', 'Settings')}{' '}
+                    <span className="mx-1 text-slate-600">/</span>{' '}
+                    <span className="text-slate-200 font-medium">
+                      {activeTab === 'general'
+                        ? t('settings_cat_general', TAB_LABEL_MAP.general)
+                        : activeTab === 'appearance'
+                          ? t('settings_cat_appearance', TAB_LABEL_MAP.appearance)
+                          : activeTab === 'player'
+                            ? t('settings_cat_playback', TAB_LABEL_MAP.player)
+                            : activeTab === 'epg'
+                              ? t('settings_cat_epg', TAB_LABEL_MAP.epg)
+                              : activeTab === 'subtitles'
+                                ? t('settings_cat_subtitles', TAB_LABEL_MAP.subtitles)
+                                : activeTab === 'profiles'
+                                  ? t('mode_profiles', TAB_LABEL_MAP.profiles)
+                                  : activeTab === 'integrations'
+                                    ? t('settings_cat_integrations', TAB_LABEL_MAP.integrations)
+                                    : activeTab === 'parental'
+                                      ? t('parental_control_title', TAB_LABEL_MAP.parental)
+                                      : activeTab === 'sync'
+                                        ? t('settings_cat_sync', TAB_LABEL_MAP.sync)
+                                        : activeTab === 'system'
+                                          ? t('settings_cat_system', TAB_LABEL_MAP.system)
+                                          : activeTab === 'about'
+                                            ? t('settings_cat_about', TAB_LABEL_MAP.about)
+                                            : TAB_LABEL_MAP[activeTab]}
+                    </span>
                   </span>
                 )}
               </div>
@@ -473,6 +512,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onStatusMessage={setStatusMsg}
                     onClose={onClose}
                     onOpenProfilePicker={onOpenProfilePicker}
+                    t={t}
                   />
                 )}
                 {activeTab === 'appearance' && (
@@ -480,17 +520,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     settings={settings}
                     onUpdateSettings={onUpdateSettings}
                     onStatusMessage={setStatusMsg}
+                    t={t}
                   />
                 )}
                 {activeTab === 'player' && (
                   <PlaybackTab
                     settings={settings}
+                    livePreferredPlayer={livePreferredPlayer}
                     preferredPlayer={preferredPlayer}
                     detectedPlayers={detectedPlayers}
                     onUpdateSettings={onUpdateSettings}
+                    onChangeLivePreferredPlayer={onChangeLivePreferredPlayer}
                     onChangePreferredPlayer={onChangePreferredPlayer}
                     onRefreshDetectedPlayers={onRefreshDetectedPlayers}
                     onStatusMessage={setStatusMsg}
+                    t={t}
                   />
                 )}
                 {activeTab === 'epg' && (
@@ -505,6 +549,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onLoadPortalEpg={onLoadPortalEpg}
                     onDeleteEpgMapping={onDeleteEpgMapping}
                     onStatusMessage={setStatusMsg}
+                    t={t}
                   />
                 )}
                 {activeTab === 'subtitles' && (
@@ -523,6 +568,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onSelectProfile={onSelectProfile}
                     onDeleteProfile={onDeleteProfile}
                     onSyncActiveProfile={onSyncActiveProfile}
+                    onOpenAddSource={onOpenAddSource}
                     onOpenAvatarPicker={setAvatarPickerTarget}
                   />
                 )}

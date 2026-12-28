@@ -32,6 +32,7 @@ interface EpgPlaylistsTabProps {
   onLoadPortalEpg?: () => Promise<void>;
   onDeleteEpgMapping: (channelKey: string) => Promise<void>;
   onStatusMessage: (msg: string) => void;
+  t?: (key: string, fallback?: string) => string;
 }
 
 export const EpgPlaylistsTab: React.FC<EpgPlaylistsTabProps> = ({
@@ -45,6 +46,7 @@ export const EpgPlaylistsTab: React.FC<EpgPlaylistsTabProps> = ({
   onLoadPortalEpg,
   onDeleteEpgMapping,
   onStatusMessage,
+  t = (_key: string, fallback?: string) => fallback || _key,
 }) => {
   const [xmltvUrlsText, setXmltvUrlsText] = useState('');
   const [loadingPortalEpg, setLoadingPortalEpg] = useState(false);
@@ -86,7 +88,7 @@ export const EpgPlaylistsTab: React.FC<EpgPlaylistsTabProps> = ({
   return (
     <>
       <SettingsPageHeader
-        title="EPG & Playlists"
+        title={t('settings_cat_epg', 'EPG & Playlists')}
         subtitle="Automatic portal EPG, XMLTV guide feeds (.xml and .xml.gz), refresh schedules, and channel overrides."
       />
 
@@ -121,7 +123,7 @@ export const EpgPlaylistsTab: React.FC<EpgPlaylistsTabProps> = ({
                 style={{ background: 'var(--accent-primary)' }}
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loadingPortalEpg ? 'animate-spin' : ''}`} />
-                {loadingPortalEpg ? 'Loading EPG…' : 'Load Portal EPG Now'}
+                {loadingPortalEpg ? 'Loading EPG…' : t('load_portal_epg_now', 'Load Portal EPG Now')}
               </button>
             )}
           </div>
