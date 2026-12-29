@@ -14,6 +14,10 @@
       <img src="https://img.shields.io/badge/Ko--fi-Support%20This%20Project-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white" alt="Ko-fi" />
     </a>
   </p>
+
+  <br />
+  <img src="docs/screenshots/live-tv.png" alt="VortixTV for Windows — Live TV Workspace with GPU Ambient Cinema Glow and EPG Timeline" width="96%" />
+  <p><sub><em>Live TV Workspace featuring Liquid Glass UI, GPU Ambient Cinema Glow, live EPG Now/Next timeline, and one-click MPV/VLC handoff.</em></sub></p>
 </div>
 
 **VortixTV for Windows** is a fast, standalone Windows x64 desktop IPTV player inspired by [VortixTV for Samsung Tizen TVs](https://github.com/Rusty24h/VortixTV). Built with **Electron, React, TypeScript, and Tailwind CSS**, it combines a pure pass-through loopback HTTP proxy (`127.0.0.1`), an off-thread Worker engine capable of indexing **300,000+ live channels, movies, and series**, an in-renderer **WASM Dolby AC-3 / E-AC-3 audio decoder**, and a **pre-bundled Windows `mpv.exe`** (plus external VLC support) inside a sleek **Liquid Glass / Classic Dark / Black OLED** frameless desktop interface.
@@ -22,6 +26,7 @@
 
 ## 📑 Table of Contents
 
+- [📸 Screenshots](#-screenshots)
 - [✨ Key Features](#-key-features)
   - [📡 Multi-Protocol & Mega-Portal Engine](#-multi-protocol--mega-portal-engine)
   - [🎬 Playback, Dolby E-AC-3 Audio & External Players](#-playback-dolby-e-ac-3-audio--external-players)
@@ -34,6 +39,63 @@
 - [⌨️ Keyboard Shortcuts](#️-keyboard-shortcuts)
 - [📂 Project Structure](#-project-structure)
 - [📄 License & Disclaimer](#-license--disclaimer)
+
+---
+
+## 📸 Screenshots
+
+> All channels, EPG listings, movie/series artwork, and video frames shown below are original placeholder demo content created specifically for documentation.
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/home-hub.png" alt="VortixTV Home Hub Dashboard" width="100%" /><br />
+      <strong>Home Hub Dashboard</strong><br />
+      <sub>Continue Watching, Favorite Live Channels with live EPG titles, and Favorite Movies &amp; Series.</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/live-tv.png" alt="Live TV Workspace with GPU Ambient Cinema Glow" width="100%" /><br />
+      <strong>Live TV &amp; GPU Ambient Cinema Glow</strong><br />
+      <sub>Built-in Web Player default, dynamic edge backlight, Catch-Up badge, and EPG timeline.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/epg-guide.png" alt="2D Multi-Channel EPG Guide with Live Preview" width="100%" /><br />
+      <strong>2D Multi-Channel EPG Guide (<code>G</code>)</strong><br />
+      <sub>Live video preview above a multi-hour timeline grid with Reminders &amp; Scheduled DVR.</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/cinema-grid.png" alt="Movies and Series Poster Wall" width="100%" /><br />
+      <strong>Movies &amp; Series Catalog</strong><br />
+      <sub>Edge-to-edge poster wall, Continue Watching, Quick Clean, custom Lists, and per-mode player toggle.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/cinema-details.png" alt="Full-Screen Cinema Details Hero" width="100%" /><br />
+      <strong>Full-Screen Cinema Details</strong><br />
+      <sub>Blurred backdrop hero, ratings, offline download, watchlist, clickable Cast chips, and More Like This.</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/global-search.png" alt="5-Tab Global Search Command Palette" width="100%" /><br />
+      <strong>5-Tab Global Search (<code>Ctrl+K</code>)</strong><br />
+      <sub>Instant search across All, Live TV, airing EPG Guide shows, Movies, and Series.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/first-run-setup.png" alt="First-Run IPTV Source Setup Wizard" width="100%" /><br />
+      <strong>First-Run Source Setup Wizard</strong><br />
+      <sub>Standalone onboarding for Xtream Codes, Stalker MAG, M3U/M3U8, and <code>VTX1:</code> Sync with 3D avatars.</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/settings-appearance.png" alt="Appearance Settings and Themes" width="100%" /><br />
+      <strong>Themes &amp; Appearance Settings</strong><br />
+      <sub>Liquid Glass, Classic Dark &amp; Black OLED themes, 7 accent palettes, UI Scale, and Ambient Glow.</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
