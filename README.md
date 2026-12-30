@@ -44,7 +44,7 @@
 
 ## 📸 Screenshots
 
-> All channels, EPG listings, movie/series artwork, and video frames shown below are original placeholder demo content created specifically for documentation.
+> All screenshots below were captured live in VortixTV using open-license **[Blender Foundation / Blender Studio Open Movies](https://studio.blender.org/films/)** (*CC-BY 2.5 / 3.0 / 4.0*) and free-to-air public / public-domain live broadcasts (*NASA TV Media*, *Europe by Satellite*, *NHK World*, *DW*, *France 24*, *PBS*).
 
 <table>
   <tr>
