@@ -38,7 +38,8 @@
 - [💻 Run & Build from Source (Developers)](#-run--build-from-source-developers)
 - [⌨️ Keyboard Shortcuts](#️-keyboard-shortcuts)
 - [📂 Project Structure](#-project-structure)
-- [📄 License & Disclaimer](#-license--disclaimer)
+- [License](#license)
+- [Disclaimer](#disclaimer)
 
 ---
 
@@ -295,7 +296,11 @@ VortixTV-Windows/
 
 ---
 
-## 📄 License & Disclaimer
+## License
 
-- **License:** MIT License.
-- **Disclaimer:** **VortixTV for Windows is strictly a media player application.** It does **not** include, host, sell, or provide any IPTV playlists, channels, streams, or media content. Users must supply their own legally obtained playlists or portal subscriptions and are solely responsible for the content they access.
+This project is licensed under the [MIT License](LICENSE) — free for personal and community use.
+Microsoft and Windows are trademarks of their respective owners. This application is an independent client implementation.
+
+## Disclaimer
+
+This application is provided for personal use with legally obtained content. VortixTV for Windows does not include, host, sell, or provide any IPTV playlists, channels, streams, or media content. The developer is not responsible for third-party playlists, external content, or compatibility issues on unsupported devices.
