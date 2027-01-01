@@ -198,7 +198,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [defaultRecordingsDir, setDefaultRecordingsDir] = useState('');
 
   const effectiveUpdaterStatus = localUpdaterStatus || updaterStatus || null;
-  const displayVersion = effectiveUpdaterStatus?.currentVersion || appVersion || '1.3.4';
+  const displayVersion = effectiveUpdaterStatus?.currentVersion || appVersion || '1.3.5';
   const activeProfile = profiles.find((p) => p.id === activeProfileId);
 
   useEffect(() => {

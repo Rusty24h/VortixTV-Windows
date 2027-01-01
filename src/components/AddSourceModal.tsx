@@ -379,11 +379,8 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
           {/* Header */}
           <div className="px-6 pt-5 pb-4 border-b border-white/10 flex items-start justify-between gap-4 shrink-0 bg-gradient-to-b from-white/[0.04] to-transparent">
             <div className="flex items-center gap-3.5 min-w-0">
-              <div
-                className="w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 border border-white/15 shadow-lg"
-                style={{ background: 'var(--accent-surface)' }}
-              >
-                <BrandMark size={28} showWordmark={false} />
+              <div className="w-11 h-11 flex items-center justify-center shrink-0">
+                <BrandMark size={44} showWordmark={false} />
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
